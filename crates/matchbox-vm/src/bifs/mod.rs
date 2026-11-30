@@ -125,14 +125,14 @@ const GATED: &[(&str, &[&str])] = &[
     ]),
     ("bif-cli", &[
         "cliclear", "cliconfirm", "cliexit", "cligetargs", "cliisterminal", "cliread",
-        "clireadkey", "clireadpassword", "cliselect", "exit",
+        "clireadkey", "clireadpassword", "cliselect", "exit", "__bxrunclassmain", "__bxappnew", "__bxapphook",
     ]),
     ("bif-io", &[
         "contractpath", "createtempdirectory", "createtempfile", "directorycopy", "directorycreate", "directorydelete",
         "directoryexists", "directorylist", "directorymove", "directoryrename", "expandpath", "fileappend",
-        "fileclose", "filecopy", "filecreatesymlink", "filedelete", "fileexists", "filegetmimetype",
+        "fileclose", "filecopy", "filecreatesymlink", "filedelete", "fileexists", "filegetmimetype", "fileissymlink",
         "fileinfo", "fileiseof", "filemove", "fileopen", "filepublishexclusive", "fileread",
-        "filereadline", "fileseek", "filesetaccessmode", "filesetattribute", "filesetexecutable", "filesetlastmodified",
+        "filereadline", "filereadsymlink", "fileseek", "filesetaccessmode", "filesetattribute", "filesetexecutable", "filesetlastmodified",
         "filewrite", "filewriteexclusive", "filewriteline", "getcanonicalpath", "getdirectoryfrompath", "getfileinfo",
         "gettempdirectory", "gettempfile", "propertyfile",
     ]),
@@ -665,6 +665,12 @@ pub fn register_all() -> HashMap<String, BxNativeFunction> {
             "cligetargs".to_string(),
             cli::cli_get_args as BxNativeFunction,
         );
+        bifs.insert(
+            "__bxrunclassmain".to_string(),
+            cli::run_class_main as BxNativeFunction,
+        );
+        bifs.insert("__bxappnew".to_string(), cli::app_new as BxNativeFunction);
+        bifs.insert("__bxapphook".to_string(), cli::app_hook as BxNativeFunction);
         bifs.insert("cliread".to_string(), cli::cli_read as BxNativeFunction);
         bifs.insert(
             "cliisterminal".to_string(),
@@ -728,6 +734,14 @@ pub fn register_all() -> HashMap<String, BxNativeFunction> {
         bifs.insert(
             "filecreatesymlink".to_string(),
             fs::file_create_symlink as BxNativeFunction,
+        );
+        bifs.insert(
+            "fileissymlink".to_string(),
+            fs::file_is_symlink as BxNativeFunction,
+        );
+        bifs.insert(
+            "filereadsymlink".to_string(),
+            fs::file_read_symlink as BxNativeFunction,
         );
         bifs.insert(
             "filesetexecutable".to_string(),

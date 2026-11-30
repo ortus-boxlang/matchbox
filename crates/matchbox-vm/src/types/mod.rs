@@ -226,6 +226,12 @@ pub trait BxVM {
     fn read_retained_value(&self, _root: &crate::vm::gc::RootedValue) -> Result<BxValue, String> {
         Err("Value retention is not supported by this host".into())
     }
+    /// Turns a JavaScript Promise into a future that settles when the Promise does.
+    /// Only the browser VM supports this.
+    #[cfg(all(target_arch = "wasm32", feature = "js"))]
+    fn js_promise_to_future(&mut self, _promise: wasm_bindgen::JsValue) -> Result<BxValue, String> {
+        Err("JavaScript promises are not supported by this host".into())
+    }
     fn native_object_new(&mut self, obj: Rc<RefCell<dyn BxNativeObject>>) -> usize;
     fn native_object_data(&self, _value: BxValue, _kind: &str) -> Option<*mut std::ffi::c_void> { None }
     fn is_native_abort(&self, _message: &str) -> bool { false }
@@ -235,6 +241,9 @@ pub trait BxVM {
     }
     fn native_object_call_method(&mut self, id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String>;
     fn resolve_class_reference(&mut self, _name: &str) -> Result<BxValue, String> { Err("Class resolution unavailable".into()) }
+    /// Creates an instance of a class value without calling `init()` (BoxLang does not call it on
+    /// the Application class).
+    fn construct_class_without_init(&mut self, _class: BxValue) -> Result<BxValue, String> { Err("Class construction unavailable".into()) }
     fn construct_native_class(&mut self, class_name: &str, args: &[BxValue]) -> Result<BxValue, String>;
     fn construct_box_class(&mut self, _class_name: &str, _args: Vec<BxValue>, _names: Option<Vec<String>>) -> Result<BxValue, String> {
         Err("BoxLang class construction unavailable".into())
