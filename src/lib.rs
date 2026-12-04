@@ -33,6 +33,14 @@ const WASI_HTTP_EMBED_DATA_CAPACITY: usize = WASI_HTTP_EMBED_CAPACITY - 12;
 const ESP32_PARTITIONS_CSV: &str = include_str!("../crates/matchbox-esp32-runner/partitions.csv");
 const ESP32_STORAGE_OFFSET: &str = "0x310000";
 static FUSION_BUILD_COUNTER: AtomicUsize = AtomicUsize::new(0);
+/// The `--modules-home` of this build, read where an app envelope is written. A build is one command, so a
+/// process-wide value (like the compiler's mappings) avoids passing it through every build function.
+static MODULES_HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The folder of `.bxb` module bundles the app being built loads at startup, when `--modules-home` was given.
+fn modules_home() -> Option<String> {
+    MODULES_HOME.get().cloned()
+}
 
 mod browser;
 mod embedded;
@@ -913,6 +921,16 @@ pub fn run() -> Result<()> {
     let is_serve = cli.serve;
     let webroot = cli.webroot.clone().unwrap_or_else(|| ".".to_string());
 
+    if let Some(dir) = &cli.build_module {
+        return build_module(dir, cli.target.as_deref(), cli.output.as_deref(), cli.keep_source, cli.no_resources);
+    }
+    if let Some(home) = &cli.modules_home {
+        if !matches!(cli.target.as_deref(), Some("native")) && !cli.build {
+            bail!("--modules-home applies to native builds: use it with --target native or --build");
+        }
+        let _ = MODULES_HOME.set(home.clone());
+    }
+
     if is_serve {
         #[cfg(feature = "server")]
         {
@@ -1062,6 +1080,14 @@ struct CliOptions {
     modules: Vec<String>,
     /// `--resources DIR` (repeatable): folders packed with the program besides its `resources/`
     resources: Vec<String>,
+    /// `--build-module DIR`: compile the module in DIR (and its nested modules) to a `.bxb` bundle.
+    build_module: Option<String>,
+    /// `--modules-home PATH`: the folder a native app loads `.bxb` module bundles from at startup.
+    modules_home: Option<String>,
+    /// `--keep-source`: keep source text in a module bundle.
+    keep_source: bool,
+    /// `--no-resources`: leave a module's `resources/` folder out of its bundle.
+    no_resources: bool,
     file: Option<String>,
     script_args: Vec<String>,
     /// `--bx-*` options (BoxLang's runtime flags).
@@ -1139,9 +1165,11 @@ fn parse_cli(args: &[String]) -> std::result::Result<CliOptions, String> {
             "--no-shaking" => cli.no_shaking = true,
             "--no-std-lib" => cli.no_std_lib = true,
             "--strip-source" => cli.strip_source = true,
+            "--keep-source" => cli.keep_source = true,
+            "--no-resources" => cli.no_resources = true,
             "--serve" => cli.serve = true,
-            option @ ("--target" | "--chip" | "--keep" | "--output" | "--webroot" | "--port"
-            | "--host" | "--module" | "--resources") => {
+            option @ ("--target" | "--chip" | "--keep" | "--output" | "-o" | "--webroot" | "--port"
+            | "--host" | "--module" | "--resources" | "--build-module" | "--modules-home") => {
                 i += 1;
                 let value = rest
                     .get(i)
@@ -1151,7 +1179,9 @@ fn parse_cli(args: &[String]) -> std::result::Result<CliOptions, String> {
                     "--target" => cli.target = Some(value),
                     "--chip" => cli.chip = Some(value),
                     "--keep" => cli.keep = Some(value),
-                    "--output" => cli.output = Some(value),
+                    "--output" | "-o" => cli.output = Some(value),
+                    "--build-module" => cli.build_module = Some(value),
+                    "--modules-home" => cli.modules_home = Some(value),
                     "--webroot" => cli.webroot = Some(value),
                     "--port" => cli.port = Some(value),
                     "--host" => cli.host = Some(value),
@@ -1227,6 +1257,10 @@ fn usage_text() -> String {
     let _ = writeln!(out, "  --output <path>     Set the output file path for compiled artifacts");
     let _ = writeln!(out, "  --resources <dir>   Add a folder of resource files (repeatable; resources/ next to the program is always used)");
     let _ = writeln!(out, "                      Read with resourceRead( path ); packed into native binaries");
+    let _ = writeln!(out, "  --build-module <dir> Compile the module in <dir> and its nested modules to one .bxb bundle (--output <file>)");
+    let _ = writeln!(out, "                      Source text is stripped; --keep-source keeps it, --no-resources leaves out resources/");
+    let _ = writeln!(out, "  --modules-home <path> With --target native: the folder the app loads .bxb module bundles from at startup");
+    let _ = writeln!(out, "                      A relative path is taken from the user config folder; MATCHBOX_MODULES_HOME replaces it");
     let _ = writeln!(out, "  --strip-source      Strip embedded source text from compiled output");
     let _ = writeln!(out, 
         "                      Errors still report file:line; native binaries fall back to disk for snippets"
@@ -1968,7 +2002,7 @@ fn process_file_with_args(
             keep_symbols,
             no_shaking,
             no_std_lib,
-            !modules_info.is_empty(),
+            !modules_info.is_empty() || modules_home().is_some(),
             &extra_preludes,
         )
         .map_err(|e| anyhow::anyhow!("Compiler Error: {}", e))?;
@@ -1976,18 +2010,18 @@ fn process_file_with_args(
         chunk.reconstruct_functions();
 
         if strip_source {
-            strip_sources(&mut chunk);
+            chunk.strip_source();
         }
 
         if is_build {
             if modules_info.iter().any(|module| module.has_native) {
                 bail!("Source-only native modules require --target native; publish prebuilt artifacts to create a module bytecode bundle");
             }
-            let bytes = if modules_info.is_empty() { matchbox_vm::types::shared::encode(&chunk)? } else {
+            let bytes = if modules_info.is_empty() && modules_home().is_none() { matchbox_vm::types::shared::encode(&chunk)? } else {
                 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
                 { matchbox_vm::bundle::Application {
                     chunk: chunk.clone(), modules: module_programs::prepare(&modules_info, matchbox_vm::bundle::TARGET)?,
-                    resources: Default::default(), mappings: runtime_mappings(),
+                    resources: Default::default(), mappings: runtime_mappings(), modules_home: modules_home(),
                 }.append_to(&[])? }
                 #[cfg(any(target_family = "wasm", target_os = "espidf"))]
                 { bail!("Module application envelopes currently require a desktop host"); }
@@ -2003,6 +2037,9 @@ fn process_file_with_args(
 
             if !modules_info.is_empty() && matches!(t, "wasm" | "wasi" | "js" | "esp32") {
                 bail!("Module lifecycle/native artifact bundles currently support desktop targets only");
+            }
+            if modules_home().is_some() && t != "native" {
+                bail!("--modules-home applies to native builds: use it with --target native");
             }
             let has_native_modules = modules_info.iter().any(|m| m.has_native);
             let should_use_fusion = ((native_dir.exists() && native_dir.is_dir())
@@ -2123,60 +2160,6 @@ fn process_directory(
     )
 }
 
-/// Recursively clear embedded source text from a chunk tree.
-/// `filename` and per-opcode `lines` are preserved so errors still report `file:line`.
-/// Native binaries automatically fall back to reading the source file from disk.
-fn strip_sources(chunk: &mut Chunk) {
-    strip_sources_shared(chunk, &mut HashMap::new());
-}
-
-/// Clears embedded source text from a chunk tree while preserving shared class constants.
-///
-/// `done` maps a shared class or interface to its stripped copy, so every user of it keeps sharing one.
-///
-/// # Arguments
-/// * `chunk` - The chunk whose source text is cleared, recursively including sub-chunks.
-/// * `done` - Map from a shared value's address to its already stripped copy.
-///
-/// # Returns
-/// Nothing; `chunk` is modified in place and `done` is extended with any newly stripped classes.
-fn strip_sources_shared(chunk: &mut Chunk, done: &mut HashMap<usize, types::Constant>) {
-    chunk.source = String::new();
-    for constant in chunk.constants.iter_mut() {
-        let key = match constant {
-            types::Constant::CompiledFunction(f) => {
-                strip_sources_shared(&mut f.chunk, done);
-                continue;
-            }
-            types::Constant::Class(c) => c.addr(),
-            types::Constant::Interface(i) => i.addr(),
-            _ => continue,
-        };
-        if let Some(stripped) = done.get(&key) {
-            *constant = stripped.clone();
-            continue;
-        }
-        match constant {
-            types::Constant::Class(c) => {
-                let c = c.make_mut();
-                strip_sources_shared(&mut c.constructor.chunk, done);
-                for (_, m) in c.methods.iter_mut() {
-                    strip_sources_shared(&mut m.chunk, done);
-                }
-            }
-            types::Constant::Interface(i) => {
-                for (_, m) in i.make_mut().methods.iter_mut() {
-                    if let Some(f) = m {
-                        strip_sources_shared(&mut f.chunk, done);
-                    }
-                }
-            }
-            _ => {}
-        }
-        done.insert(key, constant.clone());
-    }
-}
-
 #[cfg(all(not(target_arch = "wasm32"), feature = "bif-datasource"))]
 fn register_datasources_from_config(project_dir: &Path) -> Result<()> {
     use std::sync::Arc;
@@ -2264,7 +2247,7 @@ fn run_chunk_with_args(
             if modules.iter().zip(&prepared).any(|(source, compiled)| source.has_native && compiled.artifact.is_none()) {
                 bail!("Source-only native modules require --target native; publish a prebuilt artifact for runtime loading");
             }
-            matchbox_vm::bundle::Application { chunk, modules: prepared, resources: Default::default(), mappings: runtime_mappings() }.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
+            matchbox_vm::bundle::Application { chunk, modules: prepared, resources: Default::default(), mappings: runtime_mappings(), modules_home: None }.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
         }
         #[cfg(any(target_family = "wasm", target_os = "espidf"))]
         { bail!("Runtime module initialization currently requires a desktop host"); }
@@ -2360,6 +2343,42 @@ fn load_wasm_custom_section() -> Result<Chunk> {
     bail!("Custom section loading requires host support in this POC")
 }
 
+/// `matchbox --build-module DIR`: compile the module in `dir` and the modules nested in it to one `.bxb` bundle.
+///
+/// The bundle holds compiled code, the module's `resources/` folder and (for a Rust-backed module) the native
+/// library of `target`, so an app built with `--modules-home` loads it without a compiler. Source text is
+/// stripped unless `keep_source`.
+///
+/// # Errors
+/// Returns an error when `dir` is not a module, a module does not compile or has no library for `target`, or the
+/// bundle cannot be written.
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+fn build_module(dir: &str, target: Option<&str>, output: Option<&str>, keep_source: bool, no_resources: bool) -> Result<()> {
+    let root = Path::new(dir);
+    let tree = modules::discover_module_tree(root)?;
+    let name = tree.last().map(|m| m.name.clone()).context("No module found in the given folder")?;
+    let target = module_programs::output_target(target);
+    let bundle = module_programs::build_bundle(&tree, target, module_programs::BundleOptions { keep_source, no_resources })?;
+    let root_info = tree.iter().find(|m| m.name == name).context("Module missing from its own tree")?;
+    let left_out = module_programs::left_out_files(&root_info.path)?;
+    if !left_out.is_empty() && !no_resources {
+        let shown: Vec<_> = left_out.iter().take(5).cloned().collect();
+        eprintln!(
+            "Warning: {} file(s) outside resources/ are not in the bundle: {}{}. Move files a module reads at run time into resources/.",
+            left_out.len(), shown.join(", "), if left_out.len() > 5 { ", ..." } else { "" }
+        );
+    }
+    let bytes = bundle.to_bytes()?;
+    let out_path = output.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("{name}.bxb")));
+    fs::write(&out_path, &bytes)?;
+    println!("Built module {name} ({} module(s), {} bytes) to {}", bundle.modules.len(), bytes.len(), out_path.display());
+    Ok(())
+}
+#[cfg(any(target_family = "wasm", target_os = "espidf"))]
+fn build_module(_: &str, _: Option<&str>, _: Option<&str>, _: bool, _: bool) -> Result<()> {
+    bail!("--build-module requires a desktop host")
+}
+
 fn produce_native_binary(
     chunk: &Chunk,
     source_path: &Path,
@@ -2373,7 +2392,7 @@ fn produce_native_binary(
     let chunk_bytes = matchbox_vm::types::shared::encode(chunk)?;
     let chunk_len = chunk_bytes.len() as u64;
     let resources = matchbox_vm::resources::collect().map_err(|e| anyhow::anyhow!(e))?;
-    if modules.is_empty() && resources.files.is_empty() {
+    if modules.is_empty() && resources.files.is_empty() && modules_home().is_none() {
         binary_bytes.extend_from_slice(&chunk_bytes);
         binary_bytes.extend_from_slice(&chunk_len.to_le_bytes());
         binary_bytes.extend_from_slice(MAGIC_FOOTER);
@@ -2381,7 +2400,7 @@ fn produce_native_binary(
         #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
         {
             let modules = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, module_programs::output_target(Some(target)))? };
-            binary_bytes = matchbox_vm::bundle::Application { chunk: chunk.clone(), modules, resources, mappings: runtime_mappings() }.append_to(native_bytes)?;
+            binary_bytes = matchbox_vm::bundle::Application { chunk: chunk.clone(), modules, resources, mappings: runtime_mappings(), modules_home: modules_home() }.append_to(native_bytes)?;
         }
         #[cfg(any(target_family = "wasm", target_os = "espidf"))]
         { let _ = resources; bail!("Native module and resource packaging currently requires a desktop host"); }
@@ -2787,6 +2806,7 @@ use std::collections::HashMap;
                 chunk: chunk.clone(), modules: module_programs::prepare(modules, matchbox_vm::bundle::TARGET)?,
                 resources: matchbox_vm::resources::collect().map_err(|e| anyhow::anyhow!(e))?,
                 mappings: runtime_mappings(),
+                modules_home: None,
             };
             let bytes = application.append_to(&[])?;
             code.push_str(&format!(r#"

@@ -309,3 +309,24 @@ fn module_component_body_abort_preserves_http_control_flow() {
             .contains(&("location".into(), "/next".into()))
     );
 }
+#[test]
+fn compiled_bundles_in_the_runtime_home_load_without_their_source() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, "src/greeter/ModuleConfig.bx", "class { function configure() {} }");
+    write(root, "src/greeter/bifs/Hello.bx", "class { function invoke() { return 'hello'; } }");
+    write(root, "src/greeter/resources/t.txt", "from the bundle");
+    let tree = matchbox_modules::discovery::discover_module_tree(&root.join("src/greeter")).unwrap();
+    let bundle = matchbox_modules::programs::build_bundle(
+        &tree,
+        matchbox_modules::programs::output_target(None),
+        Default::default(),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("home/modules")).unwrap();
+    fs::write(root.join("home/modules/greeter.bxb"), bundle.to_bytes().unwrap()).unwrap();
+    fs::remove_dir_all(root.join("src")).unwrap();
+    write(root, "index.bxs", "writeOutput( hello() & '|' & resourceRead( 't.txt@greeter' ) );");
+    let engine = engine(root, runtime(root).unwrap());
+    assert_eq!(engine.handle(request("/index.bxs")).unwrap().body, b"hello|from the bundle");
+}

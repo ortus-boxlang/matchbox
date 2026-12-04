@@ -78,8 +78,9 @@ impl ApplicationRuntime {
     ) -> Result<(Vec<PathBuf>, Vec<matchbox_vm::bundle::ModuleMapping>)> {
         let discovered =
             matchbox_modules::discovery::discover_module_installations(project, &[], home, config)?;
-        let modules = matchbox_modules::programs::prepare_installed(
+        let modules = matchbox_modules::programs::prepare_installed_with_bundles(
             &discovered.modules,
+            home,
             matchbox_vm::bundle::TARGET,
         )?;
         // Install even an empty registry so module inventory/settings APIs remain real, not missing BIFs.

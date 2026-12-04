@@ -1257,7 +1257,7 @@ fn native_class_provider_callbacks_and_references_survive_gc_and_owner_cleanup()
     };
     let mut vm = VM::new();
     unsafe { matchbox_vm::plugins::load(&mut vm, library()) }.unwrap();
-    let module = matchbox_vm::bundle::Module {
+    let module = matchbox_vm::bundle::Module { resources: Default::default(),
         parent_module:None,nested_modules:vec![],
         name:"module".into(), path:"/module".into(), dependencies:vec![], instance:"config".into(),
         descriptor:compile(r#"
@@ -1269,7 +1269,7 @@ config = new Config();
 "#),
         bifs:compile(""), bif_registrations:vec![], classes:vec![], components:vec![], settings:serde_json::json!({}), artifact:None,
     };
-    let app = matchbox_vm::bundle::Application { mappings: Default::default(), resources: Default::default(), modules:vec![module], chunk:compile(r#"
+    let app = matchbox_vm::bundle::Application { modules_home: None, mappings: Default::default(), resources: Default::default(), modules:vec![module], chunk:compile(r#"
 reference = createObject(className="org.matchbox.fixture.NativeCounter", type="java");
 assert reference.answer() == 42;
 assert new java:org.matchbox.fixture.NativeCounter(11).info().value == 11;
@@ -1309,7 +1309,7 @@ fn class_provider_registration_unwinds_partial_startup_and_preserves_original_er
             let duplicate = if failing && phase == "duplicate" { ",{name:'java:org.matchbox.fixture.NativeCounter',provider:fixtureClass}" } else { "" };
             let on_load = if failing && phase == "startup" { "throw 'original startup error';" } else { "" };
             let on_unload = if failing { "throw 'secondary unload error';" } else { "" };
-            matchbox_vm::bundle::Module {
+            matchbox_vm::bundle::Module { resources: Default::default(),
                 parent_module:None,nested_modules:vec![],
                 name:"module".into(), path:"/module".into(), dependencies:vec![], instance:"config".into(),
                 descriptor:compile(&format!(r#"
@@ -1325,11 +1325,11 @@ config = new Config();
         };
         let cache = tempfile::tempdir().unwrap();
         let script = if phase == "application" { "throw 'original application error';" } else { "" };
-        let app = matchbox_vm::bundle::Application { modules:vec![module(true)], chunk:compile(script), resources: Default::default(), mappings: Default::default() };
+        let app = matchbox_vm::bundle::Application { modules_home: None, modules:vec![module(true)], chunk:compile(script), resources: Default::default(), mappings: Default::default() };
         let error = app.run(&mut vm, cache.path()).unwrap_err().to_string();
         assert!(error.contains(match phase { "duplicate" => "already registered", "startup" => "original startup error", "application" => "original application error", _ => "secondary unload error" }), "{phase}: {error}");
         // The same name can be registered again even after partial registration or failing unload.
-        let app = matchbox_vm::bundle::Application { mappings: Default::default(), resources: Default::default(), modules:vec![module(false)], chunk:compile("assert createObject('java','org.matchbox.fixture.NativeCounter').init(9).info().value == 9;") };
+        let app = matchbox_vm::bundle::Application { modules_home: None, mappings: Default::default(), resources: Default::default(), modules:vec![module(false)], chunk:compile("assert createObject('java','org.matchbox.fixture.NativeCounter').init(9).info().value == 9;") };
         app.run(&mut vm, cache.path()).unwrap();
     }
 }
@@ -1940,13 +1940,13 @@ class Config {{
 }}
 config = new Config();
 "#));
-        let module = matchbox_vm::bundle::Module {
+        let module = matchbox_vm::bundle::Module { resources: Default::default(),
             parent_module:None,nested_modules:vec![],
             name:"module".into(), path:"/module".into(), dependencies:vec![],
             instance:"config".into(), descriptor, bifs:compile(""), bif_registrations:vec![], classes:vec![], components:vec![],
             settings:serde_json::json!({}), artifact:None,
         };
-        let app = matchbox_vm::bundle::Application { chunk:compile("throw \"original application error\";"), modules:vec![module], resources: Default::default(), mappings: Default::default() };
+        let app = matchbox_vm::bundle::Application { modules_home: None, chunk:compile("throw \"original application error\";"), modules:vec![module], resources: Default::default(), mappings: Default::default() };
         let cache = tempfile::tempdir().unwrap();
         let error = app.run(&mut vm,cache.path()).unwrap_err().to_string();
         assert!(error.contains(if startup_failure { "Missing" } else { "original application error" }), "{error}");
@@ -2693,4 +2693,52 @@ fn source_native_modules_still_build_through_fusion() {
         .output()
         .unwrap();
     success(&output);
+}
+
+#[test]
+fn a_module_bundle_carries_its_native_library_and_verifies_hash_and_target() {
+    use matchbox_vm::module_bundle::ModuleBundle;
+    let dir = tempfile::tempdir().unwrap();
+    let module = dir.path().join("fixture");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
+    let artifact = artifact();
+    fs::write(module.join(&artifact.filename), &artifact.bytes).unwrap();
+    fs::write(module.join("box.json"), serde_json::json!({"matchbox":{"artifacts":{TARGET:{"path":artifact.filename,"sha256":artifact.sha256,"abi":1}}}}).to_string()).unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let bundle_path = home.join("fixture.bxb");
+    success(&cli(dir.path(), &["--build-module", module.to_str().unwrap(), "--output", bundle_path.to_str().unwrap()]));
+    let bundle_bytes = fs::read(&bundle_path).unwrap();
+    let bundle = ModuleBundle::from_bytes(&bundle_bytes).unwrap();
+    // a bundle with a library is for one target
+    assert_eq!(bundle.target.as_deref(), Some(TARGET));
+    assert_eq!(bundle.modules[0].artifact.as_ref().unwrap().sha256, artifact.sha256);
+
+    // the small runner loads it after the app was built, with no compiler and no cargo
+    fs::write(dir.path().join("app.bxs"), "println( fixtureWhole( 5 ) );").unwrap();
+    let app = dir.path().join("app");
+    success(&cli(dir.path(), &["--target", "native", "--modules-home", home.to_str().unwrap(), "--output", app.to_str().unwrap(), "app.bxs"]));
+    let output = Command::new(&app).current_dir(dir.path()).env("MATCHBOX_NATIVE_CACHE", dir.path().join("cache")).output().unwrap();
+    success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "10");
+
+    // a changed library fails its recorded hash
+    let mut tampered = bundle.clone();
+    tampered.modules[0].artifact.as_mut().unwrap().bytes[0] ^= 1;
+    let error = ModuleBundle::from_bytes(&tampered.to_bytes().unwrap()).err().unwrap();
+    assert!(format!("{error:#}").contains("hash mismatch"), "{error:#}");
+    // a library for another target does not load here
+    let mut foreign = bundle.clone();
+    foreign.modules[0].artifact.as_mut().unwrap().target = "riscv64-unknown-none".into();
+    let error = ModuleBundle::from_bytes(&foreign.to_bytes().unwrap()).err().unwrap();
+    assert!(format!("{error:#}").contains("does not match host"), "{error:#}");
+    // a source-only native module has nothing to bundle
+    let source_only = dir.path().join("source-only");
+    fs::create_dir_all(source_only.join("matchbox")).unwrap();
+    fs::write(source_only.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
+    fs::write(source_only.join("matchbox/Cargo.toml"), "").unwrap();
+    let output = cli(dir.path(), &["--build-module", source_only.to_str().unwrap(), "--output", "x.bxb"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("source-only native"), "{}", String::from_utf8_lossy(&output.stderr));
 }

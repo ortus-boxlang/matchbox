@@ -65,6 +65,9 @@ mod wasm {
     pub struct BoxLangVM {
         vm: VM,
         chunk: Option<Rc<RefCell<Chunk>>>,
+        /// Compiled modules added with `add_module`, loaded together before the program runs.
+        modules: Vec<matchbox_vm::bundle::Module>,
+        loaded: Option<matchbox_vm::bundle::LoadedModules>,
     }
 
     #[wasm_bindgen]
@@ -75,6 +78,36 @@ mod wasm {
             BoxLangVM {
                 vm: VM::new(),
                 chunk: None,
+                modules: Vec::new(),
+                loaded: None,
+            }
+        }
+
+        /// Adds a compiled `.bxb` module bundle (built with `matchbox --build-module`) that the host fetched.
+        /// Call it for every module before `load_bytecode`; they load together, in dependency order, when
+        /// the program loads. A bundle with a native library is refused: WebAssembly cannot load one.
+        pub fn add_module(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
+            if self.loaded.is_some() {
+                return Err(as_js_error("Error: add modules before load_bytecode"));
+            }
+            let res = (|| -> Result<()> {
+                let bundle = matchbox_vm::module_bundle::ModuleBundle::from_bytes(bytes)?;
+                for module in bundle.modules {
+                    if self.modules.iter().any(|m| m.name.eq_ignore_ascii_case(&module.name)) {
+                        anyhow::bail!("Module {} was added twice", module.name);
+                    }
+                    self.modules.push(module);
+                }
+                Ok(())
+            })();
+            res.map_err(|e| js_sys::Error::new(&format!("Error: {}", e)).into())
+        }
+
+        /// Runs the shutdown hooks of the added modules. Call it before the page drops the VM.
+        pub fn unload_modules(&mut self) -> Result<(), JsValue> {
+            match self.loaded.take() {
+                Some(loaded) => loaded.unload(&mut self.vm).map_err(|e| as_js_error(format!("Error: {}", e))),
+                None => Ok(()),
             }
         }
 
@@ -82,6 +115,10 @@ mod wasm {
             let res = (|| -> Result<()> {
                 let mut chunk: Chunk = matchbox_vm::types::shared::decode(bytes)?;
                 chunk.reconstruct_functions();
+                if self.loaded.is_none() && !self.modules.is_empty() {
+                    let modules = matchbox_vm::module_bundle::order_modules(std::mem::take(&mut self.modules))?;
+                    self.loaded = Some(matchbox_vm::bundle::LoadedModules::load(&mut self.vm, modules, std::path::Path::new(""))?);
+                }
                 let chunk_rc = Rc::new(RefCell::new(chunk.clone()));
                 self.chunk = Some(chunk_rc);
                 self.vm.interpret_sync(chunk)?;
@@ -279,8 +316,25 @@ fn main() -> Result<()> {
         }
     };
 
+    // WASI: bundles in the folder named by MATCHBOX_MODULES_HOME (a preopened directory) load before the program.
+    #[cfg(target_os = "wasi")]
+    let loaded = match matchbox_vm::module_bundle::modules_home(None) {
+        Some(home) => {
+            let modules = matchbox_vm::module_bundle::order_modules(matchbox_vm::module_bundle::read_home(&home, &[])?)?;
+            if modules.is_empty() {
+                None
+            } else {
+                Some(matchbox_vm::bundle::LoadedModules::load(&mut vm, modules, std::path::Path::new(""))?)
+            }
+        }
+        None => None,
+    };
     match vm.interpret(chunk) {
         Ok(_val) => {
+            #[cfg(target_os = "wasi")]
+            if let Some(loaded) = loaded {
+                loaded.unload(&mut vm)?;
+            }
             // println!("Result: {}", val);
             Ok(())
         }

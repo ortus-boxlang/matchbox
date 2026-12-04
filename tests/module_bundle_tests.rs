@@ -1,0 +1,330 @@
+//! `.bxb` module bundles: build a module with `matchbox --build-module`, install the file after an app was
+//! built, and check the small native runner loads it without a compiler.
+#![cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+use matchbox_vm::module_bundle::ModuleBundle;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+/// Runs the `matchbox` CLI in `dir`.
+fn matchbox(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_matchbox"))
+        .current_dir(dir)
+        .env("MATCHBOX_NATIVE_CACHE", dir.join("cache"))
+        .env_remove("MATCHBOX_MODULES_HOME")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "status={}\nstdout={}\nstderr={}",
+        output.status,
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+}
+
+/// A module `name` in `root/name` with one BIF, `<Name>Hi()`, that returns `greeting` and the module's own
+/// `templates/hello.txt` resource.
+fn write_module(root: &Path, name: &str, greeting: &str) -> PathBuf {
+    let module = root.join(name);
+    fs::create_dir_all(module.join("bifs")).unwrap();
+    fs::create_dir_all(module.join("resources/templates")).unwrap();
+    fs::write(module.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
+    let bif = format!("{}{}Hi", name[..1].to_uppercase(), &name[1..]);
+    fs::write(
+        module.join(format!("bifs/{bif}.bx")),
+        format!(r#"class {{ function invoke() {{ return "{greeting}:" & resourceRead( "templates/hello.txt@{name}" ); }} }}"#),
+    )
+    .unwrap();
+    fs::write(module.join("resources/templates/hello.txt"), format!("{name} file")).unwrap();
+    module
+}
+
+/// Builds `module` into `output` and returns the CLI result.
+fn build_module(dir: &Path, module: &Path, output: &Path, extra: &[&str]) -> Output {
+    let mut args = vec!["--build-module", module.to_str().unwrap(), "--output", output.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    matchbox(dir, &args)
+}
+
+/// Builds a native app from `script` that loads bundles from `home`; returns the app path.
+fn build_app(dir: &Path, script: &str, home: &Path, extra: &[&str]) -> PathBuf {
+    fs::write(dir.join("app.bxs"), script).unwrap();
+    let app = dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+    let mut args = vec!["--target", "native", "--modules-home", home.to_str().unwrap(), "--output", app.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    args.push("app.bxs");
+    success(&matchbox(dir, &args));
+    app
+}
+
+fn run_app(dir: &Path, app: &Path) -> Output {
+    Command::new(app)
+        .current_dir(dir)
+        .env("MATCHBOX_NATIVE_CACHE", dir.join("cache"))
+        .env_remove("MATCHBOX_MODULES_HOME")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn two_bundles_built_separately_load_into_an_app_built_without_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    // Built on their own, so both would have been module 0 under position-based names.
+    let src = dir.path().join("src");
+    let alpha = write_module(&src, "alpha", "A");
+    let beta = write_module(&src, "beta", "B");
+    success(&build_module(dir.path(), &alpha, &home.join("alpha.bxb"), &[]));
+    success(&build_module(dir.path(), &beta, &home.join("beta.bxb"), &[]));
+    // Build the app while its modules home is empty, and install the bundles afterwards.
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let app = build_app(dir.path(), "println( alphaHi() & '|' & betaHi() );", &empty, &[]);
+    let failed = run_app(dir.path(), &app);
+    assert!(!failed.status.success(), "alphaHi must not exist before the module is installed");
+    // Install after the build: the same app now sees both modules.
+    for name in ["alpha.bxb", "beta.bxb"] {
+        fs::copy(home.join(name), empty.join(name)).unwrap();
+    }
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    assert_eq!(text(&output.stdout).trim(), "A:alpha file|B:beta file");
+}
+
+#[test]
+fn the_app_does_not_need_the_compiler() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let module = write_module(&dir.path().join("src"), "greeter", "hi");
+    success(&build_module(dir.path(), &module, &home.join("greeter.bxb"), &[]));
+    let app = build_app(dir.path(), "println( greeterHi() );", &home, &[]);
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    assert_eq!(text(&output.stdout).trim(), "hi:greeter file");
+    // The runner stub is the VM alone; the full executable also holds the compiler.
+    let full = fs::metadata(env!("CARGO_BIN_EXE_matchbox")).unwrap().len();
+    let small = fs::metadata(&app).unwrap().len();
+    assert!(small * 2 < full, "app is {small} bytes, the full matchbox is {full}");
+}
+
+#[test]
+fn three_levels_of_nested_modules_build_into_one_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let outer = write_module(&dir.path().join("src"), "outer", "O");
+    let middle = write_module(&outer.join("modules"), "middle", "M");
+    write_module(&middle.join("modules"), "inner", "I");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let output = build_module(dir.path(), &outer, &home.join("outer.bxb"), &[]);
+    success(&output);
+    assert!(text(&output.stdout).contains("3 module(s)"), "{}", text(&output.stdout));
+    let bundle = ModuleBundle::from_bytes(&fs::read(home.join("outer.bxb")).unwrap()).unwrap();
+    let names: Vec<_> = bundle.modules.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["outer", "middle", "inner"]);
+    assert_eq!(bundle.modules[2].parent_module.as_deref(), Some("middle"));
+    let app = build_app(dir.path(), "println( outerHi() & '|' & middleHi() & '|' & innerHi() );", &home, &[]);
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    assert_eq!(text(&output.stdout).trim(), "O:outer file|M:middle file|I:inner file");
+}
+
+#[test]
+fn a_bundle_inside_another_modules_modules_folder_is_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let child = write_module(&src, "child", "C");
+    let child_bundle = dir.path().join("child.bxb");
+    success(&build_module(dir.path(), &child, &child_bundle, &[]));
+    let parent = write_module(&src, "parent", "P");
+    fs::create_dir_all(parent.join("modules")).unwrap();
+    fs::copy(&child_bundle, parent.join("modules/child.bxb")).unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let output = build_module(dir.path(), &parent, &home.join("parent.bxb"), &[]);
+    success(&output);
+    assert!(text(&output.stdout).contains("2 module(s)"), "{}", text(&output.stdout));
+    let bundle = ModuleBundle::from_bytes(&fs::read(home.join("parent.bxb")).unwrap()).unwrap();
+    assert_eq!(bundle.modules[0].nested_modules, ["child"]);
+    assert_eq!(bundle.modules[1].parent_module.as_deref(), Some("parent"));
+    let app = build_app(dir.path(), "println( parentHi() & '|' & childHi() );", &home, &[]);
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    assert_eq!(text(&output.stdout).trim(), "P:parent file|C:child file");
+}
+
+#[test]
+fn a_module_built_into_the_app_wins_over_an_installed_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let builtin = write_module(&dir.path().join("builtin"), "greeter", "builtin");
+    let installed = write_module(&dir.path().join("installed"), "greeter", "installed");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    success(&build_module(dir.path(), &installed, &home.join("greeter.bxb"), &[]));
+    let app = build_app(dir.path(), "println( greeterHi() );", &home, &["--module", builtin.to_str().unwrap()]);
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    assert_eq!(text(&output.stdout).trim(), "builtin:greeter file");
+    assert!(text(&output.stderr).contains("wins"), "{}", text(&output.stderr));
+}
+
+#[test]
+fn two_installed_bundles_with_the_same_module_name_are_an_error_naming_both_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let module = write_module(&dir.path().join("src"), "greeter", "x");
+    success(&build_module(dir.path(), &module, &home.join("one.bxb"), &[]));
+    fs::copy(home.join("one.bxb"), home.join("two.bxb")).unwrap();
+    let app = build_app(dir.path(), "println( 1 );", &home, &[]);
+    let output = run_app(dir.path(), &app);
+    assert!(!output.status.success());
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("one.bxb") && stderr.contains("two.bxb") && stderr.contains("greeter"), "{stderr}");
+}
+
+#[test]
+fn damaged_and_foreign_files_fail_with_a_message_that_names_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let module = write_module(&src, "greeter", "x");
+    let good = dir.path().join("good.bxb");
+    success(&build_module(dir.path(), &module, &good, &[]));
+    let good_bytes = fs::read(&good).unwrap();
+    let bundle = ModuleBundle::from_bytes(&good_bytes).unwrap();
+
+    let mut wrong_target = bundle.clone();
+    wrong_target.target = Some("riscv64-unknown-none".into());
+    let mut wrong_version = bundle.clone();
+    wrong_version.matchbox_version = "0.0.1".into();
+    // a program built with --build, not a module
+    fs::write(dir.path().join("prog.bxs"), "println( 1 );").unwrap();
+    success(&matchbox(dir.path(), &["--build", "--output", "prog.bxb", "prog.bxs"]));
+
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        ("garbage.bxb", b"this is not a bundle".to_vec(), "not a MatchBox module bundle"),
+        ("truncated.bxb", good_bytes[..good_bytes.len() / 2].to_vec(), "corrupt or truncated"),
+        ("target.bxb", wrong_target.to_bytes().unwrap(), "built for riscv64-unknown-none"),
+        ("version.bxb", wrong_version.to_bytes().unwrap(), "built with MatchBox 0.0.1"),
+        ("prog.bxb", fs::read(dir.path().join("prog.bxb")).unwrap(), "not a module bundle"),
+    ];
+    let app_home = dir.path().join("home");
+    fs::create_dir_all(&app_home).unwrap();
+    let app = build_app(dir.path(), "println( 1 );", &app_home, &[]);
+    for (file, bytes, expected) in cases {
+        let _ = fs::remove_dir_all(&app_home);
+        fs::create_dir_all(&app_home).unwrap();
+        fs::write(app_home.join(file), bytes).unwrap();
+        let output = run_app(dir.path(), &app);
+        assert!(!output.status.success(), "{file} should not load");
+        let stderr = text(&output.stderr);
+        assert!(stderr.contains(file) && stderr.contains(expected), "{file}: {stderr}");
+    }
+}
+
+#[test]
+fn a_source_module_in_the_home_is_skipped_with_a_notice_and_the_app_still_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let module = write_module(&dir.path().join("src"), "greeter", "ok");
+    success(&build_module(dir.path(), &module, &home.join("greeter.bxb"), &[]));
+    write_module(&home, "notes", "source");
+    let app = build_app(dir.path(), "println( greeterHi() );", &home, &[]);
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    assert_eq!(text(&output.stdout).trim(), "ok:greeter file");
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("Skipping source module 'notes'") && stderr.contains("--build-module"), "{stderr}");
+}
+
+#[test]
+fn the_environment_replaces_the_modules_home_of_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let built_with = dir.path().join("built-with");
+    let other = dir.path().join("other");
+    fs::create_dir_all(&built_with).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let module = write_module(&dir.path().join("src"), "greeter", "env");
+    success(&build_module(dir.path(), &module, &other.join("greeter.bxb"), &[]));
+    let app = build_app(dir.path(), "println( greeterHi() );", &built_with, &[]);
+    let output = Command::new(&app)
+        .current_dir(dir.path())
+        .env("MATCHBOX_NATIVE_CACHE", dir.path().join("cache"))
+        .env("MATCHBOX_MODULES_HOME", &other)
+        .output()
+        .unwrap();
+    success(&output);
+    assert_eq!(text(&output.stdout).trim(), "env:greeter file");
+}
+
+#[test]
+fn a_bundle_has_no_source_and_no_build_machine_path_unless_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = write_module(&dir.path().join("src"), "greeter", "x");
+    fs::write(
+        module.join("bifs/GreeterHi.bx"),
+        "// SECRETMARKER\nclass { function invoke() { return 1; } }",
+    )
+    .unwrap();
+    let stripped = dir.path().join("stripped.bxb");
+    let kept = dir.path().join("kept.bxb");
+    success(&build_module(dir.path(), &module, &stripped, &[]));
+    success(&build_module(dir.path(), &module, &kept, &["--keep-source"]));
+    let contains = |bytes: &[u8], needle: &str| bytes.windows(needle.len()).any(|w| w == needle.as_bytes());
+    let stripped_bytes = fs::read(&stripped).unwrap();
+    let kept_bytes = fs::read(&kept).unwrap();
+    assert!(!contains(&stripped_bytes, "SECRETMARKER") && !contains(&stripped_bytes, "function configure"));
+    assert!(contains(&kept_bytes, "function configure"));
+    let build_dir = dir.path().to_str().unwrap();
+    assert!(!contains(&stripped_bytes, build_dir) && !contains(&kept_bytes, build_dir), "the build machine path leaked");
+    assert!(contains(&stripped_bytes, "bxModules/greeter/ModuleConfig.bx"));
+}
+
+#[test]
+fn resources_are_per_module_and_can_be_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let alpha = write_module(&src, "alpha", "A");
+    let beta = write_module(&src, "beta", "B");
+    // a file read outside resources/ is not packed, and the build says so
+    fs::write(alpha.join("stray.json"), "{}").unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let output = build_module(dir.path(), &alpha, &home.join("alpha.bxb"), &[]);
+    success(&output);
+    assert!(text(&output.stderr).contains("stray.json"), "{}", text(&output.stderr));
+    success(&build_module(dir.path(), &beta, &home.join("beta.bxb"), &["--no-resources"]));
+    let script = r#"
+        println( resourceRead( "templates/hello.txt@alpha" ) );
+        println( resourceExists( "templates/hello.txt@beta" ) );
+        println( resourceExists( "templates/hello.txt" ) );
+        println( resourceList( "@alpha" ).toList() );
+    "#;
+    let app = build_app(dir.path(), script, &home, &[]);
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    let lines: Vec<_> = text(&output.stdout).lines().map(str::to_owned).collect();
+    assert_eq!(lines, ["alpha file", "false", "false", "templates/hello.txt"]);
+}
+
+#[test]
+fn modules_home_needs_a_native_target() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.bxs"), "println( 1 );").unwrap();
+    let output = matchbox(dir.path(), &["--modules-home", "x", "--target", "wasi", "app.bxs"]);
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("--modules-home"), "{}", text(&output.stderr));
+}

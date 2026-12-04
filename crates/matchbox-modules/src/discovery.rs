@@ -128,6 +128,20 @@ pub fn discover_modules_with_config(
     Ok(discover_module_installations(project_dir, extra_module_paths, home, config_path)?.modules)
 }
 
+/// Discover one module folder and the modules nested in its `modules/` folder, and nothing else: no project
+/// `box.json`, no `boxlang_modules/`, no installed modules. This is what `--build-module` compiles.
+///
+/// # Errors
+/// Returns an error when the folder is not a module or a nested module is invalid.
+pub fn discover_module_tree(module_dir: &Path) -> Result<Vec<ModuleInfo>> {
+    let module_dir = module_dir
+        .canonicalize()
+        .with_context(|| format!("Module folder {} does not exist", module_dir.display()))?;
+    // A folder that does not exist is a project with no box.json, config or packages.
+    let no_project = std::env::temp_dir().join(format!("matchbox-no-project-{}", std::process::id()));
+    Ok(discover_module_installations(&no_project, &[module_dir], None, None)?.modules)
+}
+
 /// Resolve configuration once so package selection and HTTP privacy use the same snapshot.
 pub fn discover_module_installations(
     project_dir: &Path,
@@ -687,53 +701,10 @@ fn descriptor_metadata(source: &str) -> Result<DescriptorMetadata> {
     Ok(result)
 }
 fn order_modules(modules: Vec<ModuleInfo>) -> Result<Vec<ModuleInfo>> {
-    let mut names = HashMap::new();
-    for (index, module) in modules.iter().enumerate() {
-        if names.insert(module.name.to_lowercase(), index).is_some() {
-            bail!("Duplicate module name: {}", module.name);
-        }
-    }
-    fn visit(
-        index: usize,
-        modules: &[ModuleInfo],
-        names: &HashMap<String, usize>,
-        states: &mut [u8],
-        order: &mut Vec<usize>,
-    ) -> Result<()> {
-        if states[index] == 2 {
-            return Ok(());
-        }
-        if states[index] == 1 {
-            bail!(
-                "Circular module dependency involving {}",
-                modules[index].name
-            );
-        }
-        states[index] = 1;
-        for dependency in modules[index]
-            .nested_modules
-            .iter()
-            .chain(&modules[index].dependencies)
-        {
-            let next = *names.get(&dependency.to_lowercase()).with_context(|| {
-                format!(
-                    "Module {} requires missing module {dependency}",
-                    modules[index].name
-                )
-            })?;
-            visit(next, modules, names, states, order)?;
-        }
-        states[index] = 2;
-        order.push(index);
-        Ok(())
-    }
-    let mut states = vec![0; modules.len()];
-    let mut order = Vec::new();
-    for index in 0..modules.len() {
-        visit(index, &modules, &names, &mut states, &mut order)?;
-    }
-    Ok(order
-        .into_iter()
-        .map(|index| modules[index].clone())
-        .collect())
+    let nodes: Vec<_> = modules
+        .iter()
+        .map(|m| (m.name.clone(), m.nested_modules.iter().chain(&m.dependencies).cloned().collect()))
+        .collect();
+    let mut slots: Vec<Option<ModuleInfo>> = modules.into_iter().map(Some).collect();
+    Ok(matchbox_vm::module_bundle::dependency_order(&nodes)?.into_iter().filter_map(|index| slots[index].take()).collect())
 }

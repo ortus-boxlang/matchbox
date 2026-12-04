@@ -288,14 +288,11 @@ mod native {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".matchbox")));
-        let discovered = matchbox_modules::discovery::discover_module_installations(
-            project,
-            &[],
-            home.or(default_home.as_deref()),
-            config,
-        )?;
-        let programs = matchbox_modules::programs::prepare_installed(
+        let home = home.or(default_home.as_deref());
+        let discovered = matchbox_modules::discovery::discover_module_installations(project, &[], home, config)?;
+        let programs = matchbox_modules::programs::prepare_installed_with_bundles(
             &discovered.modules,
+            home,
             matchbox_vm::bundle::TARGET,
         )?;
         let modules = LoadedModules::load(vm, programs, &matchbox_vm::bundle::cache_root())?;
