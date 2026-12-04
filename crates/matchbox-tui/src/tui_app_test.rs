@@ -18,6 +18,7 @@ mod tests {
         pub structs: HashMap<usize, HashMap<String, BxValue>>,
         pub next_id: usize,
         pub interner: matchbox_vm::vm::intern::StringInterner,
+        pub gc_suspended: bool,
     }
 
     impl MockVM {
@@ -31,6 +32,7 @@ mod tests {
                 structs: HashMap::new(),
                 next_id: 1,
                 interner: matchbox_vm::vm::intern::StringInterner::new(),
+                gc_suspended: false,
             }
         }
     }
@@ -317,8 +319,8 @@ mod tests {
         fn end_output_capture(&mut self) -> Option<String> {
             Some(String::new())
         }
-        fn suspend_gc(&mut self) {}
-        fn resume_gc(&mut self) {}
+        fn suspend_gc(&mut self) { self.gc_suspended = true; }
+        fn resume_gc(&mut self) { self.gc_suspended = false; }
         fn push_root(&mut self, _: BxValue) {}
         fn pop_root(&mut self) {}
         fn get_interner(&mut self) -> &mut matchbox_vm::vm::intern::StringInterner {
@@ -500,6 +502,13 @@ mod tests {
             tui.set_dirty();
             assert!(tui.is_dirty());
         });
+    }
+
+    #[test]
+    fn test_tui_init_resumes_gc_after_initialization() {
+        let mut vm = MockVM::new();
+        let _result = TUI::new().bx_init(&mut vm);
+        assert!(!vm.gc_suspended, "bx_init must leave garbage collection enabled after initialization returns, whether it succeeds or fails");
     }
 
     #[test]
