@@ -1,7 +1,7 @@
 pub mod chunk;
 pub mod gc;
 pub mod intern;
-#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+#[cfg(not(target_os = "espidf"))]
 mod members;
 mod calls;
 mod classes;
@@ -10,7 +10,7 @@ mod scopes;
 mod contexts;
 mod events;
 mod interceptors;
-#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+#[cfg(not(target_os = "espidf"))]
 pub(crate) mod components;
 mod component_runtime;
 mod request_scope;
@@ -576,9 +576,9 @@ pub struct VM {
     soap_clients: HashMap<String, BxValue>,
     /// VM-owned class scopes, shared by repeated promotions of the same source class.
     class_scopes: HashMap<(String, String), Result<BxValue, String>>,
-    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    #[cfg(not(target_os = "espidf"))]
     pub(crate) runtime_services: Option<crate::module_services::Services>,
-    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    #[cfg(not(target_os = "espidf"))]
     members: HashMap<String, HashMap<String, members::RegisteredMember>>,
     pub output_buffer: Option<String>,
     output_capture_stack: Vec<Option<String>>,
@@ -620,7 +620,7 @@ impl VM {
 }
 
 impl BxVM for VM {
-    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    #[cfg(not(target_os = "espidf"))]
     fn box_runtime(&mut self) -> Result<BxValue, String> {
         Ok(crate::module_services::Services::for_vm(self).runtime())
     }
@@ -1617,15 +1617,15 @@ impl BxVM for VM {
 
     fn append_interception_points(&mut self, names: Vec<String>) -> Result<(), String> { VM::append_interception_points(self, names); Ok(()) }
     fn interception_points(&self) -> Vec<String> { VM::interception_points(self) }
-    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    #[cfg(not(target_os = "espidf"))]
     fn execution_components(&self) -> Result<Vec<BxValue>, String> { Ok(VM::execution_components(self)) }
-    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    #[cfg(not(target_os = "espidf"))]
     fn component_names(&self) -> Vec<String> { VM::component_names(self) }
-    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    #[cfg(not(target_os = "espidf"))]
     fn invoke_component(&mut self, name: &str, attributes: BxValue, body: BxValue) -> Result<BxValue, String> { VM::invoke_component(self, name, attributes, body).map_err(|error| error.to_string()) }
     fn register_interceptor(&mut self, target: BxValue) -> Result<(), String> { VM::register_interceptor(self, target) }
     fn unregister_interceptor(&mut self, target: BxValue) -> Result<(), String> { VM::unregister_interceptor(self, target) }
-    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    #[cfg(not(target_os = "espidf"))]
     fn new_interceptor(&mut self, class: &str, properties: BxValue, name: &str, record: Option<BxValue>) -> Result<BxValue, String> { crate::module_services::new_interceptor(self, class, properties, name, record).map_err(|error| error.to_string()) }
     fn announce(&mut self, name: &str, data: BxValue) -> Result<(), String> { VM::announce(self, name, data) }
 
@@ -2733,9 +2733,9 @@ impl VM {
             cli_args: Vec::new(),
             soap_clients: HashMap::new(),
             class_scopes: HashMap::new(),
-            #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+            #[cfg(not(target_os = "espidf"))]
             runtime_services: None,
-            #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+            #[cfg(not(target_os = "espidf"))]
             members: HashMap::new(),
             output_buffer: None,
             output_capture_stack: Vec::new(),
@@ -8291,7 +8291,7 @@ impl VM {
         name: &str,
         args: Vec<BxValue>,
     ) -> Result<BxValue> {
-        #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+        #[cfg(not(target_os = "espidf"))]
         if let Some((member, receiver)) = self.registered_member(receiver, name) {
             let function = self.heap.read_retained_value(&member.function).map_err(anyhow::Error::msg)?;
             let (args, names) = member.arguments(receiver, args, None)?;
@@ -8982,7 +8982,7 @@ impl VM {
             return Ok(());
         }
 
-        #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+        #[cfg(not(target_os = "espidf"))]
         if let Some((member, member_receiver)) = self.registered_member(receiver_val, &name) {
             let args = self.fibers[fiber_idx].stack.drain(receiver_idx + 1..).collect();
             let (args, names) = match member.arguments(member_receiver, args, names) {

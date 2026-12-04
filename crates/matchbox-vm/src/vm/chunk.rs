@@ -503,3 +503,60 @@ pub enum IcEntry {
         namespace: u64,
     },
 }
+
+impl Chunk {
+    /// Recursively clears embedded source text from this chunk tree.
+    ///
+    /// `filename` and per-opcode `lines` are preserved so errors still report `file:line`, and classes
+    /// that several chunks share stay shared.
+    pub fn strip_source(&mut self) {
+        strip_shared(self, &mut HashMap::new());
+    }
+}
+
+/// Clears embedded source text from a chunk tree while preserving shared class constants.
+///
+/// `done` maps a shared class or interface to its stripped copy, so every user of it keeps sharing one.
+///
+/// # Arguments
+/// * `chunk` - The chunk whose source text is cleared, recursively including sub-chunks.
+/// * `done` - Map from a shared value's address to its already stripped copy.
+///
+/// # Returns
+/// Nothing; `chunk` is modified in place and `done` is extended with any newly stripped classes.
+fn strip_shared(chunk: &mut Chunk, done: &mut HashMap<usize, Constant>) {
+    chunk.source = String::new();
+    for constant in chunk.constants.iter_mut() {
+        let key = match constant {
+            Constant::CompiledFunction(f) => {
+                strip_shared(&mut f.chunk, done);
+                continue;
+            }
+            Constant::Class(c) => c.addr(),
+            Constant::Interface(i) => i.addr(),
+            _ => continue,
+        };
+        if let Some(stripped) = done.get(&key) {
+            *constant = stripped.clone();
+            continue;
+        }
+        match constant {
+            Constant::Class(c) => {
+                let c = c.make_mut();
+                strip_shared(&mut c.constructor.chunk, done);
+                for (_, m) in c.methods.iter_mut() {
+                    strip_shared(&mut m.chunk, done);
+                }
+            }
+            Constant::Interface(i) => {
+                for (_, m) in i.make_mut().methods.iter_mut() {
+                    if let Some(f) = m {
+                        strip_shared(&mut f.chunk, done);
+                    }
+                }
+            }
+            _ => {}
+        }
+        done.insert(key, constant.clone());
+    }
+}
