@@ -49,12 +49,17 @@ impl std::fmt::Debug for TUI {
 
 #[bx_methods]
 impl TUI {
+    /// Initializes the terminal for BoxLang TUI use.
+    ///
+    /// # Errors
+    /// Returns the terminal initialization error. Garbage collection is resumed on both success and failure.
     pub fn bx_init(&mut self, vm: &mut dyn BxVM) -> Result<(), String> {
         vm.suspend_gc();
         if let Err(err) = self.init() {
             vm.resume_gc();
             return Err(err);
         }
+        vm.resume_gc();
         Ok(())
     }
 
