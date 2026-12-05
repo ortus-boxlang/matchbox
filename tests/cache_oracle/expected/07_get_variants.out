@@ -1,0 +1,14 @@
+get many class = true
+get many keys = [nope, user_1, user_2]
+get many user_1 present = true
+get many user_1 value = ana
+get many nope present = false
+get filter keys = [user_1, user_2]
+get filter value = bo
+lookup many = nope=false,user_1=true
+lookup filter = order_1=true
+getQuiet = ana
+getQuiet is quiet = true
+keys filter = [user_1, user_2]
+keys filter none = []
+getKeys all = [order_1, user_1, user_2]

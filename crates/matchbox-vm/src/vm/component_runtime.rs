@@ -49,7 +49,7 @@ impl BxNativeObject for BodyResult {
         }
     }
 }
-#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+#[cfg(not(target_os = "espidf"))]
 pub(super) fn default_body_result(vm: &mut dyn BxVM) -> BxValue {
     BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(BodyResult {
         kind: 0,

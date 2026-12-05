@@ -1,0 +1,26 @@
+// getOrSet: the supplier runs only on a miss, with the same timeout rules as set.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+calls = 0;
+v1 = c.getOrSet( "k", () => { calls++; return "made"; } );
+v2 = c.getOrSet( "k", () => { calls++; return "again"; } );
+p( "first", v1 );
+p( "second", v2 );
+p( "supplier calls", calls );
+p( "stored", c.get( "k" ).get() );
+c.getOrSet( "t", () => "x", 77 );
+p( "timeout only", c.getCachedObjectMetadata( "t" ).timeout & "/" & c.getCachedObjectMetadata( "t" ).lastAccessTimeout );
+c.getOrSet( "t2", () => "x", 66, 33 );
+p( "both timeouts", c.getCachedObjectMetadata( "t2" ).timeout & "/" & c.getCachedObjectMetadata( "t2" ).lastAccessTimeout );
+c.getOrSet( "t3", () => "x", 55, 22, { by: "me" } );
+p( "metadata", jsonSerialize( c.getCachedObjectMetadata( "t3" ).metadata ) );
+n = c.getOrSet( "nullish", () => javacast( "null", 0 ) );
+p( "null supplier result", isNull( n ) );
+p( "null supplier stored", c.lookup( "nullish" ) );
+calls = 0;
+c.getOrSet( "nullish", () => { calls++; return "second"; } );
+p( "null supplier calls again", calls );
+try { c.getOrSet( "boom", () => { throw( "supplier failed" ); } ); } catch ( any e ) { p( "supplier error", e.message ); }
+p( "failed supplier stored", c.lookup( "boom" ) );
+p( "hits counted by second getOrSet", c.getCachedObjectMetadata( "k" ).hits );

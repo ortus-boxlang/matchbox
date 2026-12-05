@@ -16,7 +16,7 @@ use std::{
 };
 
 pub const TARGET: &str = env!("MATCHBOX_TARGET");
-pub const MAGIC: &[u8; 8] = b"MBMODS\0\x0D"; // \x0D: resources; \x0C: classes and interfaces are stored once (types::shared)
+pub const MAGIC: &[u8; 8] = b"MBMODS\0\x0E"; // \x0E: module resources and modules home; \x0D: resources; \x0C: classes and interfaces are stored once (types::shared)
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SharedLibrary {
@@ -41,9 +41,12 @@ impl Artifact {
                 self.target
             );
         }
+        #[cfg(not(target_family = "wasm"))]
         if self.abi != matchbox_plugin_sdk::ABI_MAJOR {
             bail!("Unsupported native plugin ABI {}", self.abi);
         }
+        #[cfg(target_family = "wasm")]
+        bail!("Native module libraries cannot load in WebAssembly");
         self.validate_files()
     }
     fn files(&self) -> impl Iterator<Item = (&str, &str, &[u8])> {
@@ -255,6 +258,8 @@ pub struct Module {
     #[serde(with = "json_string")]
     pub settings: serde_json::Value,
     pub artifact: Option<Artifact>,
+    /// The module's `resources/` folder, read with `resourceRead( "path@module" )`.
+    pub resources: crate::resources::Resources,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Application {
@@ -264,6 +269,9 @@ pub struct Application {
     pub resources: crate::resources::Resources,
     /// The application's `expandPath` mappings (`boxlang.json`, `Application.bx`), fixed when it was built.
     pub mappings: Vec<crate::paths::PathMapping>,
+    /// The folder of `.bxb` module bundles the app loads at startup (see [`crate::module_bundle`]), as given
+    /// at build time; `MATCHBOX_MODULES_HOME` replaces it.
+    pub modules_home: Option<String>,
 }
 impl Application {
     pub fn from_executable(bytes: &[u8]) -> Result<Self> {
@@ -293,7 +301,15 @@ impl Application {
             crate::resources::use_packed(std::mem::take(&mut self.resources));
         }
         vm.set_path_mappings(std::mem::take(&mut self.mappings));
-        let loaded = LoadedModules::load(vm, self.modules, cache)?;
+        let mut modules = self.modules;
+        if let Some(home) = crate::module_bundle::modules_home(self.modules_home.as_deref()) {
+            let installed = crate::module_bundle::read_home(&home, &modules)?;
+            if !installed.is_empty() {
+                modules.extend(installed);
+                modules = crate::module_bundle::order_modules(modules)?;
+            }
+        }
+        let loaded = LoadedModules::load(vm, modules, cache)?;
         let module_mappings = loaded.mappings(vm)?;
         vm.add_path_mappings(module_mappings.into_iter().map(|m| crate::paths::PathMapping::new(&m.name, m.path, m.external)));
         self.chunk.reconstruct_functions();
@@ -354,6 +370,9 @@ impl LoadedModules {
             records: Vec::new(),
         };
         let result = (|| -> Result<()> {
+            for module in &mut modules {
+                crate::resources::use_module_packed(&module.name, std::mem::take(&mut module.resources));
+            }
             let services = crate::module_services::Services::for_vm(vm);
             vm.register_component_runtime()?;
             let settings_id = vm.struct_new();
@@ -403,10 +422,15 @@ impl LoadedModules {
                 }
                 let module = &mut modules[index];
                 if let Some(artifact) = &module.artifact {
-                    let path = artifact.extract(cache)?;
-                    unsafe { crate::plugins::load_module(vm, &path, Some(&module.name)) }
-                        .map_err(anyhow::Error::msg)
-                        .with_context(|| format!("Module {}", module.name))?;
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        let path = artifact.extract(cache)?;
+                        unsafe { crate::plugins::load_module(vm, &path, Some(&module.name)) }
+                            .map_err(anyhow::Error::msg)
+                            .with_context(|| format!("Module {}", module.name))?;
+                    }
+                    #[cfg(target_family = "wasm")]
+                    bail!("Module {} carries a native library, which cannot load in WebAssembly", module.name);
                 }
                 for class in &mut module.classes {
                     class.chunk.reconstruct_functions();

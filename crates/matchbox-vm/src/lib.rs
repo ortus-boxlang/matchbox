@@ -1,6 +1,7 @@
 extern crate self as matchbox_vm;
 
 pub mod bifs;
+pub mod cache;
 pub mod paths;
 pub mod stdout;
 #[cfg(not(any(target_family = "wasm", target_os = "espidf")))]
@@ -12,9 +13,11 @@ pub mod vm;
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 pub mod plugins;
 pub mod resources;
-#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+#[cfg(not(target_os = "espidf"))]
 pub mod bundle;
-#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+#[cfg(not(target_os = "espidf"))]
+pub mod module_bundle;
+#[cfg(not(target_os = "espidf"))]
 mod module_services;
 
 #[cfg(not(target_arch = "wasm32"))]

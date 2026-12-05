@@ -1,0 +1,41 @@
+// CacheService: registry of named caches and providers.
+function p( label, value ) { println( label & " = " & value ); }
+function msg( e ) { return reReplace( e.message, " ?(Valid|Available) (caches|providers) are:.*$", "" ); }
+svc = cacheService();
+p( "service class", isObject( svc ) );
+p( "has default", svc.hasCache( "default" ) );
+p( "has DEFAULT", svc.hasCache( "DEFAULT" ) );
+p( "has missing", svc.hasCache( "svc_missing" ) );
+p( "default cache name", svc.getDefaultCache().getName() );
+p( "getCache default is default cache", svc.getCache( "default" ).getName() );
+c = svc.createCache( "svc_one", "BoxCacheProvider", { maxObjects: 11 } );
+p( "created name", c.getName() );
+p( "has created", svc.hasCache( "svc_one" ) );
+p( "registered contains created", svc.getRegisteredCaches().find( "svc_one" ) > 0 );
+p( "getCache same cache", svc.getCache( "svc_one" ).getConfig().properties.maxObjects );
+c.set( "k", "v" );
+p( "separate from default", cache( "svc_one" ).lookup( "k" ) & "/" & cache().lookup( "k" ) );
+p( "cache BIF by name", cache( "svc_one" ).getName() );
+try { svc.createCache( "svc_one", "BoxCacheProvider", { maxObjects: 12 } ); p( "create twice", "accepted" ); } catch ( any e ) { p( "create twice error", e.message ); }
+p( "create twice keeps first config", svc.getCache( "svc_one" ).getConfig().properties.maxObjects );
+p( "create twice keeps entries", svc.getCache( "svc_one" ).lookup( "k" ) );
+ifAbsent = svc.createCacheIfAbsent( "svc_one", "BoxCacheProvider", { maxObjects: 13 } );
+p( "createCacheIfAbsent existing", ifAbsent.getConfig().properties.maxObjects );
+fresh = svc.createCacheIfAbsent( "svc_two", "BoxCacheProvider", { maxObjects: 14 } );
+p( "createCacheIfAbsent new", fresh.getConfig().properties.maxObjects );
+dflt = svc.createDefaultCache( "svc_three" );
+p( "createDefaultCache", dflt.getName() & "/" & dflt.getType() & "/" & dflt.getConfig().properties.maxObjects );
+p( "providers registered", svc.getRegisteredProviders().sort( "text" ).toString() );
+p( "hasProvider BoxCacheProvider", svc.hasProvider( "BoxCacheProvider" ) );
+p( "hasProvider boxcacheprovider", svc.hasProvider( "boxcacheprovider" ) );
+p( "hasProvider missing", svc.hasProvider( "Nope" ) );
+try { svc.createCache( "svc_bad", "NoSuchProvider", {} ); p( "unknown provider", "accepted" ); } catch ( any e ) { p( "unknown provider error", msg( e ) ); }
+try { svc.getCache( "svc_never" ); p( "getCache missing", "returned" ); } catch ( any e ) { p( "getCache missing error", msg( e ) ); }
+try { cache( "svc_never" ); p( "cache BIF missing", "returned" ); } catch ( any e ) { p( "cache BIF missing error", msg( e ) ); }
+svc.shutdownCache( "svc_two" );
+p( "after shutdownCache", svc.hasCache( "svc_two" ) );
+p( "cacheNames has svc_one", cacheNames().find( "svc_one" ) > 0 );
+p( "cacheNames sorted core", cacheNames().sort( "text" ).toString() );
+svc.clearAllCaches();
+p( "clearAllCaches empties svc_one", svc.getCache( "svc_one" ).getSize() );
+p( "cacheService BIF same service", isObject( cacheService() ) );

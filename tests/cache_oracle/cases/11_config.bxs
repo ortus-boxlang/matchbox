@@ -1,0 +1,35 @@
+// Configuration processing: defaults, overrides, type coercion and unknown properties.
+function p( label, value ) { println( label & " = " & value ); }
+function flat( s ) { return s.keyArray().sort( "text" ).map( ( k ) => k & "=" & s[ k ] ).toList( "," ); }
+svc = cacheService();
+d = cache().getConfig();
+p( "default name", d.name );
+p( "default provider", d.provider );
+p( "default props", flat( d.properties ) );
+c = svc.createCache( "cfg_partial", "BoxCacheProvider", { maxObjects: 5 } );
+p( "partial props", flat( c.getConfig().properties ) );
+c = svc.createCache( "cfg_strings", "BoxCacheProvider", { maxObjects: "7", defaultTimeout: "120", resetTimeoutOnAccess: "true", evictionPolicy: "LFU" } );
+p( "string coercion", flat( c.getConfig().properties ) );
+p( "string coercion types", jsonSerialize( c.getConfig().properties.maxObjects ) & "," & jsonSerialize( c.getConfig().properties.resetTimeoutOnAccess ) );
+c = svc.createCache( "cfg_unknown", "BoxCacheProvider", { custom: "x", maxObjects: 9 } );
+p( "unknown property", flat( c.getConfig().properties ) );
+c = svc.createCache( "cfg_empty", "BoxCacheProvider", {} );
+p( "empty props", flat( c.getConfig().properties ) );
+p( "new cache name", c.getName() );
+p( "new cache type", c.getType() );
+p( "new cache enabled", c.isEnabled() );
+try { svc.createCache( "cfg_badtype", "BoxCacheProvider", { maxObjects: "many" } ); p( "bad number accepted", "yes" ); } catch ( any e ) { p( "bad number error", e.message ); }
+// resetTimeoutOnAccess pushes the idle clock forward
+c = svc.createCache( "cfg_reset", "BoxCacheProvider", { resetTimeoutOnAccess: true, defaultLastAccessTimeout: 2 } );
+c.set( "k", "v", 100, 2 );
+sleep( 1200 ); c.get( "k" ); sleep( 1200 );
+p( "present after reset on access", c.get( "k" ).isPresent() );
+// useLastAccessTimeouts false ignores the idle timeout
+c = svc.createCache( "cfg_nolast", "BoxCacheProvider", { useLastAccessTimeouts: false } );
+c.set( "k", "v", 100, 1 );
+sleep( 1500 );
+p( "present with last access timeouts off", c.get( "k" ).isPresent() );
+// defaultTimeout is used by set()
+c = svc.createCache( "cfg_deftimeout", "BoxCacheProvider", { defaultTimeout: 42, defaultLastAccessTimeout: 21 } );
+c.set( "k", "v" );
+p( "defaults applied", c.getCachedObjectMetadata( "k" ).timeout & "/" & c.getCachedObjectMetadata( "k" ).lastAccessTimeout );

@@ -1,0 +1,25 @@
+//! BoxLang compatible cache core.
+//!
+//! This module holds the value types every cache provider shares: [`CacheKey`] (case-insensitive
+//! keys), [`CacheEntry`] (value plus timeouts and counters), [`CacheConfig`] (BoxLang property
+//! coercion) and [`CacheStats`] (counters and the truncated hit rate). Everything here takes the
+//! current time as a parameter so the behavior can be tested without a clock. Behavior is pinned
+//! to BoxLang by the cases in `tests/cache_oracle`.
+
+pub mod config;
+pub mod entry;
+pub mod filter;
+pub mod key;
+pub mod policy;
+pub mod provider;
+pub mod stats;
+pub mod store;
+
+pub use config::{CacheConfig, ConfigError, ConfigValue};
+pub use entry::CacheEntry;
+pub use filter::{FilterKind, KeyFilter};
+pub use key::CacheKey;
+pub use policy::EvictionPolicy;
+pub use stats::CacheStats;
+pub use provider::{BoxCacheProvider, SetOutcome};
+pub use store::{BlackHoleStore, ConcurrentStore, ObjectStore, StoreSettings, build_store};

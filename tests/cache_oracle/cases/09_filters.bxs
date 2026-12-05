@@ -1,0 +1,36 @@
+// Key filters: wildcard, regex and the session prefix filter.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+for ( k in [ "user_1", "user_22", "User_3", "order_1", "order-2", "x.y", "session_a", "bx.session.b" ] ) { c.set( k, k ); }
+function keysOf( f ) { return c.getKeys( f ).sort( "text" ).toString(); }
+f = cacheFilter( "user_*" );
+p( "filter is an object", isObject( f ) );
+p( "wildcard prefix", keysOf( f ) );
+p( "wildcard suffix", keysOf( cacheFilter( "*_1" ) ) );
+p( "wildcard middle", keysOf( cacheFilter( "*r_2*" ) ) );
+p( "wildcard question mark", keysOf( cacheFilter( "user_?" ) ) );
+p( "wildcard multiple patterns", keysOf( cacheFilter( "user_1,order_1" ) ) );
+p( "wildcard exact", keysOf( cacheFilter( "x.y" ) ) );
+p( "wildcard none", keysOf( cacheFilter( "nothing*" ) ) );
+// literal characters, sets, negated sets and escapes
+c.clearAll();
+for ( k in [ "x.y", "xzy", "a(b)", "a+b", "aab", "helloaworld", "hellodworld", "hello[abc]world", "a*b", "aXXb", "a]b", "axb" ] ) { c.set( k, k ); }
+p( "literal dot", keysOf( cacheFilter( "x.y" ) ) );
+p( "literal parentheses", keysOf( cacheFilter( "a(b)" ) ) );
+p( "literal plus", keysOf( cacheFilter( "a+b" ) ) );
+p( "set", keysOf( cacheFilter( "hello[abc]world" ) ) );
+p( "negated set bang", keysOf( cacheFilter( "hello[!abc]world" ) ) );
+p( "negated set caret", keysOf( cacheFilter( "hello[^abc]world" ) ) );
+p( "range", keysOf( cacheFilter( "hello[a-c]world" ) ) );
+p( "escaped star", keysOf( cacheFilter( "a\*b" ) ) );
+p( "escaped bracket", keysOf( cacheFilter( "hello\[abc]world" ) ) );
+p( "closing bracket in set", keysOf( cacheFilter( "a[]x]b" ) ) );
+p( "unclosed bracket", keysOf( cacheFilter( "a[b" ) ) );
+c.clearAll();
+for ( k in [ "user_1", "user_22", "User_3", "order_1", "order-2", "x.y", "session_a", "bx.session.b" ] ) { c.set( k, k ); }
+rf = cacheFilter( "^order[_-]\d$", true );
+p( "regex filter is an object", isObject( rf ) );
+p( "regex", keysOf( rf ) );
+p( "regex case", keysOf( cacheFilter( "^user_\d+$", true ) ) );
+p( "regex dot", keysOf( cacheFilter( "x\.y", true ) ) );

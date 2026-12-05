@@ -5,6 +5,7 @@ use matchbox_compiler::{ast::*, parser, tokenizer::{lex, TokenKind}};
 use matchbox_vm::{
     Chunk,
     bundle::{Artifact, Bif, BifMember, Component, Module, ModuleClass, SharedLibrary, TARGET},
+    module_bundle::ModuleBundle,
 };
 use serde::Deserialize;
 use std::{collections::HashMap, fs, path::Path};
@@ -39,8 +40,135 @@ struct LibraryLocation {
     sha256: String,
 }
 
+/// What a module compile produces besides code.
+#[derive(Clone, Copy)]
+struct Settings {
+    /// Download artifacts that are given as a URL (build time only, never at startup).
+    allow_remote: bool,
+    /// A published bundle: file names relative to the module and no build-machine path in it.
+    publish: bool,
+    /// Pack the module's `resources/` folder.
+    resources: bool,
+}
+
+/// Compile modules to embed in an app build.
 pub fn prepare(modules: &[ModuleInfo], target: &str) -> Result<Vec<Module>> {
-    prepare_modules(modules, target, true)
+    prepare_modules(modules, target, Settings { allow_remote: true, publish: false, resources: true })
+}
+
+/// What `matchbox --build-module` is asked to leave out of a bundle.
+#[derive(Clone, Copy, Default)]
+pub struct BundleOptions {
+    /// Keep the source text in the bundle (it is stripped by default).
+    pub keep_source: bool,
+    /// Leave out the module's `resources/` folder.
+    pub no_resources: bool,
+}
+
+/// Compile a module and its nested modules into one bundle for `target`.
+///
+/// `modules` is the module tree from discovery. A `.bxb` bundle inside a module's `modules/` folder is
+/// merged in as a nested module of it. Source text and build-machine paths are stripped unless
+/// `options.keep_source`.
+///
+/// # Errors
+/// Returns an error when a module needs native source compilation, has no prebuilt library for `target`,
+/// does not compile, or when a nested bundle cannot be read or repeats a module name.
+pub fn build_bundle(modules: &[ModuleInfo], target: &str, options: BundleOptions) -> Result<ModuleBundle> {
+    if let Some(module) = modules.iter().find(|module| module.has_native) {
+        bail!("Module {} is source-only native: build its native library first so box.json lists it under matchbox.artifacts", module.name);
+    }
+    set_mappings(modules);
+    let mut compiled = prepare_modules(modules, target, Settings { allow_remote: false, publish: true, resources: !options.no_resources })?;
+    // A bundle inside a module's modules/ folder is a prebuilt nested module.
+    for info in modules {
+        for file in bundle_files(&info.path.join("modules"))? {
+            let nested = ModuleBundle::from_bytes(&fs::read(&file)?).with_context(|| format!("Cannot load module bundle {}", file.display()))?;
+            let root = nested.modules.first().map(|m| m.name.clone()).with_context(|| format!("Module bundle {} is empty", file.display()))?;
+            let parent = compiled.iter_mut().find(|module| module.name == info.name).context("Module missing from its own bundle")?;
+            parent.nested_modules.push(root.clone());
+            let mut nested = nested.modules;
+            nested[0].parent_module = Some(info.name.clone());
+            compiled.extend(nested);
+        }
+    }
+    let mut compiled = matchbox_vm::module_bundle::order_modules(compiled)?;
+    // The root module comes first, then its nested modules, parents before children.
+    compiled.reverse();
+    if !options.keep_source {
+        for module in &mut compiled {
+            module.descriptor.strip_source();
+            module.bifs.strip_source();
+            module.classes.iter_mut().for_each(|class| class.chunk.strip_source());
+        }
+    }
+    Ok(ModuleBundle::new(compiled))
+}
+
+/// The `.bxb` files directly inside `directory`, in file name order. A missing folder has none.
+fn bundle_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let Ok(entries) = fs::read_dir(directory) else { return Ok(Vec::new()) };
+    let mut files: Vec<_> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file() && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("bxb")))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Files outside `resources/` that a bundle leaves out although they are not code, for the build warning.
+///
+/// # Errors
+/// Returns an error when a folder cannot be listed.
+pub fn left_out_files(root: &Path) -> Result<Vec<String>> {
+    fn visit(root: &Path, directory: &Path, out: &mut Vec<String>) -> Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            let top = directory == root;
+            if name.starts_with('.') || (top && matches!(name.as_str(), "resources" | "modules" | "bifs" | "build" | "dist" | "target" | "native" | "matchbox")) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                visit(root, &path, out)?;
+                continue;
+            }
+            let lower = name.to_lowercase();
+            let code = path.extension().is_some_and(|e| e == "bx" || e == "bxs");
+            let doc = lower == "box.json" || lower.starts_with("readme") || lower.starts_with("license") || lower.starts_with("changelog") || lower.ends_with(".md");
+            if !code && !doc {
+                out.push(path.strip_prefix(root)?.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    visit(root, root, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+/// Compiles module classes may import by `/bxModules/<name>`; point those mappings at the module folders.
+fn set_mappings(modules: &[ModuleInfo]) {
+    matchbox_compiler::mappings::set_mappings(modules.iter().map(|module| {
+        matchbox_compiler::mappings::Mapping::new(&format!("/bxModules/{}", module.name), &module.path, false)
+    }).collect());
+}
+
+/// The name part of every internal global a module compiles to: its lowercase name with each character
+/// other than a letter or digit written as `_` and two hex digits. A module name is unique in an app
+/// (as in BoxLang), so two separately built bundles never share a global, and the escape is reversible
+/// so two different names never share one either.
+fn internal_id(name: &str) -> String {
+    name.to_lowercase().chars().fold(String::new(), |mut id, c| {
+        if c.is_ascii_alphanumeric() {
+            id.push(c);
+        } else {
+            id.push_str(&format!("_{:02x}", u32::from(c)));
+        }
+        id
+    })
 }
 /// Installed runtime packages must contain their native bytes, never fetch them at startup.
 pub fn prepare_installed(modules: &[ModuleInfo], target: &str) -> Result<Vec<Module>> {
@@ -48,19 +176,38 @@ pub fn prepare_installed(modules: &[ModuleInfo], target: &str) -> Result<Vec<Mod
         bail!("Source-only native modules cannot load at runtime; install a package with prebuilt artifacts");
     }
     // Webroot and routed workers compile installed descriptors on their owning thread.
-    matchbox_compiler::mappings::set_mappings(modules.iter().map(|module| {
-        matchbox_compiler::mappings::Mapping::new(&format!("/bxModules/{}", module.name), &module.path, false)
-    }).collect());
-    prepare_modules(modules, target, false)
+    set_mappings(modules);
+    prepare_modules(modules, target, Settings { allow_remote: false, publish: false, resources: true })
 }
-fn prepare_modules(modules: &[ModuleInfo], target: &str, allow_remote: bool) -> Result<Vec<Module>> {
+/// Installed source modules plus the compiled `.bxb` bundles in `home/modules`, in load order.
+///
+/// A source module wins over a bundle of the same name.
+///
+/// # Errors
+/// Returns the errors of [`prepare_installed`] and of reading the bundles.
+pub fn prepare_installed_with_bundles(modules: &[ModuleInfo], home: Option<&Path>, target: &str) -> Result<Vec<Module>> {
+    let mut prepared = prepare_installed(modules, target)?;
+    if let Some(home) = home {
+        let bundles = matchbox_vm::module_bundle::read_home(&home.join("modules"), &prepared)?;
+        if !bundles.is_empty() {
+            prepared.extend(bundles);
+            prepared = matchbox_vm::module_bundle::order_modules(prepared)?;
+        }
+    }
+    Ok(prepared)
+}
+fn prepare_modules(modules: &[ModuleInfo], target: &str, settings: Settings) -> Result<Vec<Module>> {
     modules
         .iter()
-        .enumerate()
-        .map(|(index, module)| {
+        .map(|module| {
+            let id = internal_id(&module.name);
+            // A bundle has no folder: files are named from the module, not from the build machine.
+            let file_name = |relative: &str, absolute: &Path| -> String {
+                if settings.publish { format!("bxModules/{}/{relative}", module.name) } else { absolute.to_string_lossy().into_owned() }
+            };
             let source = fs::read_to_string(module.path.join("ModuleConfig.bx"))?;
-            let class = format!("__mb_config_{index}");
-            let instance = format!("__mb_module_{index}");
+            let class = format!("__mb_config_{id}");
+            let instance = format!("__mb_module_{id}");
             let mut ast = parser::parse(&source, Some("ModuleConfig.bx"))?;
             rename_class(&mut ast, &class)?;
             // Both named and anonymous descriptor classes are supported.
@@ -71,16 +218,16 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, allow_remote: bool) -> 
             let descriptor = compile(
                 &ast,
                 &source,
-                &module.path.join("ModuleConfig.bx").to_string_lossy(),
+                &file_name("ModuleConfig.bx", &module.path.join("ModuleConfig.bx")),
                 modules,
             )?;
             let mut bifs_ast = Vec::new();
             let mut bif_registrations = Vec::new();
             for (bif_index, (name, source)) in module.bif_classes.iter().enumerate() {
-                let class = format!("__mb_bif_{index}_{bif_index}");
-                let instance = format!("__mb_bif_instance_{index}_{bif_index}");
+                let class = format!("__mb_bif_{id}__{bif_index}");
+                let instance = format!("__mb_bif_instance_{id}__{bif_index}");
                 let mut ast = parser::parse(source, Some(name))?;
-                let function = format!("__mb_bif_function_{index}_{bif_index}");
+                let function = format!("__mb_bif_function_{id}__{bif_index}");
                 let (aliases, members) = bif_annotations(&ast, name)?;
                 bif_registrations.push(Bif {
                     instance: instance.clone(),
@@ -117,7 +264,7 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, allow_remote: bool) -> 
             let bifs = compile(
                 &bifs_ast,
                 "",
-                &module.path.join("bifs/module-bifs.bx").to_string_lossy(),
+                &file_name("bifs/module-bifs.bx", &module.path.join("bifs/module-bifs.bx")),
                 modules,
             )?;
             let mut classes = Vec::new();
@@ -125,7 +272,8 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, allow_remote: bool) -> 
             for (class_index, file) in class_files(&module.path)?.into_iter().enumerate() {
                 let relative = file.strip_prefix(&module.path)?;
                 let name = relative.with_extension("").to_string_lossy().replace(['/', '\\'], ".");
-                let global = format!("__mb_class_{index}_{class_index}");
+                let global = format!("__mb_class_{id}__{class_index}");
+                let display = file_name(&relative.to_string_lossy().replace('\\', "/"), &file);
                 let source = fs::read_to_string(&file)?;
                 if file.extension().is_some_and(|extension| extension == "bxs") {
                     // ponytail: conservative lexer filter; ambiguous scripts still parse.
@@ -142,7 +290,7 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, allow_remote: bool) -> 
                     });
                     if !has_class { continue; }
                 }
-                let mut ast = parser::parse(&source, file.to_str())?;
+                let mut ast = parser::parse(&source, Some(&display))?;
                 if !ast.iter().any(|s| matches!(s.kind, StatementKind::ClassDecl { .. })) { continue; }
                 // Loading a class must not execute surrounding script/application statements.
                 ast.retain(|s| matches!(s.kind, StatementKind::Import { .. } | StatementKind::ClassDecl { .. } | StatementKind::InterfaceDecl { .. }));
@@ -166,14 +314,20 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, allow_remote: bool) -> 
                 rename_class(&mut ast, &global)?;
                 classes.push(ModuleClass {
                     path: relative.to_string_lossy().into_owned(), global,
-                    chunk: compile(&ast, &source, &file.to_string_lossy(), modules)
+                    chunk: compile(&ast, &source, &display, modules)
                         .with_context(|| format!("Cannot compile module class {}", file.display()))?,
                 });
             }
-            let artifact = read_artifact(&module.path, target, allow_remote)?;
+            let artifact = read_artifact(&module.path, target, settings.allow_remote)?;
+            let resources = module.path.join("resources");
+            let resources = if settings.resources && resources.is_dir() {
+                matchbox_vm::resources::collect_folder(&resources).map_err(anyhow::Error::msg)?
+            } else {
+                Default::default()
+            };
             Ok(Module {
                 name: module.name.clone(),
-                path: module.path.to_string_lossy().into_owned(),
+                path: if settings.publish { format!("/bxModules/{}", module.name) } else { module.path.to_string_lossy().into_owned() },
                 dependencies: module.dependencies.clone(),
                 parent_module: module.parent_module.clone(),
                 nested_modules: module.nested_modules.clone(),
@@ -185,6 +339,7 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, allow_remote: bool) -> 
                 components,
                 settings: module.settings.clone(),
                 artifact,
+                resources,
             })
         })
         .collect()

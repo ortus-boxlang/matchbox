@@ -1,0 +1,13 @@
+empty objectCount = 0
+empty expiredCount = 0
+objectCount = 2
+expiredCount before expiry = 0
+objectCount keeps expired entries = 2
+expiredCount after expiry = 1
+hits untouched = 0
+misses untouched = 0
+toStruct objectCount = 2
+toStruct expiredCount = 1
+objectCount after reap = 1
+expiredCount after reap = 0
+objectCount after clear = 0

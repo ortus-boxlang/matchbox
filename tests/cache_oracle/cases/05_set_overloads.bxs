@@ -1,0 +1,26 @@
+// Every documented shape of set(), and how timeouts are interpreted.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+c.set( "one", 1 );
+c.set( "two", 2, 50 );
+c.set( "three", 3, 60, 40 );
+c.set( "four", 4, 70, 50, { by: "test" } );
+function t( k ) { var m = c.getCachedObjectMetadata( k ); return m.timeout & "/" & m.lastAccessTimeout; }
+p( "one", t( "one" ) );
+p( "two", t( "two" ) );
+p( "three", t( "three" ) );
+p( "four", t( "four" ) );
+c.set( { s1: 10, s2: 20 } );
+p( "struct set keys", c.getKeys().sort( "text" ).toString() );
+p( "struct set s1 timeouts", t( "s1" ) );
+c.set( { m1: 1, m2: 2 }, 80, 70 );
+p( "struct set with timeouts", t( "m1" ) & " " & t( "m2" ) );
+c.set( "numstr", "x", "90" );
+p( "string timeout", t( "numstr" ) );
+try { c.set( "dec", "x", 12.7 ); p( "decimal timeout", t( "dec" ) ); } catch ( any e ) { p( "decimal timeout error", e.message ); }
+try { c.set( "neg", "x", -5 ); p( "negative timeout", t( "neg" ) ); } catch ( any e ) { p( "negative timeout error", e.message ); }
+c.set( "types", [ 1, "a", { x: 1 } ] );
+p( "array value", jsonSerialize( c.get( "types" ).get() ) );
+c.set( "nullish", "" );
+p( "empty string present", c.get( "nullish" ).isPresent() );

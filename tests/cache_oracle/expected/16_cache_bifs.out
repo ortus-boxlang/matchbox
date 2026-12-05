@@ -1,0 +1,13 @@
+cache() class = true
+cache() name = default
+cache( 'default' ) name = default
+cache( 'DEFAULT' ) name = default
+cacheNames class = true
+cacheNames core = [bxCodeSnippets, bxHttpClients, bxRegex, bxSessions, default]
+cacheProviders = [BoxCacheProvider]
+cacheService class = true
+cacheFilter is an object = true
+cacheFilter regex class = true
+cacheFilter regex false class = true
+cache missing error = Input [cacheName] for component [cache] Cache nope_cache does not exist.
+bad regex error = BoxValidationException

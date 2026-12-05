@@ -1,0 +1,23 @@
+// objectCount and expiredCount are live counts of what the store holds.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+c.clearStats();
+p( "empty objectCount", c.getStats().objectCount() );
+p( "empty expiredCount", c.getStats().expiredCount() );
+c.set( "fresh", "v" );
+c.set( "stale", "v", 1 );
+p( "objectCount", c.getStats().objectCount() );
+p( "expiredCount before expiry", c.getStats().expiredCount() );
+sleep( 1300 );
+p( "objectCount keeps expired entries", c.getStats().objectCount() );
+p( "expiredCount after expiry", c.getStats().expiredCount() );
+p( "hits untouched", c.getStats().hits() );
+p( "misses untouched", c.getStats().misses() );
+p( "toStruct objectCount", c.getStats().toStruct().objectCount );
+p( "toStruct expiredCount", c.getStats().toStruct().expiredCount );
+c.reap();
+p( "objectCount after reap", c.getStats().objectCount() );
+p( "expiredCount after reap", c.getStats().expiredCount() );
+c.clear( "fresh" );
+p( "objectCount after clear", c.getStats().objectCount() );

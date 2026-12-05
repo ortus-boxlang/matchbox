@@ -1,0 +1,15 @@
+0 hits 0 misses = 0
+1 hits 0 misses = 100
+0 hits 1 misses = 0
+1 hits 1 misses = 50
+1 hits 2 misses = 33
+2 hits 1 misses = 66
+1 hits 3 misses = 25
+29 hits 71 misses = 28
+57 hits 43 misses = 56
+58 hits 42 misses = 57
+7 hits 93 misses = 7
+99 hits 1 misses = 99
+100 hits 0 misses = 100
+33 hits 67 misses = 33
+14 hits 86 misses = 14

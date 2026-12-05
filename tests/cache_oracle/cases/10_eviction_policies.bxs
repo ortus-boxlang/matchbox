@@ -1,0 +1,57 @@
+// Which entry each eviction policy removes. BoxLang evicts inside reap(), not inside set().
+function p( label, value ) { println( label & " = " & value ); }
+svc = cacheService();
+function run( policy ) {
+	var c = svc.createCache( "evict_" & policy, "BoxCacheProvider", { maxObjects: 3, evictionPolicy: policy, evictCount: 1 } );
+	c.set( "a", 1 ); sleep( 30 );
+	c.set( "b", 2 ); sleep( 30 );
+	c.set( "c", 3 ); sleep( 30 );
+	c.get( "a" ); c.get( "a" ); sleep( 30 );
+	c.get( "b" ); sleep( 30 );
+	c.set( "d", 4 ); sleep( 30 );
+	c.get( "d" ); c.get( "d" ); c.get( "d" );
+	p( policy & " set does not evict", c.getKeys().sort( "text" ).toString() );
+	c.reap();
+	p( policy & " after reap", c.getKeys().sort( "text" ).toString() );
+	p( policy & " evictionCount", c.getStats().evictionCount() );
+	c.set( "e", 5 );
+	c.reap();
+	p( policy & " after second reap", c.getKeys().sort( "text" ).toString() );
+	p( policy & " evictionCount again", c.getStats().evictionCount() );
+}
+for ( policy in [ "LRU", "LFU", "FIFO", "LIFO", "MRU", "MFU" ] ) { run( policy ); }
+// Random: only the counts are deterministic
+c = svc.createCache( "evict_random", "BoxCacheProvider", { maxObjects: 3, evictionPolicy: "Random" } );
+for ( k in [ "a", "b", "c", "d", "e", "f" ] ) { c.set( k, k ); }
+c.reap();
+p( "random size after reap", c.getSize() );
+p( "random evictions", c.getStats().evictionCount() );
+// evictCount larger than one
+c = svc.createCache( "evict_many", "BoxCacheProvider", { maxObjects: 4, evictionPolicy: "FIFO", evictCount: 2 } );
+for ( k in [ "a", "b", "c", "d", "e" ] ) { c.set( k, k ); sleep( 30 ); }
+c.reap();
+p( "evictCount 2 keys", c.getKeys().sort( "text" ).toString() );
+p( "evictCount 2 evictions", c.getStats().evictionCount() );
+// the limit is checked as size >= maxObjects
+c = svc.createCache( "evict_limit", "BoxCacheProvider", { maxObjects: 3, evictionPolicy: "FIFO" } );
+c.set( "a", 1 ); sleep( 30 ); c.set( "b", 2 ); sleep( 30 ); c.set( "c", 3 );
+c.reap();
+p( "at the limit", c.getKeys().sort( "text" ).toString() );
+c = svc.createCache( "evict_under", "BoxCacheProvider", { maxObjects: 3, evictionPolicy: "FIFO" } );
+c.set( "a", 1 ); c.set( "b", 2 );
+c.reap();
+p( "under the limit", c.getKeys().sort( "text" ).toString() );
+// eternal entries are never evicted
+c = svc.createCache( "evict_eternal", "BoxCacheProvider", { maxObjects: 2, evictionPolicy: "FIFO", evictCount: 2 } );
+c.set( "keep1", 1, 0 ); sleep( 30 ); c.set( "keep2", 2, 0 ); sleep( 30 ); c.set( "gone", 3 );
+c.reap();
+p( "eternal survives", c.getKeys().sort( "text" ).toString() );
+// evictCount 0 disables eviction
+c = svc.createCache( "evict_zero", "BoxCacheProvider", { maxObjects: 2, evictionPolicy: "FIFO", evictCount: 0 } );
+c.set( "a", 1 ); c.set( "b", 2 ); c.set( "c", 3 );
+c.reap();
+p( "evictCount zero", c.getKeys().sort( "text" ).toString() );
+// overwriting an existing key adds nothing
+c = svc.createCache( "evict_overwrite", "BoxCacheProvider", { maxObjects: 2, evictionPolicy: "FIFO" } );
+c.set( "a", 1 ); c.set( "b", 2 ); c.set( "a", 3 );
+p( "overwrite keys", c.getKeys().sort( "text" ).toString() );
