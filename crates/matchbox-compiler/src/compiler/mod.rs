@@ -88,6 +88,8 @@ pub struct Compiler {
     current_function_is_static: bool,
     is_function: bool,
     is_component_body: bool,
+    /// Set while compiling an assignment whose value is already on the stack.
+    stack_value_ready: bool,
 }
 
 impl Compiler {
@@ -119,6 +121,7 @@ impl Compiler {
             current_function_is_static: false,
             is_function: false,
             is_component_body: false,
+            stack_value_ready: false,
         }
     }
 
@@ -150,6 +153,7 @@ impl Compiler {
             current_function_is_static: false,
             is_function: false,
             is_component_body: false,
+            stack_value_ready: false,
         }
     }
 
@@ -2222,6 +2226,11 @@ impl Compiler {
                 self.compile_expression(expr)?;
                 Ok(())
             }
+            ExpressionKind::Identifier(name) if self.stack_value_ready && name == "__mb_stack_value" => {
+                // The value is already on the stack (see compile_savecontent).
+                self.stack_value_ready = false;
+                Ok(())
+            }
             ExpressionKind::Identifier(name) => {
                 let lower_name = name.to_lowercase();
                 let is_js_import = self
@@ -2334,7 +2343,7 @@ impl Compiler {
 
                 if let ExpressionKind::Identifier(name) = &base.kind {
                     let lower_name = name.to_lowercase();
-                    if lower_name == "println" || lower_name == "echo" {
+                    if lower_name == "println" {
                         for arg in args {
                             self.compile_expression(&arg.value)?;
                         }
@@ -2852,7 +2861,8 @@ impl Compiler {
     }
 
     /// `savecontent variable="x" trim="true" append="false"`: run the body with its output captured and
-    /// store the text in `x`. Compiled as `x = __mb_savecontent( body, trim, append, previous )`.
+    /// store the text in `x`. Compiled as `x = __mb_savecontent( body, trim, append, previous ).returnValue`,
+    /// with the early-exit handling of any other component (`return` discards the output and leaves).
     fn compile_savecontent(&mut self, attributes: &[(Expression, Expression)], body: Option<&[Statement]>, line: u32) -> Result<()> {
         let Some(body) = body else { bail!("The savecontent component requires a body") };
         let attribute = |name: &str| {
@@ -2871,17 +2881,40 @@ impl Compiler {
             },
             _ => None,
         };
-        let Some(variable) = attribute("variable").and_then(text_of) else {
-            bail!("The savecontent component requires a literal variable attribute")
+        let Some(variable) = attribute("variable") else {
+            bail!("The savecontent component requires a variable attribute")
         };
-        // `variables.html` and `local.html` name the same variable as `html` in a MatchBox script or function.
-        let name = match variable.split_once('.') {
-            Some((scope, rest)) if (scope.eq_ignore_ascii_case("variables") || scope.eq_ignore_ascii_case("local")) && !rest.contains('.') => rest.to_string(),
-            Some(_) => bail!("The savecontent variable [{variable}] must be a plain variable name"),
-            None => variable,
+        // The variable is any path BoxLang's setVariable accepts: `html`, `variables.html`, `request.page.html`.
+        // A name computed at run time is a key of the `variables` scope.
+        let (read, target) = match text_of(variable) {
+            Some(text) => {
+                let read = Self::parse_variable_expression(&text, line)?;
+                let assignment = Self::parse_variable_expression(&format!("{text} = 1"), line)?;
+                let ExpressionKind::Assignment { target, .. } = assignment.kind else {
+                    bail!("The savecontent variable [{text}] must be a variable name or path")
+                };
+                (read, target)
+            }
+            None => {
+                let base = Box::new(Expression::new(ExpressionKind::Identifier("variables".into()), line));
+                let index = Box::new(variable.clone());
+                (
+                    Expression::new(ExpressionKind::ArrayAccess { base: base.clone(), index: index.clone() }, line),
+                    crate::ast::AssignmentTarget::Index { base, index },
+                )
+            }
         };
         let append = attribute("append");
 
+        // A member or index store takes its base (and index) below the value, so they go on the stack first.
+        match &target {
+            crate::ast::AssignmentTarget::Identifier(_) => {}
+            crate::ast::AssignmentTarget::Member { base, .. } => self.compile_expression(base)?,
+            crate::ast::AssignmentTarget::Index { base, index } => {
+                self.compile_expression(base)?;
+                self.compile_expression(index)?;
+            }
+        }
         self.compile_expression(&Expression::new(ExpressionKind::Identifier("__mb_savecontent".into()), line))?;
         let function = self.compile_function(&format!("savecontent@{line}@{}", self.chunk.code.len()), &[], &FunctionBody::Component(body.to_vec()), AstFunctionModifiers::default(), FunctionKind::ComponentBody)?;
         let function = self.chunk.add_constant(Constant::CompiledFunction(function));
@@ -2897,26 +2930,63 @@ impl Compiler {
         }
         // The previous value is only read when appending, so a plain savecontent never touches an undefined variable.
         match append {
-            Some(_) => self.compile_expression(&Expression::new(ExpressionKind::Identifier(name.clone()), line))?,
+            Some(_) => self.compile_expression(&read)?,
             None => {
                 let null = self.chunk.add_constant(Constant::Null);
                 self.chunk.emit1(op::CONSTANT, null, line);
             }
         }
         self.chunk.emit1(op::CALL, 4, line);
-
-        let lower_name = name.to_lowercase();
-        if let Some(slot) = self.resolve_local(&name) {
-            self.chunk.emit1(op::SET_LOCAL_POP, slot as u32, line);
-        } else if self.is_class || self.is_function {
-            let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(lower_name.as_str())));
-            self.chunk.emit1(op::SET_PRIVATE, name_idx as u32, line);
-            self.chunk.emit0(op::POP, line);
-        } else {
-            let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(lower_name.as_str())));
-            self.chunk.emit1(op::SET_GLOBAL_POP, name_idx as u32, line);
+        self.chunk.emit0(op::DUP, line);
+        let early = self.chunk.add_constant(Constant::String(BoxString::new("isEarlyExit")));
+        self.chunk.emit2(op::INVOKE, early, 0, line);
+        let skip = self.chunk.code.len();
+        self.chunk.emit1(op::JUMP_IF_FALSE, 0, line);
+        self.chunk.emit0(op::POP, line);
+        if !self.is_component_body {
+            let value = self.chunk.add_constant(Constant::String(BoxString::new("returnValue")));
+            self.chunk.emit1(op::MEMBER, value, line);
         }
-        Ok(())
+        self.chunk.emit0(op::RETURN, line);
+        let continue_at = self.chunk.code.len();
+        self.chunk.code[skip] = op::JUMP_IF_FALSE as u32 | (((continue_at - skip - 1) as u32) << 8);
+        self.chunk.emit0(op::POP, line);
+        let value = self.chunk.add_constant(Constant::String(BoxString::new("returnValue")));
+        self.chunk.emit1(op::MEMBER, value, line);
+
+        // The captured text is on the stack: store it in the target.
+        match target {
+            crate::ast::AssignmentTarget::Identifier(_) => {
+                self.stack_value_ready = true;
+                self.compile_expression_as_statement(&Expression::new(
+                    ExpressionKind::Assignment {
+                        target,
+                        value: Box::new(Expression::new(ExpressionKind::Identifier("__mb_stack_value".into()), line)),
+                    },
+                    line,
+                ))
+            }
+            crate::ast::AssignmentTarget::Member { member, .. } => {
+                let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(member.as_str())));
+                self.chunk.emit1(op::SET_MEMBER, name_idx as u32, line);
+                self.chunk.emit0(op::POP, line);
+                Ok(())
+            }
+            crate::ast::AssignmentTarget::Index { .. } => {
+                self.chunk.emit0(op::SET_INDEX, line);
+                self.chunk.emit0(op::POP, line);
+                Ok(())
+            }
+        }
+    }
+
+    /// One expression from source text, for names that are only known as attribute text.
+    fn parse_variable_expression(text: &str, line: u32) -> Result<Expression> {
+        let statements = parser::parse(&format!("{text};"), None)?;
+        match statements.into_iter().next() {
+            Some(Statement { kind: StatementKind::Expression(expression), .. }) => Ok(expression),
+            _ => bail!("The savecontent variable [{text}] must be a variable name or path (line {line})"),
+        }
     }
 
     fn compile_component(&mut self, name: &str, attributes: &[(Expression, Expression)], body: Option<&[Statement]>, line: u32) -> Result<()> {

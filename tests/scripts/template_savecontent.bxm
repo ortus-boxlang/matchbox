@@ -39,5 +39,28 @@ try {
     bx:savecontent variable="lost" { echo( "x" ); throw( "boom" ); }
 } catch ( any e ) { caught = true; }
 expect( caught, true, "errors propagate out of savecontent" );
+
+// any variable path works
+data = {};
+bx:savecontent variable="data.page" { echo( "in struct" ); }
+expect( data.page, "in struct", "savecontent into a struct key" );
+bx:savecontent variable="variables.scoped" { echo( "scoped" ); }
+expect( scoped, "scoped", "variables. prefix" );
+
+// a computed name
+name = "computed";
+bx:savecontent variable="#name#" { echo( "dynamic" ); }
+expect( computed, "dynamic", "variable name computed at run time" );
+
+// return inside the body discards the output, leaves the variable alone, and returns from the function
+function early() {
+    kept = "before";
+    bx:savecontent variable="kept" {
+        echo( "lost" );
+        return "early";
+    }
+    return "late";
+}
+expect( early(), "early", "return inside savecontent returns from the function" );
 println( "savecontent ok" );
 </bx:script>

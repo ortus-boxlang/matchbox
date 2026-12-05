@@ -422,7 +422,8 @@ pub fn box_module_reload(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValu
 }
 
 /// `savecontent`, compiled as `__mb_savecontent( body, trim, append, previous )`: runs the body with its
-/// output captured and returns the captured text (after `previous` when appending).
+/// output captured. Returns a component result whose `returnValue` is the captured text (after `previous`
+/// when appending), or the body's own early-exit result, which discards the output as in BoxLang.
 pub fn save_content(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let [body, trim, append, previous] = args else {
         return Err("savecontent requires a body, trim, append and the previous value".into());
@@ -438,14 +439,15 @@ pub fn save_content(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
         if vm.native_object_data(result, "matchbox.component.body_result").is_some()
             && vm.native_object_call_method(id, "isEarlyExit", &[])?.as_bool()
         {
-            return Err("return, break and continue are not supported inside savecontent".into());
+            return Ok(result);
         }
     }
     let mut text = if trim.as_bool() { output.trim().to_string() } else { output };
     if append.as_bool() && !previous.is_null() {
         text = format!("{}{}", vm.to_string(*previous), text);
     }
-    Ok(BxValue::new_ptr(vm.string_new(text)))
+    let text = BxValue::new_ptr(vm.string_new(text));
+    Ok(crate::vm::component_runtime::body_result_with_value(vm, 0, text))
 }
 
 /// `super.method( args )`, compiled as `__supercall( this, definingClass, method, args... )`.

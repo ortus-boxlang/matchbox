@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `bx:savecontent` in templates and script: `variable`, `trim` and `append`, matching the BoxLang JVM. It captures the body output into a plain variable name (`html` or `variables.html`); `return`, `break` and `continue` inside the body raise an error for now
+- `bx:savecontent` in templates and script: `variable` (any variable path such as `html`, `variables.html` or `data.page`, or a computed name), `trim`, `append`, and `return` inside the body (the output is discarded and the function returns), matching the BoxLang JVM
 - The `$bx` metadata convention, matching the BoxLang JVM: `value.$bx` on structs, arrays, class instances and class `variables` scopes, with `meta`, `$class` (an object with `getName()` and `getSimpleName()`), `getTarget()`, `registerChangeListener( [key], listener )` and `removeChangeListener( key )`. `$bx.meta` has the BoxLang field names for structs and for classes (name, functions with parameters, extends, implements, and so on). Class properties, annotations, documentation and the source path are not kept by MatchBox, so those fields are empty
 - Change listeners on structs, arrays and class `variables` scopes, through `$bx` as on the JVM: `value.$bx.registerChangeListener( [key], ( key, newValue, oldValue, target ) => newValue )` and `variables.$bx.registerChangeListener( ... )` inside a class. One listener per key (registering again replaces it) and a key listener wins over the catch-all, as in BoxLang. Listeners run on assignment, `structInsert()`, `structUpdate()`, `structDelete()`, `arrayAppend()`, `arrayInsertAt()`, `arrayDeleteAt()`, index assignment, and writes to a class `variables` scope (including generated setters), and the value they return is what gets stored. Like BoxLang, `arrayClear()` and `arrayPop()` do not notify, and `arrayDeleteAt()` notifies after the removal. Array keys are 1-based indexes. Values with no listener keep the fast path, and a hot JIT loop that appends to an observed array falls back to the interpreter so listeners still run
 - Symbolic link support matching the BoxLang JVM (BL-2820): `fileIsSymlink( path )`, `fileReadSymlink( path, resolve )`, an `overwrite` argument on `fileCreateSymlink()` (which now returns the link path), `isLink` and `linkTarget` keys on `fileInfo()` (the `is_symlink` and `target` keys remain as aliases), `isLink` and `linkTarget` columns in the `directoryList()` query, and a `followLinks` argument (default false) on `directoryList()`, `directoryCopy()` and `directoryDelete()`. `directoryCopy()` now copies links as links
+
+### Fixed
+
+- `echo()` wrote a trailing newline because the compiler treated it as `println()`. It now writes the text only, like BoxLang's `echo()` and `writeOutput()`
 
 ## [0.13.0] - 2026-11-10
 
