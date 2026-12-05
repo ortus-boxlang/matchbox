@@ -1,0 +1,166 @@
+# Cache parity with BoxLang: API and design sketch
+
+Status: proposal, no code written. Target: BoxLang 1.20 (`ortus.boxlang.runtime.cache`, about 7,000 lines of Java).
+Goal: a `.bx` file that uses `cache()` behaves the same on BoxLang and on MatchBox. BoxLang is the oracle.
+
+## Decisions already made
+
+1. `ConcurrentSoftReferenceStore` is accepted by name and behaves as `ConcurrentStore`. It never drops entries under memory pressure. This is documented.
+2. `freeMemoryPercentageThreshold` is honored. On native it reads free system memory. On ESP32 it reads free heap.
+3. No CFML compat BIFs (`cacheGet`, `cachePut`, and so on). Core API only.
+4. Cluster support and the scheduler come after the cache.
+
+## What the user sees (identical to BoxLang)
+
+BIFs: `cache( name )`, `cacheNames()`, `cacheProviders()`, `cacheFilter( filter, useRegex )`, `cacheService()`.
+
+The object returned by `cache()` (the provider) has:
+
+| Group | Methods |
+| --- | --- |
+| Read | `get( key )` (returns an `Attempt`), `get( keys )`, `get( filter )`, `getQuiet`, `getAsync`, `lookup`, `lookupQuiet` |
+| Write | `set( key, value, timeout, lastAccessTimeout, metadata )` and its shorter forms, `set( struct )`, `setQuiet`, `getOrSet( key, supplier, timeout, lastAccessTimeout, metadata )` |
+| Remove | `clear( key )`, `clear( keys )`, `clearQuiet`, `clearAll()`, `clearAll( filter )`, `clearByPrefix` |
+| Inspect | `getKeys()`, `getKeys( filter )`, `getSize()`, `getStats()`, `clearStats()`, `getStoreMetadataReport()`, `getStoreMetadataKeyMap()`, `getCachedObjectMetadata( key )`, `getName()`, `getType()`, `getConfig()`, `isEnabled()` |
+| Lifecycle | `reap()`, `shutdown()` |
+
+`cacheService()` has: `getCache`, `getDefaultCache`, `hasCache`, `registerCache`, `replaceCache`, `createCache`, `createCacheIfAbsent`, `createDefaultCache`, `getRegisteredCaches`, `getRegisteredProviders`, `hasProvider`, `registerProvider`, `removeProvider`, `removeAllCaches`, `clearAllCaches`, `reapAllCaches`, `shutdownCache`.
+
+Config (`caches` in `boxlang.json`), same names and defaults:
+
+```
+"caches": { "default": { "provider": "BoxCacheProvider", "properties": {
+  "evictCount": 1, "evictionPolicy": "LRU", "freeMemoryPercentageThreshold": 0,
+  "maxObjects": 1000, "defaultLastAccessTimeout": 1800, "defaultTimeout": 3600,
+  "objectStore": "ConcurrentStore", "reapFrequency": 120,
+  "resetTimeoutOnAccess": false, "useLastAccessTimeouts": true } } }
+```
+
+Eviction policies: LRU, LFU, FIFO, LIFO, MRU, MFU, Random. Key filters: wildcard, regex, session-prefix.
+Events: `afterCacheElementInsert`, `afterCacheElementUpdated`, `beforeCacheElementRemoved`, `afterCacheElementRemoved`, `afterCacheClearAll`, `afterCacheRegistration`, `beforeCacheRemoval`, `afterCacheRemoval`, `beforeCacheReplacement`, `beforeCacheShutdown`, `afterCacheShutdown`, `afterCacheServiceStartup`, `beforeCacheServiceShutdown`, `afterCacheServiceShutdown`.
+
+## The central design problem: who owns a cached value
+
+BoxLang threads share one heap, so `cache().get( "k" )` returns the same object that was stored. MatchBox is different:
+
+- `threadNew` runs a cooperative fiber inside one VM.
+- The server runs several worker VMs, each with its own heap, so a value cannot be shared by pointer.
+- A VM garbage collector must see cached values as roots, or they are freed.
+
+So a cached value has one of two forms, chosen by the runtime mode:
+
+| Mode | Where | Stored as | Semantics |
+| --- | --- | --- | --- |
+| **Rooted** | native runner, WASM, ESP32, Lambda (one VM) | a rooted heap handle (`retain_value`) | Exact parity: `get` returns the same reference. |
+| **Portable** | server (several worker VMs) | an owned deep copy (`PortableValue`) | One cache shared by all workers. `get` returns a fresh copy, so a change made after `get` does not write back. |
+
+In portable mode a value that cannot be copied (closure, class instance, native handle) is rejected on `set` with a clear error. It fails loudly and does not give a per-worker miss.
+
+## Module layout
+
+New module `crates/matchbox-vm/src/cache/` (no OS or JVM assumptions, so it builds for WASM and ESP32). The BIFs stay in `bifs/cache.rs`.
+
+```
+cache/mod.rs        public re-exports
+cache/key.rs        CacheKey (case-insensitive, like BoxLang Key)
+cache/entry.rs      CacheEntry, EntryValue
+cache/config.rs     CacheConfig, defaults, typed processing
+cache/stats.rs      CacheStats
+cache/value.rs      EntryValue::{Rooted, Portable}
+cache/filter.rs     KeyFilter::{Wildcard, Regex, SessionPrefix}
+cache/policy.rs     EvictionPolicy::{Lru, Lfu, Fifo, Lifo, Mru, Mfu, Random}
+cache/store/        ObjectStore trait, concurrent.rs, blackhole.rs, fs.rs (native), jdbc.rs (native)
+cache/provider.rs   CacheProvider trait, BoxCacheProvider
+cache/service.rs    CacheService
+cache/events.rs     event names and announce hook
+```
+
+## Rust API sketch (signatures only)
+
+```rust
+/// Case-insensitive key.
+pub struct CacheKey(Arc<str> /* original */, Arc<str> /* lowercase */);
+
+pub enum EntryValue { Rooted(Rc<RootedValue>), Portable(PortableValue) }
+
+pub struct CacheEntry {
+    pub cache_name: CacheKey, pub key: CacheKey, pub value: EntryValue,
+    pub hits: u64,
+    pub timeout: u64,              // seconds, 0 = eternal
+    pub last_access_timeout: u64,  // seconds, 0 = none
+    pub created: Instant, pub last_accessed: Instant,
+    pub metadata: BTreeMap<String, PortableValue>,
+}
+impl CacheEntry { pub fn is_eternal(&self) -> bool; pub fn touch(&mut self); pub fn to_struct(&self) -> ... }
+
+pub struct CacheConfig { pub name: CacheKey, pub provider: String, pub properties: Properties }
+impl CacheConfig { pub const DEFAULTS: ...; pub fn process(&mut self, raw: &Json) -> Vec<Warning>; }
+
+pub struct CacheStats { /* hits, misses, evictionCount, reapCount, lastReapDatetime, started, garbageCollections */ }
+impl CacheStats { pub fn hit_rate(&self) -> u8; pub fn object_count(&self) -> usize; pub fn to_struct(&self) -> ...; }
+
+pub trait ObjectStore {
+    fn name(&self) -> &str;
+    fn get(&mut self, k: &CacheKey) -> Option<&mut CacheEntry>;      // counts as a hit
+    fn get_quiet(&self, k: &CacheKey) -> Option<&CacheEntry>;
+    fn set(&mut self, k: CacheKey, e: CacheEntry);
+    fn clear(&mut self, k: &CacheKey) -> bool;
+    fn clear_all(&mut self, f: Option<&KeyFilter>) -> bool;
+    fn keys(&self, f: Option<&KeyFilter>) -> Vec<CacheKey>;
+    fn lookup(&self, k: &CacheKey) -> bool;
+    fn size(&self) -> usize;
+    fn evict(&mut self, policy: &EvictionPolicy, count: usize) -> Vec<CacheKey>;
+    fn flush(&mut self) -> usize; fn shutdown(&mut self); fn is_distributed(&self) -> bool;
+}
+
+pub trait CacheProvider {
+    fn configure(&mut self, svc: &CacheService, cfg: CacheConfig);
+    fn get(&mut self, key: &str) -> Attempt<EntryValue>;
+    fn get_many(&mut self, keys: &[&str]) -> Map;      fn get_by_filter(&mut self, f: &KeyFilter) -> Map;
+    fn set(&mut self, key: &str, v: EntryValue, timeout: Option<Duration>, last_access: Option<Duration>, meta: Option<Map>);
+    fn get_or_set(&mut self, key: &str, supplier: impl FnOnce() -> EntryValue, /* timeouts, meta */) -> EntryValue;
+    fn clear(&mut self, key: &str) -> bool; fn clear_all(&mut self, f: Option<&KeyFilter>) -> bool;
+    fn lookup(&self, key: &str) -> bool;  fn get_keys(&self, f: Option<&KeyFilter>) -> Vec<String>;
+    fn reap(&mut self);  fn stats(&self) -> &CacheStats;  fn shutdown(&mut self);
+}
+```
+
+`CacheService` is the registry: `register_provider( name, factory )`, `create_cache( name, provider, props )`, `get_cache( name )`, `default_cache()`, and the rest of the list above. Providers and stores are looked up by name, so `registerProvider` and `objectStore: "FileSystemStore"` work as in BoxLang.
+
+## Threading and sharing
+
+- Rooted mode: single VM, `Rc<RefCell<..>>`, no locks.
+- Portable mode: one process-wide `Arc<Mutex<CacheService>>`. Locks are held for short operations only, never while user code (a `getOrSet` supplier) runs.
+- Reaper: a periodic task per cache, every `reapFrequency` seconds. On native it is an OS thread. On WASM and ESP32 it is a fiber with `wait_until`, driven by the host pump. This is the first user of the platform driver the scheduler will reuse.
+
+## Platform matrix
+
+| Feature | Native | Server | WASM | ESP32 | Lambda |
+| --- | --- | --- | --- | --- | --- |
+| ConcurrentStore, BlackHoleStore | yes | yes | yes | yes | yes |
+| FileSystemStore | yes | yes | no | no | yes |
+| JDBCStore | yes (datasource) | yes | no | no | yes |
+| Value mode | rooted | portable | rooted | rooted | rooted |
+
+An unavailable store gives a clear error that names the platform.
+
+## Test plan
+
+1. **Oracle corpus** (`tests/cache/*.bx`): scripts that print values, metadata and stats. Run on the BoxLang 1.20 jar and on MatchBox, and diff.
+2. **Behaviors the oracle must pin down before coding** (I will not guess these): key case-insensitivity; timeout units and `0` meaning; whether `get` on an expired entry counts as a miss; `getOrSet` on a supplier returning null; eviction order for each policy; `evictCount` batching; stats after `clearAll`; `hitRate` rounding; the metadata struct fields; event argument shapes.
+3. **Unit tests** in Rust for stores, policies and filters.
+4. **Platform tests**: WASM under Node, ESP32 build check, server multi-worker shared-cache test.
+
+## Tasks
+
+| # | Task | Done when |
+| --- | --- | --- |
+| C0 | Oracle harness and the corpus | The diff script runs and BoxLang output is recorded |
+| C1 | Key, entry, config, stats | Unit tests match the oracle for defaults and metadata |
+| C2 | ObjectStore trait, ConcurrentStore, BlackHoleStore, policies, filters | Eviction order and filter matches equal the oracle |
+| C3 | BoxCacheProvider | Full provider corpus passes |
+| C4 | CacheService, config loading, the 5 BIFs, the `cache` object methods | `cache()` scripts run unchanged |
+| C5 | Rooted and portable value modes | Server shares one cache across workers |
+| C6 | FileSystemStore, JDBCStore, platform errors | Store corpus passes on native |
+| C7 | Reaper and `getAsync` | Expiry and reap timing match within tolerance |
+| C8 | Events and `bx:cache` | Event corpus passes |
