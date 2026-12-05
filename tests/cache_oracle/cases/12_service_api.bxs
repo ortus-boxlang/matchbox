@@ -1,5 +1,6 @@
 // CacheService: registry of named caches and providers.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 function msg( e ) { return reReplace( e.message, " ?(Valid|Available) (caches|providers) are:.*$", "" ); }
 svc = cacheService();
 p( "service class", isObject( svc ) );
@@ -11,7 +12,7 @@ p( "getCache default is default cache", svc.getCache( "default" ).getName() );
 c = svc.createCache( "svc_one", "BoxCacheProvider", { maxObjects: 11 } );
 p( "created name", c.getName() );
 p( "has created", svc.hasCache( "svc_one" ) );
-p( "registered contains created", svc.getRegisteredCaches().find( "svc_one" ) > 0 );
+p( "registered contains created", arrayFindNoCase( svc.getRegisteredCaches(), "svc_one" ) > 0 );
 p( "getCache same cache", svc.getCache( "svc_one" ).getConfig().properties.maxObjects );
 c.set( "k", "v" );
 p( "separate from default", cache( "svc_one" ).lookup( "k" ) & "/" & cache().lookup( "k" ) );
@@ -25,7 +26,7 @@ fresh = svc.createCacheIfAbsent( "svc_two", "BoxCacheProvider", { maxObjects: 14
 p( "createCacheIfAbsent new", fresh.getConfig().properties.maxObjects );
 dflt = svc.createDefaultCache( "svc_three" );
 p( "createDefaultCache", dflt.getName() & "/" & dflt.getType() & "/" & dflt.getConfig().properties.maxObjects );
-p( "providers registered", svc.getRegisteredProviders().sort( "text" ).toString() );
+p( "providers registered", ts( svc.getRegisteredProviders().sort( "text" ) ) );
 p( "hasProvider BoxCacheProvider", svc.hasProvider( "BoxCacheProvider" ) );
 p( "hasProvider boxcacheprovider", svc.hasProvider( "boxcacheprovider" ) );
 p( "hasProvider missing", svc.hasProvider( "Nope" ) );
@@ -34,8 +35,8 @@ try { svc.getCache( "svc_never" ); p( "getCache missing", "returned" ); } catch 
 try { cache( "svc_never" ); p( "cache BIF missing", "returned" ); } catch ( any e ) { p( "cache BIF missing error", msg( e ) ); }
 svc.shutdownCache( "svc_two" );
 p( "after shutdownCache", svc.hasCache( "svc_two" ) );
-p( "cacheNames has svc_one", cacheNames().find( "svc_one" ) > 0 );
-p( "cacheNames sorted core", cacheNames().sort( "text" ).toString() );
+p( "cacheNames has svc_one", arrayFindNoCase( cacheNames(), "svc_one" ) > 0 );
+p( "cacheNames sorted core", ts( cacheNames().sort( "text" ) ) );
 svc.clearAllCaches();
 p( "clearAllCaches empties svc_one", svc.getCache( "svc_one" ).getSize() );
 p( "cacheService BIF same service", isObject( cacheService() ) );

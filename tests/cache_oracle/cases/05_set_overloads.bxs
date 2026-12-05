@@ -1,5 +1,6 @@
 // Every documented shape of set(), and how timeouts are interpreted.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 c = cache();
 c.clearAll();
 c.set( "one", 1 );
@@ -12,7 +13,7 @@ p( "two", t( "two" ) );
 p( "three", t( "three" ) );
 p( "four", t( "four" ) );
 c.set( { s1: 10, s2: 20 } );
-p( "struct set keys", c.getKeys().sort( "text" ).toString() );
+p( "struct set keys", ts( c.getKeys().sort( "text" ) ) );
 p( "struct set s1 timeouts", t( "s1" ) );
 c.set( { m1: 1, m2: 2 }, 80, 70 );
 p( "struct set with timeouts", t( "m1" ) & " " & t( "m2" ) );

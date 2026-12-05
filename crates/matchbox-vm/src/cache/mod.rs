@@ -12,6 +12,7 @@ pub mod filter;
 pub mod key;
 pub mod policy;
 pub mod provider;
+pub mod service;
 pub mod stats;
 pub mod store;
 
@@ -22,4 +23,5 @@ pub use key::CacheKey;
 pub use policy::EvictionPolicy;
 pub use stats::CacheStats;
 pub use provider::{BoxCacheProvider, SetOutcome};
+pub use service::{CacheHandle, CacheService, DEFAULT_CACHE};
 pub use store::{BlackHoleStore, ConcurrentStore, ObjectStore, StoreSettings, build_store};

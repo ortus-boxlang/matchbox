@@ -1,9 +1,10 @@
 // Key filters: wildcard, regex and the session prefix filter.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 c = cache();
 c.clearAll();
 for ( k in [ "user_1", "user_22", "User_3", "order_1", "order-2", "x.y", "session_a", "bx.session.b" ] ) { c.set( k, k ); }
-function keysOf( f ) { return c.getKeys( f ).sort( "text" ).toString(); }
+function keysOf( f ) { return ts( c.getKeys( f ).sort( "text" ) ); }
 f = cacheFilter( "user_*" );
 p( "filter is an object", isObject( f ) );
 p( "wildcard prefix", keysOf( f ) );

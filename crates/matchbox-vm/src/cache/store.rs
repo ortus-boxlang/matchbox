@@ -31,7 +31,12 @@ pub trait ObjectStore<V> {
     /// Every entry, for reapers and reports.
     fn entries(&self) -> Vec<&CacheEntry<V>>;
     /// Removes up to `evictCount` non-eternal entries in policy order and returns how many were removed.
-    fn evict(&mut self) -> usize;
+    ///
+    /// # Errors
+    ///
+    /// Fails when `evictionPolicy` is not a valid policy or `evictCount` is negative. BoxLang only
+    /// notices both here, not when the cache is created.
+    fn evict(&mut self) -> Result<usize, String>;
     /// Releases resources, clearing the store.
     fn shutdown(&mut self);
 }
@@ -39,27 +44,22 @@ pub trait ObjectStore<V> {
 /// The settings a store reads from the cache config.
 #[derive(Debug, Clone)]
 pub struct StoreSettings {
-    /// Entries removed per eviction, 0 disables eviction.
-    pub evict_count: usize,
-    /// Which entries go first.
-    pub policy: EvictionPolicy,
+    /// Entries removed per eviction, 0 disables eviction. A negative count fails at eviction time.
+    pub evict_count: i32,
+    /// Which entries go first, or why the configured name is invalid. It fails at eviction time.
+    pub policy: Result<EvictionPolicy, String>,
     /// Whether a read restarts the entry's lifetime.
     pub reset_timeout_on_access: bool,
 }
 
 impl StoreSettings {
-    /// Reads the settings from a processed config.
-    ///
-    /// # Errors
-    ///
-    /// Returns the policy error when `evictionPolicy` is not a valid name, or an error when `evictCount` is negative.
-    pub fn from_config(config: &CacheConfig) -> Result<Self, String> {
-        let evict_count = config.int("evictCount").unwrap_or(1);
-        Ok(Self {
-            evict_count: usize::try_from(evict_count).map_err(|_| "evictCount cannot be negative".to_string())?,
-            policy: EvictionPolicy::parse(config.str("evictionPolicy").unwrap_or("LRU"))?,
+    /// Reads the settings from a processed config. Invalid values are kept and fail at eviction.
+    pub fn from_config(config: &CacheConfig) -> Self {
+        Self {
+            evict_count: config.int("evictCount").unwrap_or(1),
+            policy: EvictionPolicy::parse(config.str("evictionPolicy").unwrap_or("LRU")),
             reset_timeout_on_access: config.bool("resetTimeoutOnAccess").unwrap_or(false),
-        })
+        }
     }
 }
 
@@ -137,17 +137,19 @@ impl<V> ObjectStore<V> for ConcurrentStore<V> {
         self.pool.values().collect()
     }
 
-    fn evict(&mut self) -> usize {
+    fn evict(&mut self) -> Result<usize, String> {
         if self.settings.evict_count == 0 {
-            return 0;
+            return Ok(0);
         }
+        let policy = self.settings.policy.clone()?;
+        let count = usize::try_from(self.settings.evict_count).map_err(|_| self.settings.evict_count.to_string())?;
         let mut candidates: Vec<&CacheEntry<V>> = self.pool.values().filter(|e| !e.is_eternal()).collect();
-        self.settings.policy.order(&mut candidates);
-        let victims: Vec<CacheKey> = candidates.iter().take(self.settings.evict_count).map(|e| CacheKey::new(e.key.clone())).collect();
+        policy.order(&mut candidates);
+        let victims: Vec<CacheKey> = candidates.iter().take(count).map(|e| CacheKey::new(e.key.clone())).collect();
         for key in &victims {
             self.pool.remove(key);
         }
-        victims.len()
+        Ok(victims.len())
     }
 
     fn shutdown(&mut self) {
@@ -188,8 +190,8 @@ impl<V> ObjectStore<V> for BlackHoleStore {
     fn entries(&self) -> Vec<&CacheEntry<V>> {
         Vec::new()
     }
-    fn evict(&mut self) -> usize {
-        0
+    fn evict(&mut self) -> Result<usize, String> {
+        Ok(0)
     }
     fn shutdown(&mut self) {}
 }
@@ -202,12 +204,11 @@ impl<V> ObjectStore<V> for BlackHoleStore {
 /// # Errors
 ///
 /// Returns BoxLang's `Unable to load the custom object store: <name>` for names it does not know,
-/// which includes `FileSystemStore` and `JDBCStore` until they exist, and the settings error when
-/// `evictCount` or `evictionPolicy` are invalid.
+/// which includes `FileSystemStore` and `JDBCStore` until they exist.
 pub fn build_store<V: 'static>(name: &str, config: &CacheConfig) -> Result<Box<dyn ObjectStore<V>>, String> {
     match name.to_ascii_lowercase().as_str() {
         "concurrentstore" | "concurrentsoftreferencestore" => {
-            Ok(Box::new(ConcurrentStore::new(StoreSettings::from_config(config)?)))
+            Ok(Box::new(ConcurrentStore::new(StoreSettings::from_config(config))))
         }
         "blackholestore" => Ok(Box::new(BlackHoleStore)),
         _ => Err(format!("Unable to load the custom object store: {name}")),
@@ -223,8 +224,8 @@ mod tests {
         Utc.timestamp_opt(1_000_000 + s, 0).unwrap()
     }
 
-    fn settings(policy: EvictionPolicy, evict_count: usize) -> StoreSettings {
-        StoreSettings { evict_count, policy, reset_timeout_on_access: false }
+    fn settings(policy: EvictionPolicy, evict_count: i32) -> StoreSettings {
+        StoreSettings { evict_count, policy: Ok(policy), reset_timeout_on_access: false }
     }
 
     fn put(store: &mut ConcurrentStore<i32>, key: &str, at: i64, timeout: i64) {
@@ -266,7 +267,7 @@ mod tests {
             (EvictionPolicy::Mfu, "abc"),
         ] {
             let mut s = scenario(policy);
-            assert_eq!(s.evict(), 1);
+            assert_eq!(s.evict().unwrap(), 1);
             assert_eq!(names(&s).concat(), left, "{policy:?}");
         }
     }
@@ -277,19 +278,19 @@ mod tests {
         for (i, k) in ["a", "b", "c", "d", "e"].iter().enumerate() {
             put(&mut s, k, i as i64, 3600);
         }
-        assert_eq!(s.evict(), 2);
+        assert_eq!(s.evict().unwrap(), 2);
         assert_eq!(names(&s), ["c", "d", "e"]);
 
         let mut s = ConcurrentStore::new(settings(EvictionPolicy::Fifo, 2));
         put(&mut s, "keep1", 0, 0);
         put(&mut s, "keep2", 1, 0);
         put(&mut s, "gone", 2, 3600);
-        assert_eq!(s.evict(), 1);
+        assert_eq!(s.evict().unwrap(), 1);
         assert_eq!(names(&s), ["keep1", "keep2"]);
 
         let mut s = ConcurrentStore::new(settings(EvictionPolicy::Fifo, 0));
         put(&mut s, "a", 0, 3600);
-        assert_eq!(s.evict(), 0);
+        assert_eq!(s.evict().unwrap(), 0);
         assert_eq!(s.size(), 1);
     }
 
@@ -299,7 +300,7 @@ mod tests {
         for k in ["a", "b", "c", "d", "e", "f"] {
             put(&mut s, k, 0, 3600);
         }
-        assert_eq!(s.evict(), 1);
+        assert_eq!(s.evict().unwrap(), 1);
         assert_eq!(s.size(), 5);
     }
 
@@ -314,7 +315,7 @@ mod tests {
 
     #[test]
     fn get_counts_and_quiet_does_not() {
-        let mut s = ConcurrentStore::new(StoreSettings { evict_count: 1, policy: EvictionPolicy::Lru, reset_timeout_on_access: true });
+        let mut s = ConcurrentStore::new(StoreSettings { evict_count: 1, policy: Ok(EvictionPolicy::Lru), reset_timeout_on_access: true });
         put(&mut s, "k", 0, 3600);
         let k = CacheKey::new("k");
         assert_eq!(s.get_quiet(&k).unwrap().hits, 0);
@@ -347,11 +348,16 @@ mod tests {
     }
 
     #[test]
-    fn settings_reject_bad_policy_and_negative_count() {
-        let bad = CacheConfig::process(&[("evictionPolicy".into(), "lru".into())]).unwrap();
-        assert!(StoreSettings::from_config(&bad).is_err());
-        let neg = CacheConfig::process(&[("evictCount".into(), "-1".into())]).unwrap();
-        assert!(StoreSettings::from_config(&neg).is_err());
-        assert!(StoreSettings::from_config(&CacheConfig::process(&[]).unwrap()).is_ok());
+    fn invalid_policy_and_negative_count_fail_at_eviction() {
+        let evict = |props: &[(&str, &str)]| {
+            let props: Vec<(String, String)> = props.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let mut s = ConcurrentStore::<i32>::new(StoreSettings::from_config(&CacheConfig::process(&props).unwrap()));
+            put(&mut s, "a", 0, 3600);
+            s.evict()
+        };
+        assert_eq!(evict(&[("evictionPolicy", "lru")]), Err("The eviction policy is not a valid policy.".to_string()));
+        assert_eq!(evict(&[("evictCount", "-1")]), Err("-1".to_string()));
+        assert_eq!(evict(&[]), Ok(1));
+        assert_eq!(evict(&[("evictionPolicy", "lru"), ("evictCount", "0")]), Ok(0));
     }
 }

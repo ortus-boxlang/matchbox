@@ -42,6 +42,12 @@ pub struct BoxCacheProvider<V> {
     free_memory_percent: Option<fn() -> i64>,
 }
 
+impl<V> std::fmt::Debug for BoxCacheProvider<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoxCacheProvider").field("name", &self.name).field("size", &self.store.size()).finish()
+    }
+}
+
 impl<V: Clone + 'static> BoxCacheProvider<V> {
     /// Creates a provider from processed properties.
     ///
@@ -50,8 +56,8 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
     ///
     /// # Errors
     ///
-    /// Fails like BoxLang's store initialization: an unknown store, an invalid `evictionPolicy`,
-    /// a negative `evictCount`, or a negative `maxObjects` (BoxLang gives an empty message there).
+    /// Fails like BoxLang's store initialization: an unknown store
+    /// or a negative `maxObjects` (BoxLang gives an empty message there).
     pub fn new(
         name: impl Into<String>,
         config: CacheConfig,
@@ -203,35 +209,6 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
         Ok(if existed { SetOutcome::Updated } else { SetOutcome::Inserted })
     }
 
-    /// Returns the cached value or builds it with `supplier` and stores it.
-    ///
-    /// Like BoxLang the key is read twice on a miss, so a miss is counted twice. A supplier error
-    /// stores nothing and is returned as is.
-    ///
-    /// # Errors
-    ///
-    /// The supplier's error, or the negative timeout errors of [`BoxCacheProvider::set`], which are
-    /// converted with `From<String>`.
-    pub fn get_or_set<E: From<String>>(
-        &mut self,
-        key: &str,
-        supplier: impl FnOnce() -> Result<V, E>,
-        metadata: V,
-        timeout: Option<i64>,
-        last_access_timeout: Option<i64>,
-        now: DateTime<Utc>,
-    ) -> Result<V, E> {
-        if let Some(found) = self.get(key, now) {
-            return Ok(found);
-        }
-        if let Some(found) = self.get(key, now) {
-            return Ok(found);
-        }
-        let value = supplier()?;
-        self.set(key, value.clone(), metadata, timeout, last_access_timeout, now)?;
-        Ok(value)
-    }
-
     /// Removes a key without any other bookkeeping.
     pub fn clear_quiet(&mut self, key: &str) -> bool {
         self.store.clear(&CacheKey::new(key))
@@ -280,7 +257,11 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
     ///
     /// `useLastAccessTimeouts` only matters here: it decides whether idle entries are removed by
     /// the reaper. Reads always honor an entry's last access timeout.
-    pub fn reap(&mut self, now: DateTime<Utc>) {
+    ///
+    /// # Errors
+    ///
+    /// The store's eviction error, after the expired entries were removed and the reap was counted.
+    pub fn reap(&mut self, now: DateTime<Utc>) -> Result<(), String> {
         let use_idle = self.config.bool("useLastAccessTimeouts").unwrap_or(true);
         let expired: Vec<String> = self
             .store
@@ -301,8 +282,9 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
         self.stats.reap_count += 1;
         self.stats.last_reap = now;
         if self.memory_threshold_hit() || self.store.size() as i64 >= self.max_objects {
-            self.stats.eviction_count += self.store.evict() as u64;
+            self.stats.eviction_count += self.store.evict()? as u64;
         }
+        Ok(())
     }
 
     /// BoxLang's memory check: with a threshold set, evict when it is below the free memory percentage.
@@ -375,7 +357,7 @@ mod tests {
         assert!(p.get("eternal", t(3)).is_some());
         assert_eq!(keys(&p), ["busy", "eternal"]);
         assert_eq!(p.stats().misses, 3);
-        p.reap(t(3));
+        p.reap(t(3)).unwrap();
         assert_eq!((p.object_count(), p.stats().reap_count), (2, 1));
     }
 
@@ -391,34 +373,18 @@ mod tests {
         assert_eq!(p.set("two", 2, 0, None, None, t(0)), Ok(SetOutcome::Inserted));
     }
 
-    /// Oracle case 08: the supplier runs once, a failing supplier stores nothing, hits are counted.
-    #[test]
-    fn get_or_set_matches_oracle() {
-        let mut p = provider(&[]);
-        let mut calls = 0;
-        let mut make = |v: i32| { calls += 1; Ok::<i32, String>(v) };
-        assert_eq!(p.get_or_set("k", || make(7), 0, None, None, t(0)), Ok(7));
-        assert_eq!(p.get_or_set("k", || make(8), 0, None, None, t(0)), Ok(7));
-        assert_eq!(calls, 1);
-        assert_eq!(p.cached_object_metadata("k", t(0)).unwrap().hits, 1);
-        assert_eq!(p.get_or_set("boom", || Err("supplier failed".to_string()), 0, None, None, t(0)), Err("supplier failed".to_string()));
-        assert!(!p.lookup("boom", t(0)));
-        // a miss reads the key twice
-        assert_eq!(p.stats().misses, 2 + 2 + 1);
-    }
-
     /// Oracle case 10 limits: eviction only happens in reap and only at size >= maxObjects.
     #[test]
     fn reap_evicts_at_max_objects() {
         let mut p = provider(&[("maxObjects", "3"), ("evictionPolicy", "FIFO")]);
         set(&mut p, "a", 1, 0);
         set(&mut p, "b", 1, 1);
-        p.reap(t(2));
+        p.reap(t(2)).unwrap();
         assert_eq!(keys(&p), ["a", "b"]);
         set(&mut p, "c", 1, 2);
         set(&mut p, "d", 1, 3);
         assert_eq!(p.size(None), 4);
-        p.reap(t(4));
+        p.reap(t(4)).unwrap();
         assert_eq!(keys(&p), ["b", "c", "d"]);
         assert_eq!(p.stats().eviction_count, 1);
     }
@@ -428,7 +394,7 @@ mod tests {
         for (flag, left) in [("true", 0), ("false", 1)] {
             let mut p = provider(&[("useLastAccessTimeouts", flag)]);
             p.set("idle", 1, 0, Some(100), Some(1), t(0)).unwrap();
-            p.reap(t(5));
+            p.reap(t(5)).unwrap();
             assert_eq!(p.object_count(), left, "useLastAccessTimeouts={flag}");
         }
     }
@@ -438,7 +404,7 @@ mod tests {
         let props: Vec<(String, String)> = vec![("freeMemoryPercentageThreshold".into(), "10".into())];
         let mut p = BoxCacheProvider::<i32>::new("c", CacheConfig::process(&props).unwrap(), Some(|| 100), t(0)).unwrap();
         set(&mut p, "a", 1, 0);
-        p.reap(t(1));
+        p.reap(t(1)).unwrap();
         assert_eq!(p.object_count(), 0);
     }
 

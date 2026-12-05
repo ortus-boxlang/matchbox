@@ -1,11 +1,12 @@
 // Per entry metadata: field names, default timeouts, hit counting, quiet reads.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 c = cache();
 c.clearAll();
 c.set( "k1", "v1", 30, 20 );
 c.set( "k2", { a: 1 } );
 md = c.getCachedObjectMetadata( "k1" );
-p( "fields", md.keyArray().sort( "text" ).toString() );
+p( "fields", ts( md.keyArray().sort( "text" ) ) );
 p( "k1 timeout", md.timeout );
 p( "k1 lastAccessTimeout", md.lastAccessTimeout );
 p( "k1 hits", md.hits );
@@ -29,7 +30,7 @@ p( "lookupQuiet", c.lookupQuiet( "k1" ) );
 c.set( "k3", "v3", 10, 5, { owner: "ana", tags: [ 1, 2 ] } );
 p( "custom metadata", jsonSerialize( c.getCachedObjectMetadata( "k3" ).metadata ) );
 rep = c.getStoreMetadataReport();
-p( "report keys", rep.keyArray().sort( "text" ).toString() );
-p( "report entry fields", rep[ "k1" ].keyArray().sort( "text" ).toString() );
-p( "key map fields", c.getStoreMetadataKeyMap().keyArray().sort( "text" ).toString() );
+p( "report keys", ts( rep.keyArray().sort( "text" ) ) );
+p( "report entry fields", ts( rep[ "k1" ].keyArray().sort( "text" ) ) );
+p( "key map fields", ts( c.getStoreMetadataKeyMap().keyArray().sort( "text" ) ) );
 p( "metadata of missing", jsonSerialize( c.getCachedObjectMetadata( "nope" ) ) );

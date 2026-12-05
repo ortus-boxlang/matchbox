@@ -1,13 +1,14 @@
 // The five core BIFs.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 function msg( e ) { return reReplace( e.message, " ?(Valid|Available) (caches|providers) are:.*$", "" ); }
 p( "cache() class", isObject( cache() ) );
 p( "cache() name", cache().getName() );
 p( "cache( 'default' ) name", cache( "default" ).getName() );
 p( "cache( 'DEFAULT' ) name", cache( "DEFAULT" ).getName() );
 p( "cacheNames class", isArray( cacheNames() ) );
-p( "cacheNames core", cacheNames().sort( "text" ).toString() );
-p( "cacheProviders", cacheProviders().toString() );
+p( "cacheNames core", ts( cacheNames().sort( "text" ) ) );
+p( "cacheProviders", ts( cacheProviders() ) );
 p( "cacheService class", isObject( cacheService() ) );
 f = cacheFilter( "a*" );
 p( "cacheFilter is an object", isObject( f ) );

@@ -1,5 +1,6 @@
 // Object stores selected with the objectStore property.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 function msg( e ) { return reReplace( e.message, ":.*$", "" ); }
 svc = cacheService();
 function exercise( store, extra = {} ) {
@@ -10,7 +11,7 @@ function exercise( store, extra = {} ) {
 	p( store & " size", c.getSize() );
 	p( store & " get a", c.get( "a" ).isPresent() );
 	p( store & " get b", c.get( "b" ).isPresent() ? jsonSerialize( c.get( "b" ).get() ) : "empty" );
-	p( store & " keys", c.getKeys().sort( "text" ).toString() );
+	p( store & " keys", ts( c.getKeys().sort( "text" ) ) );
 	p( store & " lookup", c.lookup( "a" ) );
 	p( store & " clear a", c.clear( "a" ) );
 	p( store & " size after clear", c.getSize() );
