@@ -2789,7 +2789,7 @@ pub(crate) fn array_append(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
         return Err("arrayAppend() expects exactly 2 arguments".to_string());
     }
     if let Some(id) = args[0].as_gc_id() {
-        vm.array_push(id, args[1]);
+        vm.array_push_checked(id, args[1])?;
         Ok(BxValue::new_bool(true))
     } else {
         Err("arrayAppend() expects an array as the first argument".to_string())
