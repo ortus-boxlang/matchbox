@@ -39,6 +39,10 @@ pub struct BoxCacheProvider<V> {
     default_last_access_timeout: i64,
     /// Entry count at which a reap starts evicting.
     max_objects: i64,
+    /// Seconds between timed reaps.
+    reap_frequency: i64,
+    /// When the next timed reap is due.
+    next_reap: DateTime<Utc>,
     /// Percentage of free memory from 0 to 100, when the platform can report it.
     free_memory_percent: Option<fn() -> f64>,
 }
@@ -76,6 +80,8 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
             default_timeout: i64::from(config.int("defaultTimeout").unwrap_or(3600)),
             default_last_access_timeout: i64::from(config.int("defaultLastAccessTimeout").unwrap_or(1800)),
             max_objects,
+            reap_frequency: i64::from(config.int("reapFrequency").unwrap_or(120)),
+            next_reap: now + chrono::Duration::seconds(i64::from(config.int("reapFrequency").unwrap_or(120))),
             config,
             store,
             stats: CacheStats::new(now),
@@ -328,6 +334,25 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
         Ok(())
     }
 
+    /// Reaps when `reapFrequency` seconds have passed since the cache was created or last reaped on schedule.
+    ///
+    /// BoxLang reaps from a timer thread. A value held for the VM cannot be dropped from another
+    /// thread, so MatchBox calls this whenever the cache is used instead, which has the same
+    /// visible result: an expired entry is gone before anyone can read it. Returns whether a reap
+    /// ran. A cache that was shut down never reaps, and neither does one with a frequency of 0 or less.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BoxCacheProvider::reap`].
+    pub fn reap_if_due(&mut self, now: DateTime<Utc>) -> Result<bool, String> {
+        if !self.enabled || self.reap_frequency <= 0 || now < self.next_reap {
+            return Ok(false);
+        }
+        self.next_reap = now + chrono::Duration::seconds(self.reap_frequency);
+        self.reap(now)?;
+        Ok(true)
+    }
+
     /// The memory check: with a threshold set, evict when the free memory percentage is at or below it.
     fn memory_threshold_hit(&self) -> bool {
         let threshold = f64::from(self.config.int("freeMemoryPercentageThreshold").unwrap_or(0));
@@ -463,6 +488,24 @@ mod tests {
         assert!(p.get("k", t(8)).unwrap().is_some());
         assert!(p.get("k", t(16)).unwrap().is_some());
         assert!(p.get("k", t(40)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_timed_reap_runs_once_the_frequency_has_passed() {
+        let mut p = provider(&[("reapFrequency", "2")]);
+        p.set("short", 1, 0, Some(1), None, t(0)).unwrap();
+        p.set("long", 1, 0, Some(100), None, t(0)).unwrap();
+        assert!(!p.reap_if_due(t(1)).unwrap(), "not due yet");
+        assert_eq!(p.object_count(), 2);
+        assert!(p.reap_if_due(t(2)).unwrap());
+        assert_eq!((p.object_count(), p.stats().reap_count), (1, 1));
+        assert!(!p.reap_if_due(t(3)).unwrap(), "the next one is two seconds after the last");
+        assert!(p.reap_if_due(t(4)).unwrap());
+        assert_eq!(p.stats().reap_count, 2);
+        p.shutdown();
+        assert!(!p.reap_if_due(t(100)).unwrap(), "a shut down cache never reaps");
+        let mut off = provider(&[("reapFrequency", "0")]);
+        assert!(!off.reap_if_due(t(1000)).unwrap(), "a frequency of 0 turns the timer off");
     }
 
     #[test]

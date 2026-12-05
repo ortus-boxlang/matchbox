@@ -1,0 +1,26 @@
+// The reaper: a cache reaps itself every reapFrequency seconds, with no call to reap().
+function p( label, value ) { println( label & " = " & value ); }
+svc = cacheService();
+c = svc.createCache( "timer22", "BoxCacheProvider", { reapFrequency: 1 } );
+c.set( "short", 1, 1 );
+c.set( "long", 2, 100 );
+p( "size before", c.getSize() );
+p( "reapCount before", c.getStats().reapCount() );
+sleep( 2600 );
+p( "size after the timer", c.getSize() );
+p( "expired removed", c.lookup( "short" ) );
+p( "long stays", c.lookup( "long" ) );
+p( "reaped at least once", c.getStats().reapCount() >= 1 );
+// idle entries go too, unless useLastAccessTimeouts is off
+d = svc.createCache( "timer22idle", "BoxCacheProvider", { reapFrequency: 1, useLastAccessTimeouts: false } );
+d.set( "idle", 1, 100, 1 );
+sleep( 2600 );
+p( "idle entry kept when idle timeouts are off", d.getSize() );
+// a slow timer has not run yet
+slow = svc.createCache( "timer22slow", "BoxCacheProvider", { reapFrequency: 3600 } );
+slow.set( "short", 1, 1 );
+sleep( 1500 );
+p( "slow timer keeps the expired entry", slow.getStats().objectCount() );
+p( "reapCount of the slow timer", slow.getStats().reapCount() );
+c.shutdown();
+p( "enabled after shutdown", c.isEnabled() );

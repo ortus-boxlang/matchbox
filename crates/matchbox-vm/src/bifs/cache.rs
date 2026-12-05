@@ -559,6 +559,7 @@ impl<V: CacheValue> BxNativeObject for StatsObject<V> {
     fn set_property(&mut self, _name: &str, _value: BxValue) {}
 
     fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, _args: &[BxValue]) -> Result<BxValue, String> {
+        let _ = self.cache.locked().reap_if_due(now());
         let c = self.cache.locked();
         let s = c.stats();
         Ok(match name.to_ascii_lowercase().as_str() {
@@ -686,6 +687,8 @@ impl<V: CacheValue> BxNativeObject for CacheObject<V> {
 
     fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
         let cache = self.cache.clone();
+        // The timed reap of this cache, if it is due. See `BoxCacheProvider::reap_if_due`.
+        let _ = cache.locked().reap_if_due(now());
         let method = name.to_ascii_lowercase();
         let first_filter = args.first().and_then(|a| filter_arg(vm, *a));
         match method.as_str() {
@@ -903,6 +906,7 @@ fn cache_of<V: CacheValue>(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
         Some(v) if !v.is_null() => vm.to_string(*v),
         _ => crate::cache::DEFAULT_CACHE.to_string(),
     };
+    V::service().locked().reap_due_caches(now());
     let found = V::service().locked().get_cache(&name);
     match found {
         Ok(handle) => Ok(object(vm, CacheObject::<V> { cache: handle })),
@@ -958,6 +962,7 @@ impl<V: CacheValue> BxNativeObject for ServiceObject<V> {
 
     fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
         let svc = V::service();
+        svc.locked().reap_due_caches(now());
         let text = |vm: &dyn BxVM, i: usize| args.get(i).map(|a| vm.to_string(*a)).unwrap_or_default();
         match name.to_ascii_lowercase().as_str() {
             "hascache" => Ok(BxValue::new_bool(svc.locked().has_cache(&text(vm, 0)))),

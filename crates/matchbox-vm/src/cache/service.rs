@@ -184,6 +184,13 @@ impl<V: Clone + Persist> CacheService<V> {
         first
     }
 
+    /// Reaps every cache that is due. Errors are not reported, as a timer thread would only log them.
+    pub fn reap_due_caches(&self, now: DateTime<Utc>) {
+        for (_, cache) in &self.caches {
+            let _ = cache.locked().reap_if_due(now);
+        }
+    }
+
     /// Shuts every cache down and unregisters them all, `default` included.
     pub fn remove_all_caches(&mut self) {
         for (_, cache) in self.caches.drain(..) {

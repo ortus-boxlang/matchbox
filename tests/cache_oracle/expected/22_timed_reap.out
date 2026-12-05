@@ -1,0 +1,10 @@
+size before = 2
+reapCount before = 0
+size after the timer = 1
+expired removed = false
+long stays = true
+reaped at least once = true
+idle entry kept when idle timeouts are off = 1
+slow timer keeps the expired entry = 1
+reapCount of the slow timer = 0
+enabled after shutdown = false

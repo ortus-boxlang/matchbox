@@ -40,10 +40,14 @@ The jar: `oracle.py fetch` downloads the published snapshot. A jar built from th
 - `getOrSet` reads the key twice on a miss (two misses are counted) and a stored null counts as a miss. Never hold a cache borrow while a callback runs: the supplier may use the same cache.
 - Values are stored by reference (`Rc<RootedValue>`). The server calls `share_caches_between_vms()` and then one process-wide cache holds `PortableValue` copies (`cache/portable.rs`; conversion in `bifs/cache.rs`). Both modes run the same code through the `CacheValue` trait. `MATCHBOX_CACHE_SHARED=1` turns the shared mode on for a script, which is how `cache_oracle_tests` runs every case a second time. Cases that depend on sharing objects (`14`, `15`) are listed in `NOT_SHARED`, and `tests/cache_oracle/shared/` holds what the shared mode prints instead (recorded from MatchBox, not BoxLang). Never hold a cache lock while a callback runs.
 
+## The timed reap
+
+BoxLang reaps from a timer thread. MatchBox reaps on use: `reap_if_due` runs at the start of every cache BIF and every method of a cache, stats or service object, on the VM's own thread, because a rooted value cannot be dropped from another thread. Oracle cases that sleep (`22_timed_reap`) pass because any later call sees the reap. Never print a `reapCount` that depends on how many ticks fit in a sleep.
+
 ## Stores that write entries down
 
 `FileSystemStore` (`cache/fs_store.rs`) keeps one file per entry and needs a value that can be written down. The glue holds `Held::Copy(PortableValue)` for such a cache (`holds_copies()`), `Held::Ref` for the others, and `Persist` turns a value into bytes (postcard). Store methods that touch the disk return `Result`, and a damaged file reads as a miss. BoxLang's own recorded behavior includes its quirks, so fix a BoxLang bug first (two such fixes were needed here: `BL-2848`, the access counters were never written back).
 
 ## Out of scope for a quick fix
 
-`JDBCStore`, the timed reaper, events, `bx:cache` and application-scoped caches have their own tasks in the design doc.
+`JDBCStore`, events, `bx:cache` and application-scoped caches have their own tasks in the design doc.
