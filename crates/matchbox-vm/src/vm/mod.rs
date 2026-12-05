@@ -561,6 +561,7 @@ pub struct VM {
     global_namespace: u64,
     global_bifs: HashSet<Rc<str>>,
     struct_assignment_hooks: HashMap<usize, (Rc<gc::RootedValue>, crate::types::NativeCallback)>,
+    change_listeners: HashMap<usize, struct_scope::ChangeListeners>,
     pub script_variables: Rc<RefCell<HashMap<String, BxValue>>>,
     pub current_fiber_idx: Option<usize>,
     pub shapes: ShapeRegistry,
@@ -1423,6 +1424,12 @@ impl BxVM for VM {
             }
         }
         false
+    }
+
+    fn struct_remove(&mut self, id: usize, key: &str) -> Result<bool, String> { self.remove_struct_key(id, key) }
+
+    fn register_change_listener(&mut self, id: usize, key: Option<String>, listener: BxValue) -> Result<(), String> {
+        VM::add_change_listener(self, id, key, listener)
     }
 
     fn struct_key_exists(&self, id: usize, key: &str) -> bool {
@@ -2653,6 +2660,7 @@ impl VM {
             global_namespace: next_global_namespace(),
             global_bifs: HashSet::new(),
             struct_assignment_hooks: HashMap::new(),
+            change_listeners: HashMap::new(),
             script_variables: Self::new_variables_scope(),
             current_fiber_idx: None,
             shapes: ShapeRegistry::new(),
@@ -3339,6 +3347,7 @@ impl VM {
                     "len" | "count" => Some("len".to_string()),
                      "tostring" => Some("tostring".to_string()),
                     "exists" | "keyexists" => Some("structkeyexists".to_string()),
+                    "registerchangelistener" => Some("registerchangelistener".to_string()),
                      "find" => Some("structfind".to_string()),
                      "append" => Some("structappend".to_string()),
                      "isempty" => Some("structisempty".to_string()),
@@ -6080,7 +6089,7 @@ impl VM {
                     let direct_array = index_val.is_number()
                         && base_val.as_gc_id().is_some_and(|id| {
                             matches!(self.heap.get_opt(id), Some(GcObject::Array(_)))
-                                && !self.struct_assignment_hooks.contains_key(&id)
+                                && !self.struct_observed(id)
                         });
                     let base_val = if direct_array {
                         base_val
@@ -6096,7 +6105,7 @@ impl VM {
                         // retain conversion before observer lookup, including reentrant keys.
                         let index_string = (!direct_array).then(|| self.to_string(index_val));
                         if let Some(index_string) = index_string.as_deref()
-                            && self.struct_assignment_hooks.contains_key(&id)
+                            && self.struct_observed(id)
                         {
                             flush_ip!();
                             match self.assign_struct(id, index_string, val) {
@@ -6536,7 +6545,7 @@ impl VM {
                             }
                         }
 
-                        if self.struct_assignment_hooks.contains_key(&id) {
+                        if self.struct_observed(id) {
                             let name = self.read_string_constant(fiber_idx, idx as usize)?.to_string();
                             flush_ip!();
                             match self.assign_struct(id, &name, val) {
@@ -6704,7 +6713,7 @@ impl VM {
                     let base_val = self.fibers[fiber_idx].stack.pop().unwrap();
 
                     if let Some(id) = base_val.as_gc_id() {
-                        if self.struct_assignment_hooks.contains_key(&id) {
+                        if self.struct_observed(id) {
                             let name = self.read_string_constant(fiber_idx, idx as usize)?.to_string();
                             let old = self.struct_get(id, &name);
                             flush_ip!();
