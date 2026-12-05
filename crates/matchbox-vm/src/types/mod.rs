@@ -209,6 +209,22 @@ pub trait BxVM {
     fn register_change_listener(&mut self, _id: usize, _key: Option<String>, _listener: BxValue) -> Result<(), String> {
         Err("Change listeners are not supported by this VM".to_string())
     }
+    /// `arrayDeleteAt()`: like `array_delete_at`, and notifies change listeners as BoxLang does.
+    fn array_delete_at_observed(&mut self, id: usize, idx: usize) -> Result<BxValue, String> {
+        self.array_delete_at(id, idx)
+    }
+    /// Remove the change listener registered for `key`.
+    fn remove_change_listener(&mut self, _id: usize, _key: &str) -> Result<(), String> {
+        Err("Change listeners are not supported by this VM".to_string())
+    }
+    /// `value.$bx.meta`
+    fn bx_meta_struct(&mut self, _target: BxValue) -> Result<BxValue, String> {
+        Err("$bx metadata is not supported by this VM".to_string())
+    }
+    /// `value.$bx.$class`
+    fn bx_meta_class(&mut self, _target: BxValue) -> Result<BxValue, String> {
+        Err("$bx metadata is not supported by this VM".to_string())
+    }
     fn struct_key_exists(&self, id: usize, key: &str) -> bool;
     fn struct_key_array(&self, id: usize) -> Vec<String>;
     fn struct_clear(&mut self, id: usize);

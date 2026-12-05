@@ -2,13 +2,12 @@
 function check( cond, msg ) {
     if ( !cond ) { throw( msg ); }
 }
-function show( v ) { return isNull( v ) ? "" : v; }
-
 class Store {
     property name="title" default="hi";
+    function show( v ) { return isNull( v ) ? "" : v; }
     variables.log = [];
     function init() {
-        variables.registerChangeListener( ( key, newValue, oldValue, target ) => {
+        variables.$bx.registerChangeListener( ( key, newValue, oldValue, target ) => {
             variables.log.append( key & ":" & show( oldValue ) & "->" & show( newValue ) );
             return newValue;
         } );
