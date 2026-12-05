@@ -38,8 +38,8 @@ pub struct BoxCacheProvider<V> {
     default_last_access_timeout: i64,
     /// Entry count at which a reap starts evicting.
     max_objects: i64,
-    /// Percentage of free memory, when the platform can report it.
-    free_memory_percent: Option<fn() -> i64>,
+    /// Percentage of free memory from 0 to 100, when the platform can report it.
+    free_memory_percent: Option<fn() -> f64>,
 }
 
 impl<V> std::fmt::Debug for BoxCacheProvider<V> {
@@ -51,7 +51,7 @@ impl<V> std::fmt::Debug for BoxCacheProvider<V> {
 impl<V: Clone + 'static> BoxCacheProvider<V> {
     /// Creates a provider from processed properties.
     ///
-    /// `free_memory_percent` reports the free memory as a whole percentage, `None` when the
+    /// `free_memory_percent` reports the free memory as a percentage, `None` when the
     /// platform cannot tell. It is only read when `freeMemoryPercentageThreshold` is not 0.
     ///
     /// # Errors
@@ -61,7 +61,7 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
     pub fn new(
         name: impl Into<String>,
         config: CacheConfig,
-        free_memory_percent: Option<fn() -> i64>,
+        free_memory_percent: Option<fn() -> f64>,
         now: DateTime<Utc>,
     ) -> Result<Self, String> {
         let store_name = config.str("objectStore").unwrap_or("ConcurrentStore").to_string();
@@ -287,10 +287,10 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
         Ok(())
     }
 
-    /// BoxLang's memory check: with a threshold set, evict when it is below the free memory percentage.
+    /// The memory check: with a threshold set, evict when the free memory percentage is at or below it.
     fn memory_threshold_hit(&self) -> bool {
-        let threshold = i64::from(self.config.int("freeMemoryPercentageThreshold").unwrap_or(0));
-        threshold != 0 && self.free_memory_percent.is_some_and(|free| threshold < free())
+        let threshold = f64::from(self.config.int("freeMemoryPercentageThreshold").unwrap_or(0));
+        threshold != 0.0 && self.free_memory_percent.is_some_and(|free| free() <= threshold)
     }
 }
 
@@ -400,12 +400,19 @@ mod tests {
     }
 
     #[test]
-    fn memory_threshold_triggers_eviction() {
-        let props: Vec<(String, String)> = vec![("freeMemoryPercentageThreshold".into(), "10".into())];
-        let mut p = BoxCacheProvider::<i32>::new("c", CacheConfig::process(&props).unwrap(), Some(|| 100), t(0)).unwrap();
-        set(&mut p, "a", 1, 0);
-        p.reap(t(1)).unwrap();
-        assert_eq!(p.object_count(), 0);
+    fn memory_threshold_evicts_only_when_free_memory_is_at_or_below_it() {
+        let reap_with = |free: fn() -> f64| {
+            let props: Vec<(String, String)> = vec![("freeMemoryPercentageThreshold".into(), "10".into())];
+            let mut p = BoxCacheProvider::<i32>::new("c", CacheConfig::process(&props).unwrap(), Some(free), t(0)).unwrap();
+            set(&mut p, "a", 1, 0);
+            p.reap(t(1)).unwrap();
+            p.object_count()
+        };
+        assert_eq!(reap_with(|| 90.0), 1, "plenty of memory");
+        assert_eq!(reap_with(|| 10.0), 0, "at the threshold");
+        assert_eq!(reap_with(|| 5.0), 0, "below the threshold");
+        let unknown = BoxCacheProvider::<i32>::new("c", CacheConfig::process(&[("freeMemoryPercentageThreshold".into(), "10".into())]).unwrap(), None, t(0));
+        assert!(!unknown.unwrap().memory_threshold_hit());
     }
 
     #[test]

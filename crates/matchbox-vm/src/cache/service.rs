@@ -24,7 +24,7 @@ pub struct CacheService<V> {
     /// Caches in registration order.
     caches: Vec<(CacheKey, CacheHandle<V>)>,
     /// Reads free memory for the `freeMemoryPercentageThreshold` setting.
-    free_memory_percent: Option<fn() -> i64>,
+    free_memory_percent: Option<fn() -> f64>,
 }
 
 impl<V: Clone + 'static> CacheService<V> {
@@ -33,7 +33,7 @@ impl<V: Clone + 'static> CacheService<V> {
     /// # Panics
     ///
     /// Never in practice: the built-in caches use default properties, which always build.
-    pub fn new(free_memory_percent: Option<fn() -> i64>, now: DateTime<Utc>) -> Self {
+    pub fn new(free_memory_percent: Option<fn() -> f64>, now: DateTime<Utc>) -> Self {
         let mut service = Self { caches: Vec::new(), free_memory_percent };
         for name in std::iter::once(DEFAULT_CACHE).chain(INTERNAL_CACHES) {
             service.create_default_cache(name, now).expect("default properties always build");
