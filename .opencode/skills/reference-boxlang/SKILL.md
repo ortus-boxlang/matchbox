@@ -352,3 +352,7 @@ When implementing or fixing a feature in MatchBox:
 
 - `matchbox-compat` — Workflow for identifying and fixing compatibility differences
 - `add-bif` — Detailed workflow for adding new BIFs to MatchBox
+
+## Recording BoxLang's real output (the oracle)
+
+Reading the Java source is the first step, but it can hide behavior (coercion, ordering, error text). When a feature has many small behaviors, run a script on BoxLang and record its output instead of guessing. The cache does this: see the `cache-oracle` skill and `tests/cache_oracle/oracle.py`. A script that prints deterministic lines runs on both engines, `record` stores BoxLang's output, and `check` compares MatchBox with it. If BoxLang's output looks like a bug, fix BoxLang first and record the fixed behavior.
