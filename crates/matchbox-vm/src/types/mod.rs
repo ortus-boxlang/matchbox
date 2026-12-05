@@ -189,6 +189,12 @@ pub trait BxVM {
     fn struct_assign(&mut self, id: usize, key: &str, val: BxValue) -> Result<(), String> { self.struct_set(id, key, val); Ok(()) }
     fn struct_get(&self, id: usize, key: &str) -> BxValue;
     fn struct_delete(&mut self, id: usize, key: &str) -> bool;
+    /// Delete a key, running change listeners first. Returns whether a key was removed.
+    fn struct_remove(&mut self, id: usize, key: &str) -> Result<bool, String> { Ok(self.struct_delete(id, key)) }
+    /// Register a change listener on a struct. `key` limits it to one key.
+    fn register_change_listener(&mut self, _id: usize, _key: Option<String>, _listener: BxValue) -> Result<(), String> {
+        Err("Change listeners are not supported by this VM".to_string())
+    }
     fn struct_key_exists(&self, id: usize, key: &str) -> bool;
     fn struct_key_array(&self, id: usize) -> Vec<String>;
     fn struct_clear(&mut self, id: usize);

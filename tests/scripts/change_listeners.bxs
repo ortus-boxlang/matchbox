@@ -1,0 +1,48 @@
+// Struct change listeners mirror BoxLang's registerChangeListener
+function check( cond, msg ) {
+    if ( !cond ) { throw( msg ); }
+}
+
+log = [];
+s = { a: 1 };
+s.registerChangeListener( ( key, newValue, oldValue, target ) => {
+    log.append( key & ":" & ( isNull( oldValue ) ? "" : oldValue ) & "->" & ( isNull( newValue ) ? "" : newValue ) );
+    return newValue;
+} );
+
+s.a = 2;
+s.b = 3;
+structInsert( s, "c", 4 );
+structUpdate( s, "a", 5 );
+structDelete( s, "b" );
+
+check( log.len() == 5, "expected 5 events, got " & log.len() & ": " & log.toList( "|" ) );
+check( log[ 1 ] == "a:1->2", "assign existing: " & log[ 1 ] );
+check( log[ 2 ] == "b:->3", "assign new: " & log[ 2 ] );
+check( log[ 3 ] == "c:->4", "structInsert: " & log[ 3 ] );
+check( log[ 4 ] == "a:2->5", "structUpdate: " & log[ 4 ] );
+check( log[ 5 ] == "b:3->", "structDelete: " & log[ 5 ] );
+check( s.a == 5, "stored value" );
+
+// Returned value is what gets stored
+t = { n: 0 };
+t.registerChangeListener( ( key, newValue, oldValue, target ) => newValue * 2 );
+t.n = 21;
+check( t.n == 42, "listener return value is stored, got " & t.n );
+
+// Key filter only fires for that key
+hits = [];
+u = { x: 1, y: 1 };
+u.registerChangeListener( "x", ( key, newValue, oldValue, target ) => {
+    hits.append( key );
+    return newValue;
+} );
+u.x = 2;
+u.y = 2;
+check( hits.len() == 1 && hits[ 1 ] == "x", "key filter: " & hits.toList( "|" ) );
+
+// Unobserved structs are untouched
+v = { k: 1 };
+v.k = 2;
+check( v.k == 2, "plain struct still works" );
+println( "change listeners ok" );

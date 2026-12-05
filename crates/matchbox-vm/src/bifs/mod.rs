@@ -316,6 +316,10 @@ pub fn register_all() -> HashMap<String, BxNativeFunction> {
         "structkeyexists".to_string(),
         struct_key_exists_bif as BxNativeFunction,
     );
+    bifs.insert(
+        "registerchangelistener".to_string(),
+        register_change_listener_bif as BxNativeFunction,
+    );
     bifs.insert("structget".to_string(), struct_get_bif as BxNativeFunction);
     bifs.insert(
         "structkeyarray".to_string(),
@@ -3573,10 +3577,25 @@ fn struct_delete_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     }
     if let Some(id) = args[0].as_gc_id() {
         let key = vm.to_string(args[1]);
-        Ok(BxValue::new_bool(vm.struct_delete(id, &key)))
+        Ok(BxValue::new_bool(vm.struct_remove(id, &key)?))
     } else {
         Err("structDelete() expects a struct as the first argument".to_string())
     }
+}
+
+/// registerChangeListener( target, [key,] listener ): observe changes to a struct.
+/// The listener receives ( key, newValue, oldValue, target ) and returns the value to store.
+fn register_change_listener_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let (key, listener) = match args.len() {
+        2 => (None, args[1]),
+        3 => (Some(vm.to_string(args[1])), args[2]),
+        _ => return Err("registerChangeListener() expects ( target, [key], listener )".to_string()),
+    };
+    let Some(id) = args[0].as_gc_id() else {
+        return Err("registerChangeListener() expects a struct or array as the target".to_string());
+    };
+    vm.register_change_listener(id, key, listener)?;
+    Ok(args[0])
 }
 
 pub(crate) fn struct_key_exists_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

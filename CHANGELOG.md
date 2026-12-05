@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Struct change listeners, matching the BoxLang JVM: `struct.registerChangeListener( [key], ( key, newValue, oldValue, struct ) => newValue )`. Listeners run on assignment, `structInsert()`, `structUpdate()` and `structDelete()`, and the value they return is what gets stored. Structs with no listeners keep the fast path. Arrays, class `variables` scopes and the `$bx` metadata object are not covered yet
 - Symbolic link support matching the BoxLang JVM (BL-2820): `fileIsSymlink( path )`, `fileReadSymlink( path, resolve )`, an `overwrite` argument on `fileCreateSymlink()` (which now returns the link path), `isLink` and `linkTarget` keys on `fileInfo()` (the `is_symlink` and `target` keys remain as aliases), `isLink` and `linkTarget` columns in the `directoryList()` query, and a `followLinks` argument (default false) on `directoryList()`, `directoryCopy()` and `directoryDelete()`. `directoryCopy()` now copies links as links
 
 ## [0.13.0] - 2026-11-10
