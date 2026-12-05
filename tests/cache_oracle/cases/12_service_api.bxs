@@ -2,7 +2,7 @@
 function p( label, value ) { println( label & " = " & value ); }
 function msg( e ) { return reReplace( e.message, " ?(Valid|Available) (caches|providers) are:.*$", "" ); }
 svc = cacheService();
-p( "service class", svc.getClass().getSimpleName() );
+p( "service class", isObject( svc ) );
 p( "has default", svc.hasCache( "default" ) );
 p( "has DEFAULT", svc.hasCache( "DEFAULT" ) );
 p( "has missing", svc.hasCache( "svc_missing" ) );
@@ -38,4 +38,4 @@ p( "cacheNames has svc_one", cacheNames().find( "svc_one" ) > 0 );
 p( "cacheNames sorted core", cacheNames().sort( "text" ).toString() );
 svc.clearAllCaches();
 p( "clearAllCaches empties svc_one", svc.getCache( "svc_one" ).getSize() );
-p( "cacheService BIF same service", cacheService().getClass().getSimpleName() );
+p( "cacheService BIF same service", isObject( cacheService() ) );

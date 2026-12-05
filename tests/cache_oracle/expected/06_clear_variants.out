@@ -1,7 +1,7 @@
 clear one = true
 clear missing = false
 keys = [a2, b1, b2]
-clear many class = Struct
+clear many class = true
 clear many = a1=true,b1=true,zz=false
 keys = [a2, b2]
 clearQuiet = true

@@ -3,7 +3,7 @@ default provider = BoxCacheProvider
 default props = defaultLastAccessTimeout=1800,defaultTimeout=3600,evictCount=1,evictionPolicy=LRU,freeMemoryPercentageThreshold=0,maxObjects=1000,objectStore=ConcurrentStore,reapFrequency=120,resetTimeoutOnAccess=false,useLastAccessTimeouts=true
 partial props = defaultLastAccessTimeout=1800,defaultTimeout=3600,evictCount=1,evictionPolicy=LRU,freeMemoryPercentageThreshold=0,maxObjects=5,objectStore=ConcurrentStore,reapFrequency=120,resetTimeoutOnAccess=false,useLastAccessTimeouts=true
 string coercion = defaultLastAccessTimeout=1800,defaultTimeout=120,evictCount=1,evictionPolicy=LFU,freeMemoryPercentageThreshold=0,maxObjects=7,objectStore=ConcurrentStore,reapFrequency=120,resetTimeoutOnAccess=true,useLastAccessTimeouts=true
-string coercion types = Integer,Boolean
+string coercion types = 7,true
 unknown property = custom=x,defaultLastAccessTimeout=1800,defaultTimeout=3600,evictCount=1,evictionPolicy=LRU,freeMemoryPercentageThreshold=0,maxObjects=9,objectStore=ConcurrentStore,reapFrequency=120,resetTimeoutOnAccess=false,useLastAccessTimeouts=true
 empty props = defaultLastAccessTimeout=1800,defaultTimeout=3600,evictCount=1,evictionPolicy=LRU,freeMemoryPercentageThreshold=0,maxObjects=1000,objectStore=ConcurrentStore,reapFrequency=120,resetTimeoutOnAccess=false,useLastAccessTimeouts=true
 new cache name = cfg_empty

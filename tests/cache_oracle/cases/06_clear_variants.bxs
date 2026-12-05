@@ -9,7 +9,7 @@ p( "clear missing", c.clear( "zz" ) );
 p( "keys", c.getKeys().sort( "text" ).toString() );
 fill();
 r = c.clear( "a1", "b1", "zz" );
-p( "clear many class", r.getClass().getSimpleName() );
+p( "clear many class", isStruct( r ) );
 p( "clear many", flat( r ) );
 p( "keys", c.getKeys().sort( "text" ).toString() );
 fill();

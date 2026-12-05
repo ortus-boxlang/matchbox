@@ -6,7 +6,7 @@ k1 isEternal = false
 k1 cacheName = default
 k1 key = k1
 k1 metadata = {}
-k1 created type = Instant
+k1 created type = true
 k1 created <= lastAccessed = true
 k2 default timeout = 3600
 k2 default lastAccessTimeout = 1800

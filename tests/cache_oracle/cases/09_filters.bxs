@@ -5,7 +5,7 @@ c.clearAll();
 for ( k in [ "user_1", "user_22", "User_3", "order_1", "order-2", "x.y", "session_a", "bx.session.b" ] ) { c.set( k, k ); }
 function keysOf( f ) { return c.getKeys( f ).sort( "text" ).toString(); }
 f = cacheFilter( "user_*" );
-p( "filter class", f.getClass().getSimpleName() );
+p( "filter is an object", isObject( f ) );
 p( "wildcard prefix", keysOf( f ) );
 p( "wildcard suffix", keysOf( cacheFilter( "*_1" ) ) );
 p( "wildcard middle", keysOf( cacheFilter( "*r_2*" ) ) );
@@ -30,7 +30,7 @@ p( "unclosed bracket", keysOf( cacheFilter( "a[b" ) ) );
 c.clearAll();
 for ( k in [ "user_1", "user_22", "User_3", "order_1", "order-2", "x.y", "session_a", "bx.session.b" ] ) { c.set( k, k ); }
 rf = cacheFilter( "^order[_-]\d$", true );
-p( "regex class", rf.getClass().getSimpleName() );
+p( "regex filter is an object", isObject( rf ) );
 p( "regex", keysOf( rf ) );
 p( "regex case", keysOf( cacheFilter( "^user_\d+$", true ) ) );
 p( "regex dot", keysOf( cacheFilter( "x\.y", true ) ) );

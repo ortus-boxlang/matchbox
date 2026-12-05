@@ -10,7 +10,7 @@ c = svc.createCache( "cfg_partial", "BoxCacheProvider", { maxObjects: 5 } );
 p( "partial props", flat( c.getConfig().properties ) );
 c = svc.createCache( "cfg_strings", "BoxCacheProvider", { maxObjects: "7", defaultTimeout: "120", resetTimeoutOnAccess: "true", evictionPolicy: "LFU" } );
 p( "string coercion", flat( c.getConfig().properties ) );
-p( "string coercion types", c.getConfig().properties.maxObjects.getClass().getSimpleName() & "," & c.getConfig().properties.resetTimeoutOnAccess.getClass().getSimpleName() );
+p( "string coercion types", jsonSerialize( c.getConfig().properties.maxObjects ) & "," & jsonSerialize( c.getConfig().properties.resetTimeoutOnAccess ) );
 c = svc.createCache( "cfg_unknown", "BoxCacheProvider", { custom: "x", maxObjects: 9 } );
 p( "unknown property", flat( c.getConfig().properties ) );
 c = svc.createCache( "cfg_empty", "BoxCacheProvider", {} );

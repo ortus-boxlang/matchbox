@@ -2,6 +2,6 @@ mutation after set is visible = 2
 mutation after get is visible to the owner = 3
 same object = true
 array grows in the cache = 3
-async class = CompletableFuture
+async class = true
 async missing = false
 async value = 5

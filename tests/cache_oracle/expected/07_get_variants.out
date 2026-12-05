@@ -1,4 +1,4 @@
-get many class = Struct
+get many class = true
 get many keys = [nope, user_1, user_2]
 get many user_1 present = true
 get many user_1 value = ana

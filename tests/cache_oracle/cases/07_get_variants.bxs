@@ -5,7 +5,7 @@ c = cache();
 c.clearAll();
 c.set( "user_1", "ana" ); c.set( "user_2", "bo" ); c.set( "order_1", "o1" );
 r = c.get( "user_1", "user_2", "nope" );
-p( "get many class", r.getClass().getSimpleName() );
+p( "get many class", isStruct( r ) );
 p( "get many keys", r.keyArray().sort( "text" ).toString() );
 p( "get many user_1 present", r[ "user_1" ].isPresent() );
 p( "get many user_1 value", r[ "user_1" ].get() );

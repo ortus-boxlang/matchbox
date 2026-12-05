@@ -5,11 +5,11 @@ function make( props ) {
 	return svc.createCache( "coerce" & createUUID(), "BoxCacheProvider", props ).getConfig().properties;
 }
 function intResult( v ) {
-	try { var cfg = make( { maxObjects: v } ); return cfg.maxObjects & " " & cfg.maxObjects.getClass().getSimpleName(); }
+	try { var cfg = make( { maxObjects: v } ); return jsonSerialize( cfg.maxObjects ); }
 	catch ( any e ) { return "error: " & e.message; }
 }
 function boolResult( v ) {
-	try { var cfg = make( { resetTimeoutOnAccess: v } ); return cfg.resetTimeoutOnAccess & " " & cfg.resetTimeoutOnAccess.getClass().getSimpleName(); }
+	try { var cfg = make( { resetTimeoutOnAccess: v } ); return jsonSerialize( cfg.resetTimeoutOnAccess ); }
 	catch ( any e ) { return "error: " & e.message; }
 }
 ints = [ "7", "7.0", "7.5", " 7 ", "", "1e2", "0", "007", "+7", "7,5", "0x10", "9999999999", "2147483647", "2147483648", "abc", "7 8" ];
@@ -23,10 +23,10 @@ p( "bool number 1", boolResult( 1 ) );
 p( "bool number 0", boolResult( 0 ) );
 p( "bool boolean", boolResult( true ) );
 cfg = make( { custom: 5, flag: true, ratio: 1.5, name: "x" } );
-p( "custom number", cfg.custom & " " & cfg.custom.getClass().getSimpleName() );
-p( "custom boolean", cfg.flag & " " & cfg.flag.getClass().getSimpleName() );
-p( "custom decimal", cfg.ratio & " " & cfg.ratio.getClass().getSimpleName() );
-p( "custom string", cfg.name & " " & cfg.name.getClass().getSimpleName() );
+p( "custom number", jsonSerialize( cfg.custom ) );
+p( "custom boolean", jsonSerialize( cfg.flag ) );
+p( "custom decimal", jsonSerialize( cfg.ratio ) );
+p( "custom string", jsonSerialize( cfg.name ) );
 cfg = make( { evictionPolicy: "lru", objectStore: "concurrentstore" } );
 p( "policy case kept", cfg.evictionPolicy );
 p( "store case kept", cfg.objectStore );

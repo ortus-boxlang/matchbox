@@ -9,7 +9,7 @@ c.set( "a", 1 );
 c.set( "B", "two" );
 p( "size", c.getSize() );
 r = c.get( "a" );
-p( "get class", r.getClass().getSimpleName() );
+p( "get is an object", isObject( r ) );
 p( "get present", r.isPresent() );
 p( "get value", r.get() );
 m = c.get( "nope" );

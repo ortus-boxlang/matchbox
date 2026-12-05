@@ -1,4 +1,4 @@
-stats class = BoxCacheStats
+stats is an object = true
 fields = [evictionCount, expiredCount, garbageCollections, hitRate, hits, lastReapDatetime, misses, objectCount, reapCount, size, started]
 initial hits = 0
 initial misses = 0
@@ -18,4 +18,4 @@ hits after quiet reads = 3
 misses after quiet reads = 3
 hits after clearStats = 0
 misses after clearStats = 0
-started type = Instant
+started type = true

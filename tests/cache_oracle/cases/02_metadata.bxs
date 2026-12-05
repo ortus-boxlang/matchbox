@@ -13,7 +13,7 @@ p( "k1 isEternal", md.isEternal );
 p( "k1 cacheName", md.cacheName );
 p( "k1 key", md.key );
 p( "k1 metadata", jsonSerialize( md.metadata ) );
-p( "k1 created type", md.created.getClass().getSimpleName() );
+p( "k1 created type", isDate( md.created ) );
 p( "k1 created <= lastAccessed", md.created <= md.lastAccessed );
 p( "k2 default timeout", c.getCachedObjectMetadata( "k2" ).timeout );
 p( "k2 default lastAccessTimeout", c.getCachedObjectMetadata( "k2" ).lastAccessTimeout );

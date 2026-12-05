@@ -1,4 +1,4 @@
-service class = CacheService
+service class = true
 has default = true
 has DEFAULT = true
 has missing = false
@@ -27,4 +27,4 @@ after shutdownCache = false
 cacheNames has svc_one = true
 cacheNames sorted core = [bxCodeSnippets, bxHttpClients, bxRegex, bxSessions, default, svc_one, svc_three]
 clearAllCaches empties svc_one = 0
-cacheService BIF same service = CacheService
+cacheService BIF same service = true

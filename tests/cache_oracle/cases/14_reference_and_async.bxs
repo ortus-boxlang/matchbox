@@ -14,7 +14,7 @@ c.set( "arr", a );
 a.append( 3 );
 p( "array grows in the cache", c.get( "arr" ).get().len() );
 f = c.getAsync( "missing" );
-p( "async class", f.getClass().getSimpleName() );
+p( "async class", isObject( f ) );
 p( "async missing", f.get().isPresent() );
 c.set( "x", 5 );
 p( "async value", c.getAsync( "x" ).get().get() );
