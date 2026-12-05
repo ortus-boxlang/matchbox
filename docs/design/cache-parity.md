@@ -1,6 +1,6 @@
 # Cache parity with BoxLang: API and design sketch
 
-Status: proposal, no code written. Target: BoxLang 1.20 (`ortus.boxlang.runtime.cache`, about 7,000 lines of Java).
+Status: design agreed on the value ownership model (decision 5 below), no code written. Target: BoxLang 1.20 (`ortus.boxlang.runtime.cache`, about 7,000 lines of Java).
 Goal: a `.bx` file that uses `cache()` behaves the same on BoxLang and on MatchBox. BoxLang is the oracle.
 
 ## Decisions already made
@@ -9,6 +9,7 @@ Goal: a `.bx` file that uses `cache()` behaves the same on BoxLang and on MatchB
 2. `freeMemoryPercentageThreshold` is honored. On native it reads free system memory. On ESP32 it reads free heap.
 3. No CFML compat BIFs (`cacheGet`, `cachePut`, and so on). Core API only.
 4. Cluster support and the scheduler come after the cache.
+5. The server shares one cache across all worker VMs (portable values, copy semantics). A value that cannot be copied is rejected on `set` with a clear error. All other runtimes keep exact BoxLang reference semantics.
 
 ## What the user sees (identical to BoxLang)
 
@@ -78,7 +79,7 @@ The server is different. It runs several workers, and each worker is its own VM 
 | Values that cannot be copied (closures, class instances) | `set` fails with a clear error | Works |
 | Risk | Code that relies on changing a cached object in place breaks | The same request gives a hit or a miss depending on which worker answers it |
 
-Recommendation: A. A cache that answers differently depending on which worker handled the request is worse than a cache that returns copies, and most cached values are plain data (strings, structs, query results). Status: waiting for the project owner to choose.
+Recommendation: A. A cache that answers differently depending on which worker handled the request is worse than a cache that returns copies, and most cached values are plain data (strings, structs, query results). Status: decided, option A (one shared cache).
 
 ## Module layout
 
