@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cache parity oracle: BoxLang 1.20 is the reference, MatchBox must print the same.
+"""Cache parity oracle: BoxLang 1.21 (snapshot until it is released) is the reference, MatchBox must print the same.
 
 Each file in `cases/` is a `.bxs` script that prints deterministic lines. `record` runs every
 case on JVM BoxLang (twice, to reject non deterministic output) and stores the output in
@@ -11,7 +11,7 @@ case on JVM BoxLang (twice, to reject non deterministic output) and stores the o
     python3 tests/cache_oracle/oracle.py check            # does MatchBox match expected/?
     python3 tests/cache_oracle/oracle.py check eviction   # only cases whose name contains "eviction"
 
-Environment: BOXLANG_JAR (default ~/.cache/matchbox-oracle/boxlang-1.20.0.jar) and
+Environment: BOXLANG_JAR (default ~/.cache/matchbox-oracle/boxlang-<version>.jar) and
 MATCHBOX_BIN (default target/debug/matchbox). Standard library only.
 """
 
@@ -26,7 +26,7 @@ ROOT = pathlib.Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
 CASES = ROOT / "cases"
 EXPECTED = ROOT / "expected"
-BOXLANG_VERSION = "1.20.0"
+BOXLANG_VERSION = "1.21.0-snapshot"
 JAR_URL = f"https://downloads.ortussolutions.com/ortussolutions/boxlang/{BOXLANG_VERSION}/boxlang-{BOXLANG_VERSION}.jar"
 JAR = pathlib.Path(
     os.environ.get("BOXLANG_JAR", pathlib.Path.home() / ".cache" / "matchbox-oracle" / f"boxlang-{BOXLANG_VERSION}.jar")

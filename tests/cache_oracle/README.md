@@ -1,6 +1,6 @@
 # Cache parity oracle (C0)
 
-BoxLang 1.20 is the reference. Every file in `cases/` is a `.bxs` script that prints deterministic
+BoxLang 1.21 is the reference (`1.21.0-snapshot` until 1.21.0 is released, because it carries the cache fixes BL-2843 to BL-2846; `verify` passes against any build from BoxLang `development` commit `3e0af00` or later). Every file in `cases/` is a `.bxs` script that prints deterministic
 lines. `expected/` holds what JVM BoxLang printed. MatchBox passes a case when it prints exactly the same.
 Design: `docs/design/cache-parity.md`.
 
@@ -14,7 +14,7 @@ python3 tests/cache_oracle/oracle.py check eviction     # only cases whose name 
 
 `BOXLANG_JAR` and `MATCHBOX_BIN` override the jar and the binary. Python standard library only.
 
-Status: **0 of 16** cases pass on MatchBox. That is the baseline: the MatchBox cache is a stub.
+Status: **0 of 17** cases pass on MatchBox. That is the baseline: the MatchBox cache is a stub.
 
 ## Writing a case
 
@@ -26,19 +26,21 @@ Status: **0 of 16** cases pass on MatchBox. That is the baseline: the MatchBox c
 
 ## What BoxLang does that the docs do not say
 
-These are recorded in `expected/` and MatchBox must match them. Items marked (bug?) look like BoxLang defects.
+These are recorded in `expected/` and MatchBox must match them.
 
+- `getStats().size()` (bytes) always stays at 0.
+- A wildcard filter is case insensitive and takes no comma list. `[abc]` and `[!abc]` are character sets and a backslash escapes the next character.
 - Eviction runs inside `reap()`, never inside `set()`. The cache can grow past `maxObjects` until the next reap. The test is `size >= maxObjects`, `evictCount` entries go per reap, and eternal entries are never evicted.
-- `getStats().objectCount` and `size` stay at 0 whatever the cache holds. `expiredCount` stays at 0 (bug?).
-- A wildcard filter is case insensitive, takes no comma list, and a literal `.` in the pattern never matches, because the escaping runs twice (bug?).
 - `cacheNames()` also lists internal caches: `bxSessions`, `bxHttpClients`, `bxCodeSnippets`, `bxRegex`.
-- `cacheService().getRegisteredProviders()` is empty and `hasProvider( "BoxCacheProvider" )` is false, yet `createCache( ..., "BoxCacheProvider", ... )` works (bug?).
-- `clearAllCaches()` did not empty a cache created with `createCache` (bug?).
 - `createCache` on an existing name throws `Cache [x] already exists.`
 - A decimal timeout (`12.7`) throws `Can't cast [12.7] to a long.` A negative timeout throws `Timeout cannot be negative`.
 - A null value is stored, but `get` returns an empty attempt for it.
 - `getOrSet` counts a hit on the second call, and a supplier that throws stores nothing.
 - A cached value is the same object that was stored, so changes show through in both directions.
+
+## Fixed in BoxLang while building this
+
+Found by this oracle and fixed upstream in BL-2843 (`clearAllCaches`), BL-2844 (core provider registry), BL-2845 (`objectCount` and `expiredCount`) and BL-2846 (`WildcardFilter`). The expected output holds the fixed behavior.
 
 ## Not covered yet
 
