@@ -23,7 +23,29 @@ const FILTER_BRAND: &str = "matchbox.cache.filter";
 
 thread_local! {
     /// The cache service of the VM running on this thread.
-    static SERVICE: Rc<RefCell<CacheService<Value>>> = Rc::new(RefCell::new(CacheService::new(None, Utc::now())));
+    static SERVICE: Rc<RefCell<CacheService<Value>>> = Rc::new(RefCell::new(CacheService::new(free_memory_probe(), Utc::now())));
+}
+
+/// Reads the free memory of the machine as a percentage, for `freeMemoryPercentageThreshold`.
+///
+/// Uses the memory the system reports as available. A platform that reports no total memory
+/// counts as fully free, so it never evicts for lack of memory.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "espidf")))]
+fn free_memory_probe() -> Option<fn() -> f64> {
+    Some(|| {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        match system.total_memory() {
+            0 => 100.0,
+            total => system.available_memory() as f64 / total as f64 * 100.0,
+        }
+    })
+}
+
+/// WebAssembly and ESP32 have no free memory reading yet, so the threshold has no effect there.
+#[cfg(not(all(not(target_arch = "wasm32"), not(target_os = "espidf"))))]
+fn free_memory_probe() -> Option<fn() -> f64> {
+    None
 }
 
 /// The cache service of this thread's VM.
