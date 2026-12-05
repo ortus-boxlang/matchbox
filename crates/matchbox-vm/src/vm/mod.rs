@@ -1238,6 +1238,17 @@ impl BxVM for VM {
         }
     }
 
+    fn array_push_checked(&mut self, id: usize, val: BxValue) -> Result<(), String> {
+        let val = if self.array_observed(id) {
+            let next = (self.array_len(id) + 1).to_string();
+            self.notify_change_listeners(id, &next, val, BxValue::new_null())?
+        } else {
+            val
+        };
+        self.array_push(id, val);
+        Ok(())
+    }
+
     fn array_push(&mut self, id: usize, val: BxValue) {
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             arr.push(val);
@@ -1245,6 +1256,11 @@ impl BxVM for VM {
     }
 
     fn array_pop(&mut self, id: usize) -> Result<BxValue, String> {
+        if self.array_observed(id) && self.array_len(id) > 0 {
+            let last = self.array_len(id) - 1;
+            let old = self.array_get(id, last);
+            self.notify_change_listeners(id, &(last + 1).to_string(), BxValue::new_null(), old)?;
+        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             Ok(arr.pop().unwrap_or(BxValue::new_null()))
         } else {
@@ -1261,6 +1277,12 @@ impl BxVM for VM {
     }
 
     fn array_set(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String> {
+        let val = if self.array_observed(id) {
+            let old = self.array_get(id, idx);
+            self.notify_change_listeners(id, &(idx + 1).to_string(), val, old)?
+        } else {
+            val
+        };
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             if idx < arr.len() {
                 arr[idx] = val;
@@ -1279,6 +1301,10 @@ impl BxVM for VM {
     }
 
     fn array_delete_at(&mut self, id: usize, idx: usize) -> Result<BxValue, String> {
+        if self.array_observed(id) && idx < self.array_len(id) {
+            let old = self.array_get(id, idx);
+            self.notify_change_listeners(id, &(idx + 1).to_string(), BxValue::new_null(), old)?;
+        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             if idx < arr.len() {
                 Ok(arr.remove(idx))
@@ -1291,6 +1317,11 @@ impl BxVM for VM {
     }
 
     fn array_insert_at(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String> {
+        let val = if self.array_observed(id) {
+            self.notify_change_listeners(id, &(idx + 1).to_string(), val, BxValue::new_null())?
+        } else {
+            val
+        };
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             if idx <= arr.len() {
                 arr.insert(idx, val);
@@ -1308,6 +1339,12 @@ impl BxVM for VM {
     }
 
     fn array_clear(&mut self, id: usize) -> Result<(), String> {
+        if self.array_observed(id) {
+            for idx in (0..self.array_len(id)).rev() {
+                let old = self.array_get(id, idx);
+                self.notify_change_listeners(id, &(idx + 1).to_string(), BxValue::new_null(), old)?;
+            }
+        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             arr.clear();
             Ok(())
@@ -3335,6 +3372,7 @@ impl VM {
                      "transpose" => Some("arraytranspose".to_string()),
                      "unique" => Some("arrayunique".to_string()),
                      "unshift" => Some("arrayunshift".to_string()),
+                     "registerchangelistener" => Some("registerchangelistener".to_string()),
                      "zip" => Some("arrayzip".to_string()),
                      "tojson" => Some("serializejson".to_string()),
                      "toset" => Some("toset".to_string()),
@@ -6108,6 +6146,13 @@ impl VM {
                             && self.struct_observed(id)
                         {
                             flush_ip!();
+                            if matches!(self.heap.get_opt(id), Some(GcObject::Array(_))) && self.array_observed(id) {
+                                match self.assign_array_index(id, index_val, val) {
+                                    Ok(()) => self.fibers[fiber_idx].stack.push(val),
+                                    Err(error) => self.throw_error(fiber_idx, &error)?,
+                                }
+                                frame_changed = true; continue 'quantum;
+                            }
                             match self.assign_struct(id, index_string, val) {
                                 Ok(()) => self.fibers[fiber_idx].stack.push(val),
                                 Err(error) => self.throw_error(fiber_idx, &error)?,

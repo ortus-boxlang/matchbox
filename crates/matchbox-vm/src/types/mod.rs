@@ -170,6 +170,8 @@ pub trait BxVM {
     fn to_bytes(&self, val: BxValue) -> Result<Vec<u8>, String>;
     fn array_len(&self, id: usize) -> usize;
     fn array_push(&mut self, id: usize, val: BxValue);
+    /// Append, running change listeners first. Use this where a script appends to a user array.
+    fn array_push_checked(&mut self, id: usize, val: BxValue) -> Result<(), String> { self.array_push(id, val); Ok(()) }
     fn array_pop(&mut self, id: usize) -> Result<BxValue, String>;
     fn array_get(&self, id: usize, idx: usize) -> BxValue;
     fn array_set(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String>;

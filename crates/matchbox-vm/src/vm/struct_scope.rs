@@ -29,14 +29,32 @@ impl VM {
             || (!self.change_listeners.is_empty() && self.change_listeners.contains_key(&id))
     }
 
+    /// Whether a mutation of this array must notify listeners.
+    #[inline]
+    pub(super) fn array_observed(&self, id: usize) -> bool {
+        !self.change_listeners.is_empty() && self.change_listeners.contains_key(&id)
+    }
+
+    /// Script `array[ index ] = value` on an observed array. `index` is 1-based.
+    pub(super) fn assign_array_index(&mut self, id: usize, index: BxValue, value: BxValue) -> Result<(), String> {
+        if !index.is_number() && !index.is_int() {
+            return Err("Array index must be a number".to_string());
+        }
+        let position = index.as_number();
+        if position < 1.0 {
+            return Err("Array index must be 1-based".to_string());
+        }
+        self.array_set(id, position as usize - 1, value)
+    }
+
     pub(super) fn add_change_listener(
         &mut self,
         id: usize,
         key: Option<String>,
         callback: BxValue,
     ) -> Result<(), String> {
-        if !matches!(self.heap.get_opt(id), Some(GcObject::Struct(_))) {
-            return Err("Change listeners require a struct".into());
+        if !matches!(self.heap.get_opt(id), Some(GcObject::Struct(_) | GcObject::Array(_))) {
+            return Err("Change listeners require a struct or an array".into());
         }
         if !callback.as_gc_id().is_some_and(|callback_id| {
             matches!(
@@ -66,7 +84,7 @@ impl VM {
 
     /// Runs the listeners matching `key`. Each receives ( key, newValue, oldValue, struct ) and the
     /// last returned value is what gets stored, as in BoxLang.
-    fn notify_change_listeners(
+    pub(super) fn notify_change_listeners(
         &mut self,
         id: usize,
         key: &str,
