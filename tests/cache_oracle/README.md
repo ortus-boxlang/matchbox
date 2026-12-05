@@ -14,7 +14,7 @@ python3 tests/cache_oracle/oracle.py check eviction     # only cases whose name 
 
 `BOXLANG_JAR` and `MATCHBOX_BIN` override the jar and the binary. Python standard library only.
 
-Status: **0 of 17** cases pass on MatchBox. That is the baseline: the MatchBox cache is a stub.
+Status: **0 of 19** cases pass on MatchBox. That is the baseline: the MatchBox cache is a stub.
 
 ## Writing a case
 
