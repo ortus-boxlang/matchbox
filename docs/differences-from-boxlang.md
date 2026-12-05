@@ -103,6 +103,13 @@ These BoxLang language features exist in the JVM runtime but are not yet availab
 
 ---
 
+## Change Listeners
+
+- `registerChangeListener()` works on **structs** only for now. Arrays, class `variables` scopes and queries are not supported.
+- Call it as a member function: `data.registerChangeListener( listener )` or `data.registerChangeListener( "key", listener )`. The `data.$bx.registerChangeListener()` form is not available.
+- The listener receives the key as a plain string, not a `Key` object.
+- A struct with a listener stays alive for the lifetime of the VM.
+
 ## Scoping Differences
 
 The JVM BoxLang runtime supports the full scope chain: `application`, `session`, `request`, `cgi`, `url`, `form`, and `cookie` scopes. MatchBox is a standalone runtime with no web server and therefore does not provide these web-specific scopes.

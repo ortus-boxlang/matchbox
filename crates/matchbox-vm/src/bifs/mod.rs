@@ -302,6 +302,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("structupdate".to_string(), NativeBif { func: struct_update_bif, params: params!["struct", "key", "value"] });
     bifs.insert("structdelete".to_string(), NativeBif { func: struct_delete_bif, params: params!["struct", "key"] });
     bifs.insert("structkeyexists".to_string(), NativeBif { func: struct_key_exists_bif, params: params!["struct", "key"] });
+    bifs.insert("registerchangelistener".to_string(), NativeBif::positional(register_change_listener_bif));
     bifs.insert("structget".to_string(), NativeBif { func: struct_get_bif, params: params!["path"] });
     bifs.insert("structkeyarray".to_string(), NativeBif { func: struct_key_array_bif, params: params!["structure"] });
     bifs.insert("structclear".to_string(), NativeBif { func: struct_clear_bif, params: params!["structure"] });
@@ -3149,6 +3150,21 @@ fn struct_delete_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     } else {
         Err("structDelete() expects a struct as the first argument".to_string())
     }
+}
+
+/// registerChangeListener( target, [key,] listener ): observe changes to a struct.
+/// The listener receives ( key, newValue, oldValue, target ) and returns the value to store.
+fn register_change_listener_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let (key, listener) = match args.len() {
+        2 => (None, args[1]),
+        3 => (Some(vm.to_string(args[1])), args[2]),
+        _ => return Err("registerChangeListener() expects ( target, [key], listener )".to_string()),
+    };
+    let Some(id) = args[0].as_gc_id() else {
+        return Err("registerChangeListener() expects a struct or array as the target".to_string());
+    };
+    vm.register_change_listener(id, key, listener)?;
+    Ok(args[0])
 }
 
 pub(crate) fn struct_key_exists_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

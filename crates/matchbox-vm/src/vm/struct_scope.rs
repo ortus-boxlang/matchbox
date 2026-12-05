@@ -1,7 +1,111 @@
 //! Checked script assignment for host-backed struct scopes; host population remains side-effect-free.
-use super::{VM, gc::GcObject};
+use super::{
+    VM,
+    gc::{GcObject, RootedValue},
+};
+use std::rc::Rc;
 use crate::types::{BxVM, BxValue, NativeCallback};
+/// A BoxLang closure observing changes to one struct, optionally limited to a single key.
+#[derive(Clone)]
+pub(super) struct ChangeListener {
+    key: Option<String>,
+    callback: BxValue,
+    // Roots keep the closure alive for as long as the listener is registered.
+    _callback_root: Rc<RootedValue>,
+}
+
+/// Listeners for one struct. The `_target_root` keeps the struct itself alive so its heap id is never reused.
+#[derive(Clone)]
+pub(super) struct ChangeListeners {
+    listeners: Vec<ChangeListener>,
+    _target_root: Rc<RootedValue>,
+}
+
 impl VM {
+    /// Whether assignments to this struct must take the checked slow path.
+    #[inline]
+    pub(super) fn struct_observed(&self, id: usize) -> bool {
+        self.struct_assignment_hooks.contains_key(&id)
+            || (!self.change_listeners.is_empty() && self.change_listeners.contains_key(&id))
+    }
+
+    pub(super) fn add_change_listener(
+        &mut self,
+        id: usize,
+        key: Option<String>,
+        callback: BxValue,
+    ) -> Result<(), String> {
+        if !matches!(self.heap.get_opt(id), Some(GcObject::Struct(_))) {
+            return Err("Change listeners require a struct".into());
+        }
+        if !callback.as_gc_id().is_some_and(|callback_id| {
+            matches!(
+                self.heap.get_opt(callback_id),
+                Some(GcObject::CompiledFunction(_) | GcObject::NativeFunction(_) | GcObject::NativeCallback(_))
+            )
+        }) {
+            return Err("A change listener must be a function".into());
+        }
+        let callback_root = self.heap.retain_value(callback)?;
+        let listener = ChangeListener {
+            key: key.map(|key| key.to_ascii_lowercase()),
+            callback,
+            _callback_root: callback_root,
+        };
+        if let Some(existing) = self.change_listeners.get_mut(&id) {
+            existing.listeners.push(listener);
+        } else {
+            let target_root = self.heap.retain_value(BxValue::new_ptr(id))?;
+            self.change_listeners.insert(
+                id,
+                ChangeListeners { listeners: vec![listener], _target_root: target_root },
+            );
+        }
+        Ok(())
+    }
+
+    /// Runs the listeners matching `key`. Each receives ( key, newValue, oldValue, struct ) and the
+    /// last returned value is what gets stored, as in BoxLang.
+    fn notify_change_listeners(
+        &mut self,
+        id: usize,
+        key: &str,
+        new_value: BxValue,
+        old_value: BxValue,
+    ) -> Result<BxValue, String> {
+        let Some(registered) = self.change_listeners.get(&id) else {
+            return Ok(new_value);
+        };
+        let lowered = key.to_ascii_lowercase();
+        let matching: Vec<BxValue> = registered
+            .listeners
+            .iter()
+            .filter(|listener| listener.key.as_deref().is_none_or(|expected| expected == lowered))
+            .map(|listener| listener.callback)
+            .collect();
+        let mut value = new_value;
+        for callback in matching {
+            let name = BxValue::new_ptr(self.string_new(key.into()));
+            let _name = self.heap.retain_value(name)?;
+            let _value = self.heap.retain_value(value)?;
+            let _old = self.heap.retain_value(old_value)?;
+            let target = BxValue::new_ptr(id);
+            value = self
+                .call_function_value_named(callback, vec![name, value, old_value, target], None)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(value)
+    }
+
+    /// Delete a key, telling listeners that it goes from its old value to null.
+    pub fn remove_struct_key(&mut self, id: usize, key: &str) -> Result<bool, String> {
+        if self.change_listeners.contains_key(&id) && self.struct_key_exists(id, key) {
+            let old = self.struct_get(id, key);
+            self.notify_change_listeners(id, key, BxValue::new_null(), old)?;
+        }
+        Ok(self.struct_delete(id, key))
+    }
+
     pub fn watch_struct_assignments(
         &mut self,
         id: usize,
@@ -28,6 +132,12 @@ impl VM {
             let name = BxValue::new_ptr(self.string_new(key.into()));
             let _name = self.heap.retain_value(name)?;
             self.invoke_callback(&callback, &[name, value])?
+        } else {
+            value
+        };
+        let value = if self.change_listeners.contains_key(&id) {
+            let old = self.struct_get(id, key);
+            self.notify_change_listeners(id, key, value, old)?
         } else {
             value
         };

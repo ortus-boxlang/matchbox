@@ -203,6 +203,10 @@ pub trait BxVM {
         if self.struct_key_is_final(id, key) { return Err(format!("Cannot delete final key [{key}] in scope [static]")); }
         Ok(self.struct_delete(id, key))
     }
+    /// Register a change listener on a struct. `key` limits it to one key.
+    fn register_change_listener(&mut self, _id: usize, _key: Option<String>, _listener: BxValue) -> Result<(), String> {
+        Err("Change listeners are not supported by this VM".to_string())
+    }
     fn struct_key_exists(&self, id: usize, key: &str) -> bool;
     fn struct_key_array(&self, id: usize) -> Vec<String>;
     fn struct_clear(&mut self, id: usize);
