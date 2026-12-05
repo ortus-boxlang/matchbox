@@ -14,6 +14,7 @@ pub(crate) mod components;
 mod component_runtime;
 mod request_scope;
 mod struct_scope;
+mod bx_meta;
 mod abort;
 pub use abort::AbortSignal;
 #[cfg(feature = "jit")]
@@ -343,18 +344,6 @@ impl BxNativeObject for VariablesScopeProxy {
         name: &str,
         args: &[BxValue],
     ) -> Result<BxValue, String> {
-        if name.eq_ignore_ascii_case("registerChangeListener") {
-            let Some(owner) = self.owner else {
-                return Err("Change listeners are only supported on a class variables scope".to_string());
-            };
-            let (key, listener) = match args.len() {
-                1 => (None, args[0]),
-                2 => (Some(_vm.to_string(args[0])), args[1]),
-                _ => return Err("registerChangeListener() expects ( [key], listener )".to_string()),
-            };
-            _vm.register_change_listener(owner, key, listener)?;
-            return Ok(BxValue::new_null());
-        }
         Err(format!("Method {} not found on variables scope.", name))
     }
 
@@ -1268,11 +1257,6 @@ impl BxVM for VM {
     }
 
     fn array_pop(&mut self, id: usize) -> Result<BxValue, String> {
-        if self.array_observed(id) && self.array_len(id) > 0 {
-            let last = self.array_len(id) - 1;
-            let old = self.array_get(id, last);
-            self.notify_change_listeners(id, &(last + 1).to_string(), BxValue::new_null(), old)?;
-        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             Ok(arr.pop().unwrap_or(BxValue::new_null()))
         } else {
@@ -1313,10 +1297,6 @@ impl BxVM for VM {
     }
 
     fn array_delete_at(&mut self, id: usize, idx: usize) -> Result<BxValue, String> {
-        if self.array_observed(id) && idx < self.array_len(id) {
-            let old = self.array_get(id, idx);
-            self.notify_change_listeners(id, &(idx + 1).to_string(), BxValue::new_null(), old)?;
-        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             if idx < arr.len() {
                 Ok(arr.remove(idx))
@@ -1328,9 +1308,21 @@ impl BxVM for VM {
         }
     }
 
+    fn array_delete_at_observed(&mut self, id: usize, idx: usize) -> Result<BxValue, String> {
+        let removed = self.array_delete_at(id, idx)?;
+        if self.array_observed(id) {
+            // BoxLang removes first and then notifies, so the old value is whatever shifted into the
+            // index (null past the end) and the listener's result is ignored.
+            let shifted = self.array_get(id, idx);
+            self.notify_change_listeners(id, &(idx + 1).to_string(), BxValue::new_null(), shifted)?;
+        }
+        Ok(removed)
+    }
+
     fn array_insert_at(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String> {
         let val = if self.array_observed(id) {
-            self.notify_change_listeners(id, &(idx + 1).to_string(), val, BxValue::new_null())?
+            let existing = self.array_get(id, idx);
+            self.notify_change_listeners(id, &(idx + 1).to_string(), val, existing)?
         } else {
             val
         };
@@ -1351,12 +1343,6 @@ impl BxVM for VM {
     }
 
     fn array_clear(&mut self, id: usize) -> Result<(), String> {
-        if self.array_observed(id) {
-            for idx in (0..self.array_len(id)).rev() {
-                let old = self.array_get(id, idx);
-                self.notify_change_listeners(id, &(idx + 1).to_string(), BxValue::new_null(), old)?;
-            }
-        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             arr.clear();
             Ok(())
@@ -1479,6 +1465,19 @@ impl BxVM for VM {
 
     fn register_change_listener(&mut self, id: usize, key: Option<String>, listener: BxValue) -> Result<(), String> {
         VM::add_change_listener(self, id, key, listener)
+    }
+
+    fn remove_change_listener(&mut self, id: usize, key: &str) -> Result<(), String> {
+        VM::drop_change_listener(self, id, key);
+        Ok(())
+    }
+
+    fn bx_meta_struct(&mut self, target: BxValue) -> Result<BxValue, String> {
+        self.build_bx_meta_struct(target)
+    }
+
+    fn bx_meta_class(&mut self, target: BxValue) -> Result<BxValue, String> {
+        Ok(self.bx_meta_class_object(target))
     }
 
     fn struct_key_exists(&self, id: usize, key: &str) -> bool {
@@ -3391,7 +3390,6 @@ impl VM {
                      "transpose" => Some("arraytranspose".to_string()),
                      "unique" => Some("arrayunique".to_string()),
                      "unshift" => Some("arrayunshift".to_string()),
-                     "registerchangelistener" => Some("registerchangelistener".to_string()),
                      "zip" => Some("arrayzip".to_string()),
                      "tojson" => Some("serializejson".to_string()),
                      "toset" => Some("toset".to_string()),
@@ -3404,7 +3402,6 @@ impl VM {
                     "len" | "count" => Some("len".to_string()),
                      "tostring" => Some("tostring".to_string()),
                     "exists" | "keyexists" => Some("structkeyexists".to_string()),
-                    "registerchangelistener" => Some("registerchangelistener".to_string()),
                      "find" => Some("structfind".to_string()),
                      "append" => Some("structappend".to_string()),
                      "isempty" => Some("structisempty".to_string()),
@@ -6128,7 +6125,10 @@ impl VM {
                             }
                             GcObject::Struct(_) => {
                                 let key_str = self.to_string(index_val);
-                                let value = self.struct_get(id, &key_str);
+                                let mut value = self.struct_get(id, &key_str);
+                                if value.is_null() && VM::is_bx_meta_name(&key_str) {
+                                    value = self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null);
+                                }
                                 self.fibers[fiber_idx].stack.push(value);
                             }
                             _ => {
@@ -6418,8 +6418,22 @@ impl VM {
                                     }
                                     let val = unsafe { &*properties_ptr }[idx as usize];
                                     self.fibers[fiber_idx].stack.push(val);
+                                } else if VM::is_bx_meta_name(self.interner.resolve(name_id)) {
+                                    let meta = self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null);
+                                    self.fibers[fiber_idx].stack.push(meta);
                                 } else {
                                     self.fibers[fiber_idx].stack.push(BxValue::new_null());
+                                }
+                            }
+                            GcObject::Array(_) => {
+                                if VM::is_bx_meta_name(self.interner.resolve(name_id)) {
+                                    let meta = self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null);
+                                    self.fibers[fiber_idx].stack.push(meta);
+                                } else {
+                                    flush_ip!();
+                                    self.throw_error(fiber_idx, "Member access only supported on structs, instances, JS objects, and native objects")?;
+                                    frame_changed = true;
+                                    continue 'quantum;
                                 }
                             }
                             GcObject::Instance(inst) => {
@@ -6440,7 +6454,10 @@ impl VM {
                                     self.fibers[fiber_idx].stack.push(val);
                                 } else {
                                     let name = self.interner.resolve(name_id).to_string();
-                                    if let Ok(value) = self.method_reference(base_val, &name) {
+                                    if VM::is_bx_meta_name(&name) {
+                                        let meta = self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null);
+                                        self.fibers[fiber_idx].stack.push(meta);
+                                    } else if let Ok(value) = self.method_reference(base_val, &name) {
                                         self.fibers[fiber_idx].stack.push(value);
                                     } else if let Some(getter) = Self::accessor_method_name("get", &name)
                                         .filter(|getter| self.instance_has_method(base_val, getter))
@@ -6472,9 +6489,16 @@ impl VM {
                                 #[cfg(target_arch = "wasm32")]
                                 let is_query = false;
                                 let obj = obj.clone();
+                                let is_meta = obj.borrow().native_data(bx_meta::BX_META_KIND).is_some();
                                 let property = self.native_object_get(&obj, &name);
                                 let val = if !property.is_null() {
                                     property
+                                } else if VM::is_bx_meta_name(&name) {
+                                    self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null)
+                                } else if is_meta {
+                                    // `$bx.meta` and `$bx.$class` are computed, so they go through the call path.
+                                    self.native_object_call_method(id, &name, &[])
+                                        .unwrap_or_else(|_| BxValue::new_null())
                                 } else if is_query {
                                     let column_name = self.string_new(name.clone());
                                     self.native_object_call_method(

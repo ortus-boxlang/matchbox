@@ -74,6 +74,8 @@ impl VM {
             _callback_root: callback_root,
         };
         if let Some(existing) = self.change_listeners.get_mut(&id) {
+            // One listener per key, as in BoxLang: registering again for the same key replaces it.
+            existing.listeners.retain(|registered| registered.key != listener.key);
             existing.listeners.push(listener);
         } else {
             let target_root = self.heap.retain_value(BxValue::new_ptr(id))?;
@@ -87,6 +89,18 @@ impl VM {
 
     /// Runs the listeners matching `key`. Each receives ( key, newValue, oldValue, struct ) and the
     /// last returned value is what gets stored, as in BoxLang.
+    /// `removeChangeListener( key )`: drop the listener registered for that key.
+    pub(super) fn drop_change_listener(&mut self, id: usize, key: &str) {
+        let lowered = key.to_ascii_lowercase();
+        let now_empty = self.change_listeners.get_mut(&id).is_some_and(|registered| {
+            registered.listeners.retain(|listener| listener.key.as_deref() != Some(lowered.as_str()));
+            registered.listeners.is_empty()
+        });
+        if now_empty {
+            self.change_listeners.remove(&id);
+        }
+    }
+
     pub(super) fn notify_change_listeners(
         &mut self,
         id: usize,
@@ -98,11 +112,14 @@ impl VM {
             return Ok(new_value);
         };
         let lowered = key.to_ascii_lowercase();
+        // A listener registered for this exact key wins; the catch-all listener is only the fallback.
         let matching: Vec<BxValue> = registered
             .listeners
             .iter()
-            .filter(|listener| listener.key.as_deref().is_none_or(|expected| expected == lowered))
+            .find(|listener| listener.key.as_deref() == Some(lowered.as_str()))
+            .or_else(|| registered.listeners.iter().find(|listener| listener.key.is_none()))
             .map(|listener| listener.callback)
+            .into_iter()
             .collect();
         let mut value = new_value;
         for callback in matching {
