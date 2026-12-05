@@ -8,10 +8,15 @@
 
 pub mod config;
 pub mod entry;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+pub mod fs_store;
 pub mod filter;
 pub mod key;
+pub mod persist;
 pub mod policy;
+pub mod portable;
 pub mod provider;
+pub mod service;
 pub mod stats;
 pub mod store;
 
@@ -19,7 +24,10 @@ pub use config::{CacheConfig, ConfigError, ConfigValue};
 pub use entry::CacheEntry;
 pub use filter::{FilterKind, KeyFilter};
 pub use key::CacheKey;
+pub use persist::Persist;
 pub use policy::EvictionPolicy;
+pub use portable::PortableValue;
 pub use stats::CacheStats;
 pub use provider::{BoxCacheProvider, SetOutcome};
-pub use store::{BlackHoleStore, ConcurrentStore, ObjectStore, StoreSettings, build_store};
+pub use service::{CacheHandle, CacheService, DEFAULT_CACHE, Locked};
+pub use store::{AnyStore, BlackHoleStore, ConcurrentStore, ObjectStore, StoreSettings, build_store};

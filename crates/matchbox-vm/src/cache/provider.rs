@@ -5,7 +5,8 @@ use super::entry::CacheEntry;
 use super::filter::KeyFilter;
 use super::key::CacheKey;
 use super::stats::CacheStats;
-use super::store::{ObjectStore, build_store};
+use super::persist::Persist;
+use super::store::{AnyStore, ObjectStore, build_store};
 use chrono::{DateTime, Utc};
 
 /// What a [`BoxCacheProvider::set`] did, so the caller can announce the right event.
@@ -27,7 +28,7 @@ pub struct BoxCacheProvider<V> {
     /// Processed properties.
     config: CacheConfig,
     /// Where the entries live.
-    store: Box<dyn ObjectStore<V>>,
+    store: AnyStore<V>,
     /// Hit, miss, eviction and reap counters.
     stats: CacheStats,
     /// False after [`BoxCacheProvider::shutdown`].
@@ -38,24 +39,34 @@ pub struct BoxCacheProvider<V> {
     default_last_access_timeout: i64,
     /// Entry count at which a reap starts evicting.
     max_objects: i64,
-    /// Percentage of free memory, when the platform can report it.
-    free_memory_percent: Option<fn() -> i64>,
+    /// Seconds between timed reaps.
+    reap_frequency: i64,
+    /// When the next timed reap is due.
+    next_reap: DateTime<Utc>,
+    /// Percentage of free memory from 0 to 100, when the platform can report it.
+    free_memory_percent: Option<fn() -> f64>,
 }
 
-impl<V: Clone + 'static> BoxCacheProvider<V> {
+impl<V> std::fmt::Debug for BoxCacheProvider<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoxCacheProvider").field("name", &self.name).finish()
+    }
+}
+
+impl<V: Clone + Persist> BoxCacheProvider<V> {
     /// Creates a provider from processed properties.
     ///
-    /// `free_memory_percent` reports the free memory as a whole percentage, `None` when the
+    /// `free_memory_percent` reports the free memory as a percentage, `None` when the
     /// platform cannot tell. It is only read when `freeMemoryPercentageThreshold` is not 0.
     ///
     /// # Errors
     ///
-    /// Fails like BoxLang's store initialization: an unknown store, an invalid `evictionPolicy`,
-    /// a negative `evictCount`, or a negative `maxObjects` (BoxLang gives an empty message there).
+    /// Fails like BoxLang's store initialization: an unknown store
+    /// or a negative `maxObjects` (BoxLang gives an empty message there).
     pub fn new(
         name: impl Into<String>,
         config: CacheConfig,
-        free_memory_percent: Option<fn() -> i64>,
+        free_memory_percent: Option<fn() -> f64>,
         now: DateTime<Utc>,
     ) -> Result<Self, String> {
         let store_name = config.str("objectStore").unwrap_or("ConcurrentStore").to_string();
@@ -69,6 +80,8 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
             default_timeout: i64::from(config.int("defaultTimeout").unwrap_or(3600)),
             default_last_access_timeout: i64::from(config.int("defaultLastAccessTimeout").unwrap_or(1800)),
             max_objects,
+            reap_frequency: i64::from(config.int("reapFrequency").unwrap_or(120)),
+            next_reap: now + chrono::Duration::seconds(i64::from(config.int("reapFrequency").unwrap_or(120))),
             config,
             store,
             stats: CacheStats::new(now),
@@ -90,6 +103,11 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
     /// True until [`BoxCacheProvider::shutdown`].
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// True when the store keeps copies outside memory, so every value given to it must be plain data.
+    pub fn holds_copies(&self) -> bool {
+        self.store.keeps_copies()
     }
 
     /// The BoxLang class name of the store.
@@ -124,39 +142,52 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
     }
 
     /// Reads a value, counting a hit or a miss. An expired entry is removed and counts as a miss.
-    pub fn get(&mut self, key: &str, now: DateTime<Utc>) -> Option<V> {
+    ///
+    /// # Errors
+    ///
+    /// Fails when a store that writes entries down cannot remove an expired one.
+    pub fn get(&mut self, key: &str, now: DateTime<Utc>) -> Result<Option<V>, String> {
         let k = CacheKey::new(key);
         match self.store.get_quiet(&k) {
             None => {
                 self.stats.misses += 1;
-                None
+                Ok(None)
             }
             Some(entry) if entry.is_expired(now) => {
-                self.clear(key);
+                self.clear(key)?;
                 self.stats.misses += 1;
-                None
+                Ok(None)
             }
-            Some(_) => {
+            Some(quiet) => {
                 self.stats.hits += 1;
-                self.store.get(&k, now).map(|e| e.value.clone())
+                // The store records the access. One that keeps entries in a file writes the counters back.
+                Ok(Some(self.store.get(&k, now).unwrap_or(quiet).value))
             }
         }
     }
 
     /// Reads a value without counting anything. An expired entry is still returned.
     pub fn get_quiet(&self, key: &str) -> Option<V> {
-        self.store.get_quiet(&CacheKey::new(key)).map(|e| e.value.clone())
+        self.store.get_quiet(&CacheKey::new(key)).map(|e| e.value)
     }
 
     /// Reads several keys, in order.
-    pub fn get_many(&mut self, keys: &[&str], now: DateTime<Utc>) -> Vec<(String, Option<V>)> {
-        keys.iter().map(|k| (k.to_string(), self.get(k, now))).collect()
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BoxCacheProvider::get`].
+    pub fn get_many(&mut self, keys: &[&str], now: DateTime<Utc>) -> Result<Vec<(String, Option<V>)>, String> {
+        keys.iter().map(|k| Ok((k.to_string(), self.get(k, now)?))).collect()
     }
 
     /// Reads every key a filter matches, counting each read.
-    pub fn get_filtered(&mut self, filter: &KeyFilter, now: DateTime<Utc>) -> Vec<(String, Option<V>)> {
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BoxCacheProvider::get`].
+    pub fn get_filtered(&mut self, filter: &KeyFilter, now: DateTime<Utc>) -> Result<Vec<(String, Option<V>)>, String> {
         let keys = self.get_keys(Some(filter));
-        keys.into_iter().map(|k| { let v = self.get(&k, now); (k, v) }).collect()
+        keys.into_iter().map(|k| Ok((k.clone(), self.get(&k, now)?))).collect()
     }
 
     /// True when a live entry exists, without counting.
@@ -179,7 +210,8 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
     ///
     /// # Errors
     ///
-    /// `Timeout cannot be negative` or `Last access timeout cannot be negative`.
+    /// `Timeout cannot be negative` or `Last access timeout cannot be negative`, or the store's
+    /// error when it cannot write the entry.
     pub fn set(
         &mut self,
         key: &str,
@@ -199,51 +231,34 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
             last_access_timeout.unwrap_or(self.default_last_access_timeout),
             now,
         )?;
-        self.store.set(CacheKey::new(key), entry);
+        self.store.set(CacheKey::new(key), entry)?;
         Ok(if existed { SetOutcome::Updated } else { SetOutcome::Inserted })
     }
 
-    /// Returns the cached value or builds it with `supplier` and stores it.
-    ///
-    /// Like BoxLang the key is read twice on a miss, so a miss is counted twice. A supplier error
-    /// stores nothing and is returned as is.
+    /// Removes a key without any other bookkeeping.
     ///
     /// # Errors
     ///
-    /// The supplier's error, or the negative timeout errors of [`BoxCacheProvider::set`], which are
-    /// converted with `From<String>`.
-    pub fn get_or_set<E: From<String>>(
-        &mut self,
-        key: &str,
-        supplier: impl FnOnce() -> Result<V, E>,
-        metadata: V,
-        timeout: Option<i64>,
-        last_access_timeout: Option<i64>,
-        now: DateTime<Utc>,
-    ) -> Result<V, E> {
-        if let Some(found) = self.get(key, now) {
-            return Ok(found);
-        }
-        if let Some(found) = self.get(key, now) {
-            return Ok(found);
-        }
-        let value = supplier()?;
-        self.set(key, value.clone(), metadata, timeout, last_access_timeout, now)?;
-        Ok(value)
-    }
-
-    /// Removes a key without any other bookkeeping.
-    pub fn clear_quiet(&mut self, key: &str) -> bool {
+    /// The store's error when it cannot remove the entry.
+    pub fn clear_quiet(&mut self, key: &str) -> Result<bool, String> {
         self.store.clear(&CacheKey::new(key))
     }
 
     /// Removes a key, true when it was present.
-    pub fn clear(&mut self, key: &str) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it cannot remove the entry.
+    pub fn clear(&mut self, key: &str) -> Result<bool, String> {
         self.clear_quiet(key)
     }
 
     /// Removes every key, or the keys a filter matches.
-    pub fn clear_all(&mut self, filter: Option<&KeyFilter>) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it cannot remove the entries.
+    pub fn clear_all(&mut self, filter: Option<&KeyFilter>) -> Result<bool, String> {
         self.store.clear_all(filter)
     }
 
@@ -261,26 +276,39 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
     }
 
     /// The entry behind a key for `getCachedObjectMetadata`. An expired entry is removed and gives `None`.
-    pub fn cached_object_metadata(&mut self, key: &str, now: DateTime<Utc>) -> Option<CacheEntry<V>> {
-        let entry = self.store.get_quiet(&CacheKey::new(key))?;
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it cannot remove an expired entry.
+    pub fn cached_object_metadata(&mut self, key: &str, now: DateTime<Utc>) -> Result<Option<CacheEntry<V>>, String> {
+        let Some(entry) = self.store.get_quiet(&CacheKey::new(key)) else { return Ok(None) };
         if entry.is_expired(now) {
-            self.clear(key);
-            return None;
+            self.clear(key)?;
+            return Ok(None);
         }
-        Some(entry.clone())
+        Ok(Some(entry))
     }
 
     /// Metadata of up to `limit` keys, as `getStoreMetadataReport` builds it.
-    pub fn store_metadata_report(&mut self, limit: usize, now: DateTime<Utc>) -> Vec<(String, Option<CacheEntry<V>>)> {
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BoxCacheProvider::cached_object_metadata`].
+    pub fn store_metadata_report(&mut self, limit: usize, now: DateTime<Utc>) -> Result<Vec<(String, Option<CacheEntry<V>>)>, String> {
         let keys: Vec<String> = self.get_keys(None).into_iter().take(limit).collect();
-        keys.into_iter().map(|k| { let m = self.cached_object_metadata(&k, now); (k, m) }).collect()
+        keys.into_iter().map(|k| Ok((k.clone(), self.cached_object_metadata(&k, now)?))).collect()
     }
 
     /// Removes expired entries, counts the reap, then evicts when the cache is full.
     ///
     /// `useLastAccessTimeouts` only matters here: it decides whether idle entries are removed by
     /// the reaper. Reads always honor an entry's last access timeout.
-    pub fn reap(&mut self, now: DateTime<Utc>) {
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it cannot remove an entry, or its eviction error, which comes after
+    /// the expired entries were removed and the reap was counted.
+    pub fn reap(&mut self, now: DateTime<Utc>) -> Result<(), String> {
         let use_idle = self.config.bool("useLastAccessTimeouts").unwrap_or(true);
         let expired: Vec<String> = self
             .store
@@ -296,19 +324,39 @@ impl<V: Clone + 'static> BoxCacheProvider<V> {
             .map(|e| e.key.clone())
             .collect();
         for key in expired {
-            self.clear(&key);
+            self.clear(&key)?;
         }
         self.stats.reap_count += 1;
         self.stats.last_reap = now;
         if self.memory_threshold_hit() || self.store.size() as i64 >= self.max_objects {
-            self.stats.eviction_count += self.store.evict() as u64;
+            self.stats.eviction_count += self.store.evict()? as u64;
         }
+        Ok(())
     }
 
-    /// BoxLang's memory check: with a threshold set, evict when it is below the free memory percentage.
+    /// Reaps when `reapFrequency` seconds have passed since the cache was created or last reaped on schedule.
+    ///
+    /// BoxLang reaps from a timer thread. A value held for the VM cannot be dropped from another
+    /// thread, so MatchBox calls this whenever the cache is used instead, which has the same
+    /// visible result: an expired entry is gone before anyone can read it. Returns whether a reap
+    /// ran. A cache that was shut down never reaps, and neither does one with a frequency of 0 or less.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`BoxCacheProvider::reap`].
+    pub fn reap_if_due(&mut self, now: DateTime<Utc>) -> Result<bool, String> {
+        if !self.enabled || self.reap_frequency <= 0 || now < self.next_reap {
+            return Ok(false);
+        }
+        self.next_reap = now + chrono::Duration::seconds(self.reap_frequency);
+        self.reap(now)?;
+        Ok(true)
+    }
+
+    /// The memory check: with a threshold set, evict when the free memory percentage is at or below it.
     fn memory_threshold_hit(&self) -> bool {
-        let threshold = i64::from(self.config.int("freeMemoryPercentageThreshold").unwrap_or(0));
-        threshold != 0 && self.free_memory_percent.is_some_and(|free| threshold < free())
+        let threshold = f64::from(self.config.int("freeMemoryPercentageThreshold").unwrap_or(0));
+        threshold != 0.0 && self.free_memory_percent.is_some_and(|free| free() <= threshold)
     }
 }
 
@@ -345,11 +393,11 @@ mod tests {
             set(&mut p, k, 1, 0);
         }
         for k in ["a", "a", "b", "x"] {
-            p.get(k, t(1));
+            p.get(k, t(1)).unwrap();
         }
         assert_eq!((p.stats().hits, p.stats().misses, p.stats().hit_rate(), p.object_count()), (3, 1, 75, 3));
-        p.get("x", t(1));
-        p.get("y", t(1));
+        p.get("x", t(1)).unwrap();
+        p.get("y", t(1)).unwrap();
         assert_eq!(p.stats().hit_rate(), 50);
         p.get_quiet("a");
         p.get_quiet("zzz");
@@ -366,16 +414,16 @@ mod tests {
         p.set("eternal", 1, 0, Some(0), None, t(0)).unwrap();
         p.set("idle", 1, 0, Some(100), Some(1), t(0)).unwrap();
         p.set("busy", 1, 0, Some(100), Some(2), t(0)).unwrap();
-        assert!(p.get("short", t(0)).is_some());
-        p.get("busy", t(1));
-        assert!(p.get("short", t(3)).is_none());
+        assert!(p.get("short", t(0)).unwrap().is_some());
+        p.get("busy", t(1)).unwrap();
+        assert!(p.get("short", t(3)).unwrap().is_none());
         assert!(!p.lookup("short", t(3)));
-        assert!(p.get("idle", t(3)).is_none());
-        assert!(p.get("busy", t(3)).is_some());
-        assert!(p.get("eternal", t(3)).is_some());
+        assert!(p.get("idle", t(3)).unwrap().is_none());
+        assert!(p.get("busy", t(3)).unwrap().is_some());
+        assert!(p.get("eternal", t(3)).unwrap().is_some());
         assert_eq!(keys(&p), ["busy", "eternal"]);
         assert_eq!(p.stats().misses, 3);
-        p.reap(t(3));
+        p.reap(t(3)).unwrap();
         assert_eq!((p.object_count(), p.stats().reap_count), (2, 1));
     }
 
@@ -383,28 +431,12 @@ mod tests {
     fn set_errors_and_defaults() {
         let mut p = provider(&[]);
         set(&mut p, "one", 1, 0);
-        let e = p.cached_object_metadata("one", t(0)).unwrap();
+        let e = p.cached_object_metadata("one", t(0)).unwrap().unwrap();
         assert_eq!((e.timeout, e.last_access_timeout), (3600, 1800));
         assert_eq!(p.set("neg", 1, 0, Some(-5), None, t(0)), Err("Timeout cannot be negative".to_string()));
         assert_eq!(p.set("neg", 1, 0, None, Some(-1), t(0)), Err("Last access timeout cannot be negative".to_string()));
         assert_eq!(p.set("one", 2, 0, None, None, t(0)), Ok(SetOutcome::Updated));
         assert_eq!(p.set("two", 2, 0, None, None, t(0)), Ok(SetOutcome::Inserted));
-    }
-
-    /// Oracle case 08: the supplier runs once, a failing supplier stores nothing, hits are counted.
-    #[test]
-    fn get_or_set_matches_oracle() {
-        let mut p = provider(&[]);
-        let mut calls = 0;
-        let mut make = |v: i32| { calls += 1; Ok::<i32, String>(v) };
-        assert_eq!(p.get_or_set("k", || make(7), 0, None, None, t(0)), Ok(7));
-        assert_eq!(p.get_or_set("k", || make(8), 0, None, None, t(0)), Ok(7));
-        assert_eq!(calls, 1);
-        assert_eq!(p.cached_object_metadata("k", t(0)).unwrap().hits, 1);
-        assert_eq!(p.get_or_set("boom", || Err("supplier failed".to_string()), 0, None, None, t(0)), Err("supplier failed".to_string()));
-        assert!(!p.lookup("boom", t(0)));
-        // a miss reads the key twice
-        assert_eq!(p.stats().misses, 2 + 2 + 1);
     }
 
     /// Oracle case 10 limits: eviction only happens in reap and only at size >= maxObjects.
@@ -413,12 +445,12 @@ mod tests {
         let mut p = provider(&[("maxObjects", "3"), ("evictionPolicy", "FIFO")]);
         set(&mut p, "a", 1, 0);
         set(&mut p, "b", 1, 1);
-        p.reap(t(2));
+        p.reap(t(2)).unwrap();
         assert_eq!(keys(&p), ["a", "b"]);
         set(&mut p, "c", 1, 2);
         set(&mut p, "d", 1, 3);
         assert_eq!(p.size(None), 4);
-        p.reap(t(4));
+        p.reap(t(4)).unwrap();
         assert_eq!(keys(&p), ["b", "c", "d"]);
         assert_eq!(p.stats().eviction_count, 1);
     }
@@ -428,27 +460,52 @@ mod tests {
         for (flag, left) in [("true", 0), ("false", 1)] {
             let mut p = provider(&[("useLastAccessTimeouts", flag)]);
             p.set("idle", 1, 0, Some(100), Some(1), t(0)).unwrap();
-            p.reap(t(5));
+            p.reap(t(5)).unwrap();
             assert_eq!(p.object_count(), left, "useLastAccessTimeouts={flag}");
         }
     }
 
     #[test]
-    fn memory_threshold_triggers_eviction() {
-        let props: Vec<(String, String)> = vec![("freeMemoryPercentageThreshold".into(), "10".into())];
-        let mut p = BoxCacheProvider::<i32>::new("c", CacheConfig::process(&props).unwrap(), Some(|| 100), t(0)).unwrap();
-        set(&mut p, "a", 1, 0);
-        p.reap(t(1));
-        assert_eq!(p.object_count(), 0);
+    fn memory_threshold_evicts_only_when_free_memory_is_at_or_below_it() {
+        let reap_with = |free: fn() -> f64| {
+            let props: Vec<(String, String)> = vec![("freeMemoryPercentageThreshold".into(), "10".into())];
+            let mut p = BoxCacheProvider::<i32>::new("c", CacheConfig::process(&props).unwrap(), Some(free), t(0)).unwrap();
+            set(&mut p, "a", 1, 0);
+            p.reap(t(1)).unwrap();
+            p.object_count()
+        };
+        assert_eq!(reap_with(|| 90.0), 1, "plenty of memory");
+        assert_eq!(reap_with(|| 10.0), 0, "at the threshold");
+        assert_eq!(reap_with(|| 5.0), 0, "below the threshold");
+        let unknown = BoxCacheProvider::<i32>::new("c", CacheConfig::process(&[("freeMemoryPercentageThreshold".into(), "10".into())]).unwrap(), None, t(0));
+        assert!(!unknown.unwrap().memory_threshold_hit());
     }
 
     #[test]
     fn reset_timeout_on_access_restarts_the_lifetime() {
         let mut p = provider(&[("resetTimeoutOnAccess", "true")]);
         p.set("k", 1, 0, Some(10), None, t(0)).unwrap();
-        assert!(p.get("k", t(8)).is_some());
-        assert!(p.get("k", t(16)).is_some());
-        assert!(p.get("k", t(40)).is_none());
+        assert!(p.get("k", t(8)).unwrap().is_some());
+        assert!(p.get("k", t(16)).unwrap().is_some());
+        assert!(p.get("k", t(40)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_timed_reap_runs_once_the_frequency_has_passed() {
+        let mut p = provider(&[("reapFrequency", "2")]);
+        p.set("short", 1, 0, Some(1), None, t(0)).unwrap();
+        p.set("long", 1, 0, Some(100), None, t(0)).unwrap();
+        assert!(!p.reap_if_due(t(1)).unwrap(), "not due yet");
+        assert_eq!(p.object_count(), 2);
+        assert!(p.reap_if_due(t(2)).unwrap());
+        assert_eq!((p.object_count(), p.stats().reap_count), (1, 1));
+        assert!(!p.reap_if_due(t(3)).unwrap(), "the next one is two seconds after the last");
+        assert!(p.reap_if_due(t(4)).unwrap());
+        assert_eq!(p.stats().reap_count, 2);
+        p.shutdown();
+        assert!(!p.reap_if_due(t(100)).unwrap(), "a shut down cache never reaps");
+        let mut off = provider(&[("reapFrequency", "0")]);
+        assert!(!off.reap_if_due(t(1000)).unwrap(), "a frequency of 0 turns the timer off");
     }
 
     #[test]

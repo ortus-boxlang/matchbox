@@ -8,8 +8,8 @@ for ( i = 1; i <= keys.len(); i++ ) {
 }
 p( "numeric key as string", c.lookup( "5" ) );
 p( "padded key distinct", c.lookup( "Key With Spaces" ) & "/" & c.lookup( "key with spaces" ) & "/" & c.lookup( "KeyWithSpaces" ) );
-try { c.set( javacast( "null", 0 ), "v" ); p( "null key", "accepted" ); } catch ( any e ) { p( "null key throws", true ); }
-c.set( "nullval", javacast( "null", 0 ) );
+try { c.set( nullValue(), "v" ); p( "null key", "accepted" ); } catch ( any e ) { p( "null key throws", true ); }
+c.set( "nullval", nullValue() );
 p( "null value stored", c.lookup( "nullval" ) );
 p( "null value present", c.get( "nullval" ).isPresent() );
 c.set( "falsey", false );

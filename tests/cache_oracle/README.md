@@ -14,7 +14,7 @@ python3 tests/cache_oracle/oracle.py check eviction     # only cases whose name 
 
 `BOXLANG_JAR` and `MATCHBOX_BIN` override the jar and the binary. Python standard library only.
 
-Status: **0 of 19** cases pass on MatchBox. That is the baseline: the MatchBox cache is a stub.
+Status: **19 of 20** cases pass on MatchBox. The last one (`13_stores`) needs FileSystemStore.
 
 ## Writing a case
 
@@ -49,3 +49,5 @@ Interception events (C8), the reaper's timing and `reapFrequency` (C7), JDBCStor
 ## In `cargo test`
 
 `cargo test --test cache_oracle_tests` runs every case on MatchBox and compares it with `expected/`. Cases in `pending.txt` are known failures. The test fails when a pending case starts passing (remove it from the list) or when any other case fails, so progress only goes forward. The Rust unit tests for the cache core are in `crates/matchbox-vm/src/cache/` (`cargo test -p matchbox_vm cache`).
+
+`20_memory_threshold` was recorded with the BoxLang fix for `freeMemoryPercentageThreshold` (BL-2847, ortus-boxlang/BoxLang#746). `verify` against the published snapshot jar fails on that case until the fix is merged and published. It only uses thresholds `0` and `100`, because any other value depends on how much memory the machine has free.

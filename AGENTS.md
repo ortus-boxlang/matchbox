@@ -33,6 +33,8 @@ Before preparing or running automated experiments, load `.pi/skills/matchbox-aut
 - `tests/integration_tests.rs` — Test registration
 - `reference/boxlang/` — BoxLang JVM reference (read-only)
 - `BIF_STATUS.md` — BIF implementation tracking
+- `crates/matchbox-vm/src/cache/` and `crates/matchbox-vm/src/bifs/cache.rs` — the BoxLang-compatible cache
+- `tests/cache_oracle/` — cache scripts with BoxLang's recorded output (`cargo test --test cache_oracle_tests`)
 
 ## Adding BIFs
 
@@ -41,6 +43,10 @@ Load the `add-bif` skill. It covers:
 - Implementation patterns
 - Testing workflow
 - Registration steps
+
+## Cache
+
+Load the `cache-oracle` skill before changing the cache. BoxLang's recorded output in `tests/cache_oracle/expected` defines the behavior.
 
 ## BoxLang Reference
 

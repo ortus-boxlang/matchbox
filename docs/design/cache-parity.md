@@ -1,6 +1,6 @@
 # Cache parity with BoxLang: API and design sketch
 
-Status: design agreed on the value ownership model (decision 5 below), no code written. Target: BoxLang 1.20 (`ortus.boxlang.runtime.cache`, about 7,000 lines of Java).
+Status: C0 to C5 are built (see the tasks table). C6 to C8 are next. Target: BoxLang 1.20 (`ortus.boxlang.runtime.cache`, about 7,000 lines of Java).
 Goal: a `.bx` file that uses `cache()` behaves the same on BoxLang and on MatchBox. BoxLang is the oracle.
 
 ## Decisions already made
@@ -124,7 +124,7 @@ impl CacheConfig { pub const DEFAULTS: ...; pub fn process(&mut self, raw: &Json
 pub struct CacheStats { /* hits, misses, evictionCount, reapCount, lastReapDatetime, started, garbageCollections */ }
 impl CacheStats { pub fn hit_rate(&self) -> u8; pub fn object_count(&self) -> usize; pub fn to_struct(&self) -> ...; }
 
-pub trait ObjectStore {
+pub trait ObjectStore<V> {  // built: implemented by `ConcurrentStore` and `BlackHoleStore`; the provider holds an `AnyStore` enum so a shared cache is `Send`
     fn name(&self) -> &str;
     fn get(&mut self, k: &CacheKey) -> Option<&mut CacheEntry>;      // counts as a hit
     fn get_quiet(&self, k: &CacheKey) -> Option<&CacheEntry>;
@@ -180,12 +180,17 @@ An unavailable store gives a clear error that names the platform.
 
 | # | Task | Done when |
 | --- | --- | --- |
-| C0 | Oracle harness and the corpus | The diff script runs and BoxLang output is recorded |
-| C1 | Key, entry, config, stats | Unit tests match the oracle for defaults and metadata |
-| C2 | ObjectStore trait, ConcurrentStore, BlackHoleStore, policies, filters | Eviction order and filter matches equal the oracle |
-| C3 | BoxCacheProvider | Full provider corpus passes |
-| C4 | CacheService, config loading, the 5 BIFs, the `cache` object methods | `cache()` scripts run unchanged |
-| C5 | Rooted and portable value modes | Server shares one cache across workers |
-| C6 | FileSystemStore, JDBCStore, platform errors | Store corpus passes on native |
-| C7 | Reaper and `getAsync` | Expiry and reap timing match within tolerance |
+| C0 | Oracle harness and the corpus | The diff script runs and BoxLang output is recorded (done) |
+| C1 | Key, entry, config, stats | Unit tests match the oracle for defaults and metadata (done) |
+| C2 | ObjectStore trait, ConcurrentStore, BlackHoleStore, policies, filters | Eviction order and filter matches equal the oracle (done) |
+| C3 | BoxCacheProvider | Full provider corpus passes (done) |
+| C4 | CacheService, config loading, the 5 BIFs, the `cache` object methods | `cache()` scripts run unchanged (done) |
+| C5 | Rooted and portable value modes | Server shares one cache across workers (done) |
+| C6 | FileSystemStore, JDBCStore, platform errors | Store corpus passes on native (FileSystemStore done; JDBCStore later, see below) |
+| C7 | Reaper and `getAsync` | Expiry and reap timing match within tolerance (done: reaps on use, decision 7) |
 | C8 | Events and `bx:cache` | Event corpus passes |
+
+## Decisions made while building
+
+6. **JDBCStore comes after C7 and C8.** It will support every BoxLang vendor (Oracle, MySQL, MariaDB, PostgreSQL, SQL Server, Derby, HSQLDB, SQLite), because the Ortus database modules are in the `ortus-boxlang` organization. MatchBox needs an equivalent of each module (a pull request to each module repository) before the store can talk to that database. The oracle test runs the same script on each engine against its own database, so it compares behavior and not the table file.
+7. **The reaper runs on the VM's own thread, when the cache is used.** A rooted value is not safe to drop from another thread, so a timer thread cannot reap a cache that holds VM objects. Instead a cache whose `reapFrequency` has passed reaps itself on its next use (any `cache()` call or method call on it). The visible result is the same: expired entries are gone before anyone can see them, `reapCount` rises, and eviction runs. A cache nobody touches keeps its expired entries in memory until it is used again.

@@ -1,0 +1,4 @@
+change after set is not seen = 1
+array change after set is not seen = 2
+change after get is not written back = 1
+set again stores the change = 3

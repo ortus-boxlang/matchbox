@@ -422,6 +422,8 @@ pub fn find_file_case_insensitive(
 
 pub async fn run_server(args: Args) -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
+    // Every worker VM and application shares one cache, which holds copies of plain data.
+    matchbox_vm::bifs::cache::share_caches_between_vms();
 
     if let Some(app_path) = &args.app {
         if let Err(err) = app_server::run_script_server_with_options(

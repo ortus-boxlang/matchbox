@@ -1,0 +1,14 @@
+// freeMemoryPercentageThreshold: a reap evicts below maxObjects when free memory is at or below the threshold.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+svc = cacheService();
+function run( threshold ) {
+	var c = svc.createCache( "mem_" & threshold, "BoxCacheProvider", { maxObjects: 1000, freeMemoryPercentageThreshold: threshold, evictCount: 1, evictionPolicy: "FIFO" } );
+	c.set( "a", 1 ); sleep( 30 );
+	c.set( "b", 2 );
+	c.reap();
+	p( "threshold " & threshold & " keys", ts( c.getKeys().sort( "text" ) ) );
+	p( "threshold " & threshold & " evictions", c.getStats().evictionCount() );
+}
+run( 0 );
+run( 100 );

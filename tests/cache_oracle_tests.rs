@@ -22,26 +22,33 @@ fn pending() -> BTreeSet<String> {
         .collect()
 }
 
-/// True when MatchBox exits 0 and prints exactly what BoxLang printed.
-fn passes(case: &str) -> bool {
-    let dir = oracle_dir();
-    let expected = fs::read_to_string(dir.join("expected").join(format!("{case}.out"))).expect("expected output");
-    let out = Command::new(env!("CARGO_BIN_EXE_matchbox"))
-        .arg(dir.join("cases").join(format!("{case}.bxs")))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("run matchbox");
+/// True when MatchBox exits 0 and prints exactly the expected file. `shared` runs the case with the
+/// caches shared between VMs, as the server does.
+fn passes(script: &std::path::Path, expected: &std::path::Path, shared: bool) -> bool {
+    let expected = fs::read_to_string(expected).expect("expected output");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_matchbox"));
+    command.arg(script).current_dir(env!("CARGO_MANIFEST_DIR"));
+    if shared {
+        command.env("MATCHBOX_CACHE_SHARED", "1");
+    }
+    let out = command.output().expect("run matchbox");
     out.status.success() && String::from_utf8_lossy(&out.stdout) == expected
 }
 
-#[test]
-fn cache_oracle_cases_match_boxlang() {
-    let pending = pending();
+/// The oracle cases, sorted.
+fn case_names() -> Vec<String> {
     let mut cases: Vec<String> = fs::read_dir(oracle_dir().join("cases"))
         .expect("cases dir")
         .filter_map(|e| e.ok()?.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
         .collect();
     cases.sort();
+    cases
+}
+
+#[test]
+fn cache_oracle_cases_match_boxlang() {
+    let pending = pending();
+    let cases = case_names();
     let mut problems = Vec::new();
     for name in &pending {
         if !cases.contains(name) {
@@ -49,10 +56,43 @@ fn cache_oracle_cases_match_boxlang() {
         }
     }
     for case in &cases {
-        match (passes(case), pending.contains(case)) {
+        let script = oracle_dir().join("cases").join(format!("{case}.bxs"));
+        let expected = oracle_dir().join("expected").join(format!("{case}.out"));
+        match (passes(&script, &expected, false), pending.contains(case)) {
             (false, false) => problems.push(format!("{case}: fails, fix it or add it to pending.txt")),
             (true, true) => problems.push(format!("{case}: passes now, remove it from pending.txt")),
             _ => {}
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// Cases whose BoxLang output depends on sharing objects by reference, so a shared cache differs on purpose.
+/// `shared/` holds what the shared cache prints for the same ideas.
+const NOT_SHARED: [&str; 2] = ["14_reference_and_async", "15_odd_keys_and_values"];
+
+#[test]
+fn shared_cache_matches_boxlang_except_where_copies_differ() {
+    let pending = pending();
+    let mut problems = Vec::new();
+    for case in case_names().iter().filter(|c| !pending.contains(*c) && !NOT_SHARED.contains(&c.as_str())) {
+        let script = oracle_dir().join("cases").join(format!("{case}.bxs"));
+        let expected = oracle_dir().join("expected").join(format!("{case}.out"));
+        if !passes(&script, &expected, true) {
+            problems.push(format!("{case}: differs from BoxLang when the cache is shared"));
+        }
+    }
+    let mut shared: Vec<String> = fs::read_dir(oracle_dir().join("shared"))
+        .expect("shared dir")
+        .filter_map(|e| e.ok()?.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .filter(|n| n != "expected")
+        .collect();
+    shared.sort();
+    for case in shared {
+        let script = oracle_dir().join("shared").join(format!("{case}.bxs"));
+        let expected = oracle_dir().join("shared").join("expected").join(format!("{case}.out"));
+        if !passes(&script, &expected, true) {
+            problems.push(format!("shared/{case}: does not print what shared/expected says"));
         }
     }
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));

@@ -1,5 +1,6 @@
 // How createCache turns property values into typed settings, and what it accepts as a key's case.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 svc = cacheService();
 function make( props ) {
 	return svc.createCache( "coerce" & createUUID(), "BoxCacheProvider", props ).getConfig().properties;
@@ -31,12 +32,12 @@ cfg = make( { evictionPolicy: "lru", objectStore: "concurrentstore" } );
 p( "policy case kept", cfg.evictionPolicy );
 p( "store case kept", cfg.objectStore );
 cfg = make( { MAXOBJECTS: 5, DefaultTimeout: 9 } );
-p( "property name case", cfg.keyArray().sort( "text" ).toString() );
+p( "property name case", ts( cfg.keyArray().sort( "text" ) ) );
 p( "property name case values", cfg.maxObjects & "/" & cfg.defaultTimeout );
 // a key keeps the case it was first stored with in getKeys(), the entry keeps the latest
 c = svc.createCache( "coerce_keys", "BoxCacheProvider", {} );
 c.set( "alpha", 1 ); c.set( "ALPHA", 2 ); c.set( "Beta", 3 );
-p( "keys after overwrite", c.getKeys().sort( "text" ).toString() );
+p( "keys after overwrite", ts( c.getKeys().sort( "text" ) ) );
 p( "entry key after overwrite", c.getCachedObjectMetadata( "alpha" ).key );
 c.clear( "alpha" ); c.set( "alpha", 9 );
-p( "key after clear and set", c.getKeys().sort( "text" ).toString() );
+p( "key after clear and set", ts( c.getKeys().sort( "text" ) ) );

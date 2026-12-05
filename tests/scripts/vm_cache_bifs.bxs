@@ -1,15 +1,17 @@
-// Test Cache BIFs (stubs)
+// The cache BIFs return what BoxLang returns. Their behavior is covered by tests/cache_oracle.
 
-// cacheNames
 var names = cacheNames();
 if (!isArray(names)) { throw "cacheNames should return array"; }
+if (arrayFindNoCase(names, "default") == 0) { throw "cacheNames should list the default cache"; }
 
-// cacheProviders
 var providers = cacheProviders();
 if (!isArray(providers)) { throw "cacheProviders should return array"; }
+if (arrayFindNoCase(providers, "BoxCacheProvider") == 0) { throw "cacheProviders should list BoxCacheProvider"; }
 
-// cacheFilter
-var filtered = cacheFilter(function(item) { return true; });
-if (!isArray(filtered)) { throw "cacheFilter should return array"; }
+var filtered = cacheFilter("a*");
+if (!isObject(filtered)) { throw "cacheFilter should return an object"; }
+
+if (!isObject(cacheService())) { throw "cacheService should return an object"; }
+if (cache().getName().getName() != "default") { throw "cache() should return the default cache"; }
 
 println("Cache BIFs OK");

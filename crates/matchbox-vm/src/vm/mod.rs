@@ -1704,7 +1704,8 @@ impl BxVM for VM {
             values.extend_from_slice(args);
             self.invoke_callback(&callback, &values)
         } else {
-            obj_rc.borrow_mut().call_method(self, id, name, args)
+            // Inside the exception scope so an error thrown by a callback keeps its type and message, as for a BIF.
+            self.native_exception_scope(|vm| obj_rc.borrow_mut().call_method(vm, id, name, args))
         };
         self.gc_suspended = previous_gc;
         res
@@ -2462,7 +2463,7 @@ impl VM {
                 GcObject::NativeFunction(_) | GcObject::NativeCallback(_) => "<native function>".to_string(),
                 GcObject::Class(c) => format!("<class {}>", c.borrow().name),
                 GcObject::Interface(i) => format!("<interface {}>", i.borrow().name),
-                GcObject::NativeObject(o) => format!("<native object {:?}>", o.borrow()),
+                GcObject::NativeObject(o) => o.borrow().display_string().unwrap_or_else(|| format!("<native object {:?}>", o.borrow())),
                 #[cfg(all(target_arch = "wasm32", feature = "js"))]
                 GcObject::JsValue(js) => format!("<js value {:?}>", js),
                 #[cfg(all(target_arch = "wasm32", feature = "js-host-abi", not(feature = "js")))]

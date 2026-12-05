@@ -1,0 +1,15 @@
+// Shared mode (the server): the cache holds copies, so a value read back is a new object.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+s = { n: 1, list: [ 1, 2 ] };
+c.set( "ref", s );
+s.n = 2;
+s.list.append( 3 );
+p( "change after set is not seen", c.get( "ref" ).get().n );
+p( "array change after set is not seen", c.get( "ref" ).get().list.len() );
+got = c.get( "ref" ).get();
+got.n = 3;
+p( "change after get is not written back", c.get( "ref" ).get().n );
+c.set( "ref", got );
+p( "set again stores the change", c.get( "ref" ).get().n );

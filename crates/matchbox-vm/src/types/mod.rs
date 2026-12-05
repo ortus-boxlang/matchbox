@@ -511,6 +511,8 @@ pub trait BxNativeObject: fmt::Debug {
     fn has_method(&self, name: &str) -> bool { self.delegated_callback(name).is_some() }
     fn delegated_callback(&self, _name: &str) -> Option<NativeCallback> { None }
     fn native_data(&self, _kind: &str) -> Option<*mut std::ffi::c_void> { None }
+    /// Text used when the object is converted to a string, `None` for the default debug form.
+    fn display_string(&self) -> Option<String> { None }
     fn get_property(&self, name: &str) -> BxValue;
     /// Internal opt-in: pure, allocation-free scalar reads; no callbacks, GC
     /// values, interior mutation or VM access. Unknown fields must decline.

@@ -1,0 +1,53 @@
+---
+name: cache-oracle
+description: Work on the MatchBox cache (cache(), cacheService(), providers, stores, policies, filters) so it behaves exactly like BoxLang. Use when changing crates/matchbox-vm/src/cache or bifs/cache.rs, adding a cache behavior, or checking a cache difference against BoxLang. Records BoxLang's real output and makes MatchBox match it.
+---
+
+# Cache parity with the BoxLang oracle
+
+BoxLang defines how the cache behaves. Never guess: run a script on BoxLang, record what it prints, and make MatchBox print the same.
+
+## Where things live
+
+| Path | What |
+| --- | --- |
+| `crates/matchbox-vm/src/cache/` | Pure Rust cache: `key`, `entry`, `config`, `stats`, `filter`, `policy`, `store`, `provider`, `service`. No VM types. Time is passed in (`now`), so tests need no clock. |
+| `crates/matchbox-vm/src/bifs/cache.rs` | VM glue: the five BIFs and the native objects (`cache()`, stats, filter, service, key, attempt). Values are rooted handles (`retain_value`). |
+| `tests/cache_oracle/cases/*.bxs` | Scripts that print deterministic lines. They run unchanged on BoxLang and MatchBox. |
+| `tests/cache_oracle/expected/*.out` | What BoxLang printed. |
+| `tests/cache_oracle/pending.txt` | Cases MatchBox does not pass yet. A ratchet: it only shrinks. |
+| `tests/cache_oracle/oracle.py` | `fetch`, `record`, `verify`, `check`. |
+| `docs/design/cache-parity.md` | The design and the task list (C0 to C8). |
+
+## Add or change a behavior
+
+1. **Write a case** in `tests/cache_oracle/cases/NN_name.bxs`. Print one value per line with `p( "label", value )`. Keep it deterministic: sort keys, no timestamps, no hash order, no Java class names (`getClass()` does not exist in MatchBox; use `isObject`, `isStruct`, `isDate`, `jsonSerialize`). Use only BIFs both engines have (`nullValue()` not `javacast`, `arrayFindNoCase` not `.find`, `ts( array )` not `.toString()`).
+2. **Record it on BoxLang**: `BOXLANG_JAR=/path/to/boxlang.jar python3 tests/cache_oracle/oracle.py record NN_`. It runs twice and rejects output that changes between runs. Read `expected/NN_name.out` and check it makes sense. If BoxLang looks wrong, it may be a BoxLang bug: fix it in BoxLang first (own PR and Jira ticket), rebuild the jar and record again. Do not copy a bug.
+3. **Add the case to `pending.txt`**, then make a pure Rust unit test in `crates/matchbox-vm/src/cache/` that encodes the same facts (cite the case number in the test doc).
+4. **Implement** in `cache/` first, then wire it in `bifs/cache.rs`.
+5. **Check**: `cargo test -p matchbox_vm cache::`, then `python3 tests/cache_oracle/oracle.py check`, then remove the case from `pending.txt` and run `cargo test --test cache_oracle_tests`.
+6. **Verify the recording is still current**: `BOXLANG_JAR=... python3 tests/cache_oracle/oracle.py verify` must match 19/19 (or all cases).
+
+The jar: `oracle.py fetch` downloads the published snapshot. A jar built from the BoxLang repo (it lands in `build/libs/`) is needed when the fix you rely on is not published yet.
+
+## Rules that are easy to get wrong
+
+- Keys fold with `to_lowercase()`; the first spelling stays in `getKeys()`, the entry keeps the latest spelling.
+- Timeouts are seconds; `0` is eternal. `set` defaults: 3600 and 1800. Negative values fail with BoxLang's messages.
+- `isExpired` ignores the provider config. `useLastAccessTimeouts` only changes what `reap()` removes.
+- Eviction happens only inside `reap()`, when `size >= maxObjects`, up to `evictCount` entries, never eternal ones. `evictCount` 0 disables it. An invalid `evictionPolicy` fails at the first eviction, not at creation.
+- Config values are cast by the default's type with BoxLang's error text (`Can't cast [7.5] to a int.`). Unknown properties stay strings.
+- `getOrSet` reads the key twice on a miss (two misses are counted) and a stored null counts as a miss. Never hold a cache borrow while a callback runs: the supplier may use the same cache.
+- Values are stored by reference (`Rc<RootedValue>`). The server calls `share_caches_between_vms()` and then one process-wide cache holds `PortableValue` copies (`cache/portable.rs`; conversion in `bifs/cache.rs`). Both modes run the same code through the `CacheValue` trait. `MATCHBOX_CACHE_SHARED=1` turns the shared mode on for a script, which is how `cache_oracle_tests` runs every case a second time. Cases that depend on sharing objects (`14`, `15`) are listed in `NOT_SHARED`, and `tests/cache_oracle/shared/` holds what the shared mode prints instead (recorded from MatchBox, not BoxLang). Never hold a cache lock while a callback runs.
+
+## The timed reap
+
+BoxLang reaps from a timer thread. MatchBox reaps on use: `reap_if_due` runs at the start of every cache BIF and every method of a cache, stats or service object, on the VM's own thread, because a rooted value cannot be dropped from another thread. Oracle cases that sleep (`22_timed_reap`) pass because any later call sees the reap. Never print a `reapCount` that depends on how many ticks fit in a sleep.
+
+## Stores that write entries down
+
+`FileSystemStore` (`cache/fs_store.rs`) keeps one file per entry and needs a value that can be written down. The glue holds `Held::Copy(PortableValue)` for such a cache (`holds_copies()`), `Held::Ref` for the others, and `Persist` turns a value into bytes (postcard). Store methods that touch the disk return `Result`, and a damaged file reads as a miss. BoxLang's own recorded behavior includes its quirks, so fix a BoxLang bug first (two such fixes were needed here: `BL-2848`, the access counters were never written back).
+
+## Out of scope for a quick fix
+
+`JDBCStore`, events, `bx:cache` and application-scoped caches have their own tasks in the design doc.

@@ -15,7 +15,7 @@ c.getOrSet( "t2", () => "x", 66, 33 );
 p( "both timeouts", c.getCachedObjectMetadata( "t2" ).timeout & "/" & c.getCachedObjectMetadata( "t2" ).lastAccessTimeout );
 c.getOrSet( "t3", () => "x", 55, 22, { by: "me" } );
 p( "metadata", jsonSerialize( c.getCachedObjectMetadata( "t3" ).metadata ) );
-n = c.getOrSet( "nullish", () => javacast( "null", 0 ) );
+n = c.getOrSet( "nullish", () => nullValue() );
 p( "null supplier result", isNull( n ) );
 p( "null supplier stored", c.lookup( "nullish" ) );
 calls = 0;

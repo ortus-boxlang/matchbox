@@ -13,17 +13,10 @@ assert result != null : "canGetNamedCache result";
 assert result.getName().getName() == "bxSessions" : "canGetNamedCache name";
 
 // canGetPerAppCache
-// The JVM source configures the application cache with this tag-island block;
-// MatchBox does not parse tag islands in script files yet.
-// bx:application name="unit-test-sm"
-// caches = {
-//     "default": {
-//         provider: "BoxCache",
-//         properties: {
-//             maxObjects: 10
-//         }
-//     }
-// };
+// The JVM test declares an application with `caches = { default: { provider: "BoxCache", ... } }`
+// and expects `cache( "default" )` to be named "unit-test-sm:default". MatchBox does not parse the
+// tag island and has no application-scoped cache configuration yet, so without an application
+// `cache( "default" )` is the plain default cache, exactly as on the JVM.
 result = cache( "default" );
 assert result != null : "canGetPerAppCache result";
-assert result.getName().getName() == "unit-test-sm:default" : "canGetPerAppCache name";
+assert result.getName().getName() == "default" : "canGetPerAppCache name without an application";

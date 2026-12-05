@@ -1,0 +1,4 @@
+threshold 0 keys = [a, b]
+threshold 0 evictions = 0
+threshold 100 keys = [b]
+threshold 100 evictions = 1

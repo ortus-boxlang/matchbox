@@ -49,6 +49,7 @@ rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 ctrlc = "3.4"
 libloading = "0.8"
 libc = "0.2"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 matchbox-plugin-sdk = { version = "0.1", path = "../matchbox-plugin-sdk" }
 jni = { version = "0.21.1", features = ["invocation"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"], optional = true }

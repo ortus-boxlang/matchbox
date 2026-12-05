@@ -1,21 +1,2 @@
 # Cases MatchBox does not pass yet, one name per line. Remove a line when its case passes.
 # `cargo test --test cache_oracle_tests` fails when a pending case passes or any other case fails.
-01_basics
-02_metadata
-03_stats
-04_timeouts
-05_set_overloads
-06_clear_variants
-07_get_variants
-08_getorset
-09_filters
-10_eviction_policies
-11_config
-12_service_api
-13_stores
-14_reference_and_async
-15_odd_keys_and_values
-16_cache_bifs
-17_expired_count
-18_config_coercion
-19_hit_rate

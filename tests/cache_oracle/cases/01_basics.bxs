@@ -1,5 +1,6 @@
 // Basic get, set, lookup, clear and key listing on the default cache.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 c = cache();
 p( "name", c.getName() );
 p( "type", c.getType() );
@@ -18,7 +19,7 @@ p( "miss empty", m.isEmpty() );
 p( "lookup a", c.lookup( "a" ) );
 p( "lookup A", c.lookup( "A" ) );
 p( "lookup nope", c.lookup( "nope" ) );
-p( "keys", c.getKeys().sort( "text" ).toString() );
+p( "keys", ts( c.getKeys().sort( "text" ) ) );
 p( "get B via b", c.get( "b" ).get() );
 c.set( "A", "replaced" );
 p( "size after case insensitive set", c.getSize() );
@@ -28,4 +29,4 @@ p( "clear a again", c.clear( "a" ) );
 p( "size after clear", c.getSize() );
 c.clearAll();
 p( "size after clearAll", c.getSize() );
-p( "default cache name is listed", cacheNames().find( "default" ) > 0 );
+p( "default cache name is listed", arrayFindNoCase( cacheNames(), "default" ) > 0 );

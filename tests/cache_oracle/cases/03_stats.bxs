@@ -1,11 +1,12 @@
 // Cache statistics after a known sequence of operations.
 function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 c = cache();
 c.clearAll();
 c.clearStats();
 s = c.getStats();
 p( "stats is an object", isObject( s ) );
-p( "fields", s.toStruct().keyArray().sort( "text" ).toString() );
+p( "fields", ts( s.toStruct().keyArray().sort( "text" ) ) );
 p( "initial hits", s.hits() );
 p( "initial misses", s.misses() );
 p( "initial hitRate", s.hitRate() );
