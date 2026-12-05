@@ -47,4 +47,16 @@ v = [ 1 ];
 v[ 1 ] = 2;
 v.append( 3 );
 check( v.toList( "," ) == "2,3", "plain array still works" );
+// Hot loops must keep notifying (the JIT may not bypass listeners)
+count = 0;
+w = [];
+w.registerChangeListener( ( key, newValue, oldValue, target ) => {
+    count++;
+    return newValue;
+} );
+for ( i = 1; i <= 5000; i++ ) {
+    arrayAppend( w, i );
+}
+check( w.len() == 5000, "hot loop appended " & w.len() );
+check( count == 5000, "hot loop notified " & count & " times" );
 println( "array change listeners ok" );

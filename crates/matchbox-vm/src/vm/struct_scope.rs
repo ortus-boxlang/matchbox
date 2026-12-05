@@ -26,7 +26,10 @@ impl VM {
     #[inline]
     pub(super) fn struct_observed(&self, id: usize) -> bool {
         self.struct_assignment_hooks.contains_key(&id)
-            || (!self.change_listeners.is_empty() && self.change_listeners.contains_key(&id))
+            || (!self.change_listeners.is_empty()
+                && self.change_listeners.contains_key(&id)
+                // Listeners on an instance watch its `variables` scope, not its members.
+                && matches!(self.heap.get_opt(id), Some(GcObject::Struct(_) | GcObject::Array(_))))
     }
 
     /// Whether a mutation of this array must notify listeners.
@@ -53,8 +56,8 @@ impl VM {
         key: Option<String>,
         callback: BxValue,
     ) -> Result<(), String> {
-        if !matches!(self.heap.get_opt(id), Some(GcObject::Struct(_) | GcObject::Array(_))) {
-            return Err("Change listeners require a struct or an array".into());
+        if !matches!(self.heap.get_opt(id), Some(GcObject::Struct(_) | GcObject::Array(_) | GcObject::Instance(_))) {
+            return Err("Change listeners require a struct, an array or a class variables scope".into());
         }
         if !callback.as_gc_id().is_some_and(|callback_id| {
             matches!(
