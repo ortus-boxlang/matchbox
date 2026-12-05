@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod entry;
+pub mod events;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod fs_store;
 pub mod filter;
@@ -22,6 +23,7 @@ pub mod store;
 
 pub use config::{CacheConfig, ConfigError, ConfigValue};
 pub use entry::CacheEntry;
+pub use events::CacheEvent;
 pub use filter::{FilterKind, KeyFilter};
 pub use key::CacheKey;
 pub use persist::Persist;

@@ -20,7 +20,7 @@ The object returned by `cache()` (the provider) has:
 | Group | Methods |
 | --- | --- |
 | Read | `get( key )` (returns an `Attempt`), `get( keys )`, `get( filter )`, `getQuiet`, `getAsync`, `lookup`, `lookupQuiet` |
-| Write | `set( key, value, timeout, lastAccessTimeout, metadata )` and its shorter forms, `set( struct )`, `setQuiet`, `getOrSet( key, supplier, timeout, lastAccessTimeout, metadata )` |
+| Write | `set( key, value, timeout, lastAccessTimeout, metadata )` and its shorter forms, `set( struct )`, `getOrSet( key, supplier, timeout, lastAccessTimeout, metadata )` |
 | Remove | `clear( key )`, `clear( keys )`, `clearQuiet`, `clearAll()`, `clearAll( filter )`, `clearByPrefix` |
 | Inspect | `getKeys()`, `getKeys( filter )`, `getSize()`, `getStats()`, `clearStats()`, `getStoreMetadataReport()`, `getStoreMetadataKeyMap()`, `getCachedObjectMetadata( key )`, `getName()`, `getType()`, `getConfig()`, `isEnabled()` |
 | Lifecycle | `reap()`, `shutdown()` |

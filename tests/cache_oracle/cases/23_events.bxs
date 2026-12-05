@@ -1,0 +1,49 @@
+// Cache events: which ones fire, in which order, and what their data holds.
+function p( label, value ) { println( label & " = " & value ); }
+function fields( data ) { return listSort( structKeyList( data ), "text" ); }
+log = [];
+function listen( state, fn ) { boxRegisterInterceptor( fn, state ); }
+listen( "afterCacheElementInsert", ( data ) => { log.append( "insert " & data.key & " value=" & data.entry.value().get() & " entryKey=" & data.entry.key() & " [" & fields( data ) & "]" ); } );
+listen( "afterCacheElementUpdated", ( data ) => { log.append( "updated " & data.key & " old=" & data.oldEntry.get() & " new=" & data.newEntry.value().get() & " [" & fields( data ) & "]" ); } );
+listen( "beforeCacheElementRemoved", ( data ) => { log.append( "before removed " & data.key & " [" & fields( data ) & "]" ); } );
+listen( "afterCacheElementRemoved", ( data ) => { log.append( "after removed " & data.key & " cleared=" & data.cleared & " [" & fields( data ) & "]" ); } );
+listen( "afterCacheClearAll", ( data ) => { log.append( "clearAll [" & fields( data ) & "]" ); } );
+listen( "afterCacheRegistration", ( data ) => { log.append( "registered " & data.cache.getName() & " [" & fields( data ) & "]" ); } );
+listen( "beforeCacheShutdown", ( data ) => { log.append( "before shutdown " & data.cache.getName() & " [" & fields( data ) & "]" ); } );
+listen( "afterCacheShutdown", ( data ) => { log.append( "after shutdown " & data.cache.getName() & " [" & fields( data ) & "]" ); } );
+listen( "beforeCacheRemoval", ( data ) => { log.append( "before removal " & data.cache.getName() & " [" & fields( data ) & "]" ); } );
+listen( "afterCacheRemoval", ( data ) => { log.append( "after removal " & data.cacheName & " [" & fields( data ) & "]" ); } );
+function show( title ) {
+	for ( l in log ) { p( title, l ); }
+	log.clear();
+}
+svc = cacheService();
+c = svc.createCache( "events23", "BoxCacheProvider", { reapFrequency: 3600 } );
+show( "create" );
+c.set( "k", 1 );
+c.set( "K", 2 );
+show( "set" );
+c.clear( "k" );
+c.clear( "k" );
+show( "clear" );
+c.clearQuiet( "x" );
+show( "quiet" );
+c.set( "short", 1, 1 );
+show( "short" );
+sleep( 1300 );
+c.get( "short" );
+show( "expired get" );
+c.set( "f1", 1 );
+c.clearAll( cacheFilter( "f*" ) );
+c.clearAll();
+show( "clearAll" );
+c.set( "r1", 1, 1 );
+sleep( 1300 );
+c.reap();
+show( "reap" );
+c.getCachedObjectMetadata( "nothing" );
+c.get( "nothing" );
+c.lookup( "nothing" );
+show( "reads" );
+svc.shutdownCache( "events23" );
+show( "shutdown" );

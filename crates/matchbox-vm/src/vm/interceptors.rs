@@ -103,6 +103,31 @@ impl VM {
         Ok(())
     }
 
+    /// Registers a function or closure to be called with the data of each of `states`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `states` is empty, because a function has no method names to be found by.
+    pub(crate) fn register_interceptor_function(&mut self, target: BxValue, states: Vec<String>) -> Result<(), String> {
+        if states.is_empty() {
+            return Err("Closures/Lambdas need at least one state to listen to".into());
+        }
+        self.append_interception_points(states.clone());
+        let registry = self.interception_registry(STATES);
+        for name in states {
+            let observers = match self.struct_get(registry, &name).as_gc_id() {
+                Some(id) => id,
+                None => {
+                    let id = self.array_new();
+                    self.struct_set(registry, &name, BxValue::new_ptr(id));
+                    id
+                }
+            };
+            self.array_push(observers, target);
+        }
+        Ok(())
+    }
+
     pub(crate) fn unregister_interceptor(&mut self, target: BxValue) -> Result<(), String> {
         let states = self.interception_registry(STATES);
         for name in self.struct_key_array(states) {
@@ -138,12 +163,14 @@ impl VM {
         let _context = self.heap.retain_value(context)?;
         for target in observers {
             let target = self.heap.read_retained_value(&target)?;
-            let result = self.call_method_by_value(
-                target,
-                name,
-                vec![data, context],
-                Rc::new(RefCell::new(Chunk::default())),
-            )?;
+            let chunk = Rc::new(RefCell::new(Chunk::default()));
+            // A class handles the event with its method of that name. A function registered for the
+            // event is called with the event data, like BoxLang's `IInterceptorLambda`.
+            let result = if self.value_matches_type_name(target, "class") {
+                self.call_method_by_value(target, name, vec![data, context], chunk)?
+            } else {
+                self.call_function_by_value(&target, vec![data], chunk)?
+            };
             if result.is_bool() && result.as_bool() {
                 break;
             }

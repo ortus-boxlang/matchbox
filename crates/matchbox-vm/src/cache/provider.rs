@@ -2,6 +2,7 @@
 
 use super::config::CacheConfig;
 use super::entry::CacheEntry;
+use super::events::CacheEvent;
 use super::filter::KeyFilter;
 use super::key::CacheKey;
 use super::stats::CacheStats;
@@ -43,6 +44,8 @@ pub struct BoxCacheProvider<V> {
     reap_frequency: i64,
     /// When the next timed reap is due.
     next_reap: DateTime<Utc>,
+    /// Events recorded since they were last taken, oldest first.
+    events: Vec<CacheEvent<V>>,
     /// Percentage of free memory from 0 to 100, when the platform can report it.
     free_memory_percent: Option<fn() -> f64>,
 }
@@ -83,6 +86,7 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
             reap_frequency: i64::from(config.int("reapFrequency").unwrap_or(120)),
             next_reap: now + chrono::Duration::seconds(i64::from(config.int("reapFrequency").unwrap_or(120))),
             config,
+            events: Vec::new(),
             store,
             stats: CacheStats::new(now),
             enabled: true,
@@ -128,6 +132,11 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
     /// Entries held right now that are already expired. This is the stats `expiredCount`.
     pub fn expired_count(&self, now: DateTime<Utc>) -> usize {
         self.store.entries().iter().filter(|e| e.is_expired(now)).count()
+    }
+
+    /// Takes the events recorded since the last call, oldest first, for the caller to announce.
+    pub fn take_events(&mut self) -> Vec<CacheEvent<V>> {
+        std::mem::take(&mut self.events)
     }
 
     /// Zeroes the counters.
@@ -221,7 +230,7 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
         last_access_timeout: Option<i64>,
         now: DateTime<Utc>,
     ) -> Result<SetOutcome, String> {
-        let existed = self.store.get_quiet(&CacheKey::new(key)).is_some();
+        let old = self.store.get_quiet(&CacheKey::new(key));
         let entry = CacheEntry::new(
             &self.name,
             key,
@@ -231,8 +240,17 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
             last_access_timeout.unwrap_or(self.default_last_access_timeout),
             now,
         )?;
-        self.store.set(CacheKey::new(key), entry)?;
-        Ok(if existed { SetOutcome::Updated } else { SetOutcome::Inserted })
+        self.store.set(CacheKey::new(key), entry.clone())?;
+        Ok(match old {
+            Some(old) => {
+                self.events.push(CacheEvent::Updated { key: key.to_string(), old_value: Some(old.value), entry });
+                SetOutcome::Updated
+            }
+            None => {
+                self.events.push(CacheEvent::Inserted { key: key.to_string(), entry });
+                SetOutcome::Inserted
+            }
+        })
     }
 
     /// Removes a key without any other bookkeeping.
@@ -244,13 +262,16 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
         self.store.clear(&CacheKey::new(key))
     }
 
-    /// Removes a key, true when it was present.
+    /// Removes a key, true when it was present. Records the events around the removal.
     ///
     /// # Errors
     ///
     /// The store's error when it cannot remove the entry.
     pub fn clear(&mut self, key: &str) -> Result<bool, String> {
-        self.clear_quiet(key)
+        self.events.push(CacheEvent::BeforeRemoved { key: key.to_string() });
+        let cleared = self.clear_quiet(key)?;
+        self.events.push(CacheEvent::AfterRemoved { key: key.to_string(), cleared });
+        Ok(cleared)
     }
 
     /// Removes every key, or the keys a filter matches.
@@ -259,7 +280,9 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
     ///
     /// The store's error when it cannot remove the entries.
     pub fn clear_all(&mut self, filter: Option<&KeyFilter>) -> Result<bool, String> {
-        self.store.clear_all(filter)
+        let result = self.store.clear_all(filter)?;
+        self.events.push(CacheEvent::ClearedAll { filter: filter.cloned() });
+        Ok(result)
     }
 
     /// Keys as first stored, in no particular order.
@@ -506,6 +529,36 @@ mod tests {
         assert!(!p.reap_if_due(t(100)).unwrap(), "a shut down cache never reaps");
         let mut off = provider(&[("reapFrequency", "0")]);
         assert!(!off.reap_if_due(t(1000)).unwrap(), "a frequency of 0 turns the timer off");
+    }
+
+    /// Oracle case 23: the events a cache records and their order.
+    #[test]
+    fn events_are_recorded_in_order() {
+        let mut p = provider(&[]);
+        let names = |p: &mut BoxCacheProvider<i32>| p.take_events().iter().map(|e| e.name()).collect::<Vec<_>>();
+        set(&mut p, "k", 1, 0);
+        set(&mut p, "K", 2, 1);
+        assert_eq!(names(&mut p), ["afterCacheElementInsert", "afterCacheElementUpdated"]);
+        p.clear("k").unwrap();
+        p.clear("k").unwrap();
+        assert_eq!(
+            names(&mut p),
+            ["beforeCacheElementRemoved", "afterCacheElementRemoved", "beforeCacheElementRemoved", "afterCacheElementRemoved"]
+        );
+        p.clear_quiet("zz").unwrap();
+        assert!(p.take_events().is_empty(), "clearQuiet is silent");
+        // an expired entry removed by a read announces the removal
+        p.set("short", 1, 0, Some(1), None, t(0)).unwrap();
+        p.take_events();
+        p.get("short", t(5)).unwrap();
+        assert_eq!(names(&mut p), ["beforeCacheElementRemoved", "afterCacheElementRemoved"]);
+        p.clear_all(None).unwrap();
+        assert_eq!(names(&mut p), ["afterCacheClearAll"]);
+        set(&mut p, "x", 1, 0);
+        set(&mut p, "x", 2, 0);
+        let last = p.take_events().pop();
+        let Some(CacheEvent::Updated { old_value, .. }) = last else { panic!("expected an update event") };
+        assert_eq!(old_value, Some(1));
     }
 
     #[test]

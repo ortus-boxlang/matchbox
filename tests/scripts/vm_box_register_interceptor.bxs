@@ -1,0 +1,11 @@
+// boxRegisterInterceptor() registers a closure for named events, like BoxLang.
+log = [];
+boxRegisterInterceptor( ( data ) => { log.append( data.x ); }, "myEvent" );
+boxRegisterInterceptor( ( data ) => { log.append( "b" & data.x ); }, [ "myEvent", "otherEvent" ] );
+boxAnnounce( "myEvent", { x: 1 } );
+boxAnnounce( "otherEvent", { x: 2 } );
+if ( log.toList( "," ) != "1,b1,b2" ) { throw "unexpected events: " & log.toList( "," ); }
+caught = false;
+try { boxRegisterInterceptor( () => 1 ); } catch ( any e ) { caught = e.message == "Closures/Lambdas need at least one state to listen to"; }
+if ( !caught ) { throw "a closure without states should be refused"; }
+println( "boxRegisterInterceptor OK" );

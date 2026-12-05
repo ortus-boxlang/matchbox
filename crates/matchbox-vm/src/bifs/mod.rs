@@ -212,6 +212,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
 
     bifs.insert("systemexecute".to_string(), NativeBif { func: system_execute::system_execute, params: params!["name", "arguments", "timeout", "terminateontimeout" = Bool(false), "directory", "output", "error", "inheritenvironment" = Bool(true), "environment", "online", "iscancelled", "mergeerrors" = Bool(false)] });
     bifs.insert("systemoutput".to_string(), NativeBif { func: system_output::system_output, params: params!["obj", "addnewline" = Bool(false), "doerrorstream" = Bool(false)] });
+    bifs.insert("boxregisterinterceptor".to_string(), NativeBif { func: system::box_register_interceptor, params: params!["interceptor", "states"] });
     bifs.insert("boxannounce".to_string(), NativeBif { func: system::box_announce, params: params!["state", "data", "poolname" = Str("global")] });
     bifs.insert("boxast".to_string(), NativeBif { func: system::box_ast, params: params!["source", "filepath", "returntype" = Str("struct"), "sourcetype" = Str("script"), "recover" = Bool(false), "includetokens" = Bool(false)] });
     bifs.insert("boxastvisit".to_string(), NativeBif { func: ast_visit::visit, params: params!["tree", "visitor", "state"] });
