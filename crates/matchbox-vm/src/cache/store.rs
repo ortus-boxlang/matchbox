@@ -4,24 +4,41 @@ use super::config::CacheConfig;
 use super::entry::CacheEntry;
 use super::filter::KeyFilter;
 use super::key::CacheKey;
+use super::persist::Persist;
 use super::policy::EvictionPolicy;
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+use super::fs_store::FileSystemStore;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
 /// Storage behind a cache provider. Time is passed in so behavior is deterministic in tests.
-pub trait ObjectStore<V> {
+pub trait ObjectStore<V: Clone> {
     /// The BoxLang class name of the store, such as `ConcurrentStore`.
     fn name(&self) -> &'static str;
+    /// True when the store keeps copies outside memory, so values must be plain data a store can write down.
+    fn keeps_copies(&self) -> bool;
     /// Reads an entry and counts the access: hit counter, last access, and the created time when `resetTimeoutOnAccess` is on.
-    fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<&CacheEntry<V>>;
+    fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<CacheEntry<V>>;
     /// Reads an entry without touching it.
-    fn get_quiet(&self, key: &CacheKey) -> Option<&CacheEntry<V>>;
+    fn get_quiet(&self, key: &CacheKey) -> Option<CacheEntry<V>>;
     /// Stores an entry. An existing key keeps its first spelling in [`ObjectStore::keys`].
-    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>);
+    ///
+    /// # Errors
+    ///
+    /// Fails when a store that writes entries down cannot write.
+    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String>;
     /// Removes a key, true when it was present.
-    fn clear(&mut self, key: &CacheKey) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// Fails when a store that writes entries down cannot remove one.
+    fn clear(&mut self, key: &CacheKey) -> Result<bool, String>;
     /// Removes every key, or every key matching the filter. True when anything was removed with a filter.
-    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// Fails when a store that writes entries down cannot remove them.
+    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> Result<bool, String>;
     /// Keys as first stored, in no particular order.
     fn keys(&self, filter: Option<&KeyFilter>) -> Vec<CacheKey>;
     /// True when the key is present, expired or not.
@@ -29,7 +46,7 @@ pub trait ObjectStore<V> {
     /// Number of stored entries, expired ones included.
     fn size(&self) -> usize;
     /// Every entry, for reapers and reports.
-    fn entries(&self) -> Vec<&CacheEntry<V>>;
+    fn entries(&self) -> Vec<CacheEntry<V>>;
     /// Removes up to `evictCount` non-eternal entries in policy order and returns how many were removed.
     ///
     /// # Errors
@@ -53,6 +70,24 @@ pub struct StoreSettings {
 }
 
 impl StoreSettings {
+    /// Picks the entries to evict: up to `evictCount` of the non-eternal ones, in policy order.
+    /// Returns their keys as the entries spell them.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `evictionPolicy` is not a valid policy or `evictCount` is negative. BoxLang only
+    /// notices that when it evicts, and `evictCount` 0 skips the check.
+    pub fn victims<V>(&self, entries: &[CacheEntry<V>]) -> Result<Vec<String>, String> {
+        if self.evict_count == 0 {
+            return Ok(Vec::new());
+        }
+        let policy = self.policy.clone()?;
+        let count = usize::try_from(self.evict_count).map_err(|_| self.evict_count.to_string())?;
+        let mut candidates: Vec<&CacheEntry<V>> = entries.iter().filter(|e| !e.is_eternal()).collect();
+        policy.order(&mut candidates);
+        Ok(candidates.iter().take(count).map(|e| e.key.clone()).collect())
+    }
+
     /// Reads the settings from a processed config. Invalid values are kept and fail at eviction.
     pub fn from_config(config: &CacheConfig) -> Self {
         Self {
@@ -79,36 +114,41 @@ impl<V> ConcurrentStore<V> {
     }
 }
 
-impl<V> ObjectStore<V> for ConcurrentStore<V> {
+impl<V: Clone> ObjectStore<V> for ConcurrentStore<V> {
     fn name(&self) -> &'static str {
         "ConcurrentStore"
     }
 
-    fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<&CacheEntry<V>> {
+    fn keeps_copies(&self) -> bool {
+        false
+    }
+
+    fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<CacheEntry<V>> {
         let reset = self.settings.reset_timeout_on_access;
         let entry = self.pool.get_mut(key)?;
         entry.touch(now);
         if reset {
             entry.reset_created(now);
         }
-        Some(entry)
+        Some(entry.clone())
     }
 
-    fn get_quiet(&self, key: &CacheKey) -> Option<&CacheEntry<V>> {
-        self.pool.get(key)
+    fn get_quiet(&self, key: &CacheKey) -> Option<CacheEntry<V>> {
+        self.pool.get(key).cloned()
     }
 
-    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) {
+    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String> {
         // HashMap::insert keeps the first key spelling when the key already exists.
         self.pool.insert(key, entry);
+        Ok(())
     }
 
-    fn clear(&mut self, key: &CacheKey) -> bool {
-        self.pool.remove(key).is_some()
+    fn clear(&mut self, key: &CacheKey) -> Result<bool, String> {
+        Ok(self.pool.remove(key).is_some())
     }
 
-    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> bool {
-        match filter {
+    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> Result<bool, String> {
+        Ok(match filter {
             None => {
                 self.pool.clear();
                 true
@@ -118,7 +158,7 @@ impl<V> ObjectStore<V> for ConcurrentStore<V> {
                 self.pool.retain(|k, _| !f.test(k));
                 self.pool.len() != before
             }
-        }
+        })
     }
 
     fn keys(&self, filter: Option<&KeyFilter>) -> Vec<CacheKey> {
@@ -133,21 +173,15 @@ impl<V> ObjectStore<V> for ConcurrentStore<V> {
         self.pool.len()
     }
 
-    fn entries(&self) -> Vec<&CacheEntry<V>> {
-        self.pool.values().collect()
+    fn entries(&self) -> Vec<CacheEntry<V>> {
+        self.pool.values().cloned().collect()
     }
 
     fn evict(&mut self) -> Result<usize, String> {
-        if self.settings.evict_count == 0 {
-            return Ok(0);
-        }
-        let policy = self.settings.policy.clone()?;
-        let count = usize::try_from(self.settings.evict_count).map_err(|_| self.settings.evict_count.to_string())?;
-        let mut candidates: Vec<&CacheEntry<V>> = self.pool.values().filter(|e| !e.is_eternal()).collect();
-        policy.order(&mut candidates);
-        let victims: Vec<CacheKey> = candidates.iter().take(count).map(|e| CacheKey::new(e.key.clone())).collect();
+        let entries = self.entries();
+        let victims = self.settings.victims(&entries)?;
         for key in &victims {
-            self.pool.remove(key);
+            self.pool.remove(&CacheKey::new(key.as_str()));
         }
         Ok(victims.len())
     }
@@ -161,22 +195,27 @@ impl<V> ObjectStore<V> for ConcurrentStore<V> {
 #[derive(Debug, Default)]
 pub struct BlackHoleStore;
 
-impl<V> ObjectStore<V> for BlackHoleStore {
+impl<V: Clone> ObjectStore<V> for BlackHoleStore {
     fn name(&self) -> &'static str {
         "BlackHoleStore"
     }
-    fn get(&mut self, _: &CacheKey, _: DateTime<Utc>) -> Option<&CacheEntry<V>> {
+    fn keeps_copies(&self) -> bool {
+        false
+    }
+    fn get(&mut self, _: &CacheKey, _: DateTime<Utc>) -> Option<CacheEntry<V>> {
         None
     }
-    fn get_quiet(&self, _: &CacheKey) -> Option<&CacheEntry<V>> {
+    fn get_quiet(&self, _: &CacheKey) -> Option<CacheEntry<V>> {
         None
     }
-    fn set(&mut self, _: CacheKey, _: CacheEntry<V>) {}
-    fn clear(&mut self, _: &CacheKey) -> bool {
-        true
+    fn set(&mut self, _: CacheKey, _: CacheEntry<V>) -> Result<(), String> {
+        Ok(())
     }
-    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> bool {
-        filter.is_none()
+    fn clear(&mut self, _: &CacheKey) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> Result<bool, String> {
+        Ok(filter.is_none())
     }
     fn keys(&self, _: Option<&KeyFilter>) -> Vec<CacheKey> {
         Vec::new()
@@ -187,7 +226,7 @@ impl<V> ObjectStore<V> for BlackHoleStore {
     fn size(&self) -> usize {
         0
     }
-    fn entries(&self) -> Vec<&CacheEntry<V>> {
+    fn entries(&self) -> Vec<CacheEntry<V>> {
         Vec::new()
     }
     fn evict(&mut self) -> Result<usize, String> {
@@ -204,6 +243,9 @@ pub enum AnyStore<V> {
     Concurrent(ConcurrentStore<V>),
     /// Keeps nothing, [`BlackHoleStore`].
     BlackHole(BlackHoleStore),
+    /// One file per entry, [`FileSystemStore`].
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    FileSystem(FileSystemStore<V>),
 }
 
 /// Calls the same method on whichever store the enum holds.
@@ -212,27 +254,32 @@ macro_rules! on_store {
         match $self {
             AnyStore::Concurrent($s) => $call,
             AnyStore::BlackHole($s) => $call,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+            AnyStore::FileSystem($s) => $call,
         }
     };
 }
 
-impl<V> ObjectStore<V> for AnyStore<V> {
+impl<V: Clone + Persist> ObjectStore<V> for AnyStore<V> {
     fn name(&self) -> &'static str {
         on_store!(self, s => ObjectStore::<V>::name(s))
     }
-    fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<&CacheEntry<V>> {
+    fn keeps_copies(&self) -> bool {
+        on_store!(self, s => ObjectStore::<V>::keeps_copies(s))
+    }
+    fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<CacheEntry<V>> {
         on_store!(self, s => s.get(key, now))
     }
-    fn get_quiet(&self, key: &CacheKey) -> Option<&CacheEntry<V>> {
+    fn get_quiet(&self, key: &CacheKey) -> Option<CacheEntry<V>> {
         on_store!(self, s => s.get_quiet(key))
     }
-    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) {
+    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String> {
         on_store!(self, s => s.set(key, entry))
     }
-    fn clear(&mut self, key: &CacheKey) -> bool {
+    fn clear(&mut self, key: &CacheKey) -> Result<bool, String> {
         on_store!(self, s => ObjectStore::<V>::clear(s, key))
     }
-    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> bool {
+    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> Result<bool, String> {
         on_store!(self, s => ObjectStore::<V>::clear_all(s, filter))
     }
     fn keys(&self, filter: Option<&KeyFilter>) -> Vec<CacheKey> {
@@ -244,7 +291,7 @@ impl<V> ObjectStore<V> for AnyStore<V> {
     fn size(&self) -> usize {
         on_store!(self, s => ObjectStore::<V>::size(s))
     }
-    fn entries(&self) -> Vec<&CacheEntry<V>> {
+    fn entries(&self) -> Vec<CacheEntry<V>> {
         on_store!(self, s => s.entries())
     }
     fn evict(&mut self) -> Result<usize, String> {
@@ -263,13 +310,18 @@ impl<V> ObjectStore<V> for AnyStore<V> {
 /// # Errors
 ///
 /// Returns BoxLang's `Unable to load the custom object store: <name>` for names it does not know,
-/// which includes `FileSystemStore` and `JDBCStore` until they exist.
-pub fn build_store<V>(name: &str, config: &CacheConfig) -> Result<AnyStore<V>, String> {
+/// which includes `JDBCStore` until it exists. `FileSystemStore` fails when `directory` is missing
+/// or cannot be created, and is not available in WebAssembly or on ESP32.
+pub fn build_store<V: Clone + Persist>(name: &str, config: &CacheConfig) -> Result<AnyStore<V>, String> {
     match name.to_ascii_lowercase().as_str() {
         "concurrentstore" | "concurrentsoftreferencestore" => {
             Ok(AnyStore::Concurrent(ConcurrentStore::new(StoreSettings::from_config(config))))
         }
         "blackholestore" => Ok(AnyStore::BlackHole(BlackHoleStore)),
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        "filesystemstore" => Ok(AnyStore::FileSystem(FileSystemStore::new(StoreSettings::from_config(config), config.str("directory"))?)),
+        #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+        "filesystemstore" => Err("FileSystemStore is not available in WebAssembly or on ESP32, which have no file system to keep a cache in.".to_string()),
         _ => Err(format!("Unable to load the custom object store: {name}")),
     }
 }
@@ -288,7 +340,7 @@ mod tests {
     }
 
     fn put(store: &mut ConcurrentStore<i32>, key: &str, at: i64, timeout: i64) {
-        store.set(CacheKey::new(key), CacheEntry::new("c", key, 0, 0, timeout, 0, t(at)).unwrap());
+        store.set(CacheKey::new(key), CacheEntry::new("c", key, 0, 0, timeout, 0, t(at)).unwrap()).unwrap();
     }
 
     fn names(store: &ConcurrentStore<i32>) -> Vec<String> {
@@ -390,20 +442,20 @@ mod tests {
         }
         let f = KeyFilter::wildcard("user_*", true).unwrap();
         assert_eq!(s.keys(Some(&f)).len(), 2);
-        assert!(s.clear_all(Some(&f)));
-        assert!(!s.clear_all(Some(&f)));
-        assert!(s.clear(&CacheKey::new("ORDER_1")));
-        assert!(!s.clear(&CacheKey::new("order_1")));
+        assert!(s.clear_all(Some(&f)).unwrap());
+        assert!(!s.clear_all(Some(&f)).unwrap());
+        assert!(s.clear(&CacheKey::new("ORDER_1")).unwrap());
+        assert!(!s.clear(&CacheKey::new("order_1")).unwrap());
         assert_eq!(s.size(), 0);
     }
 
     #[test]
     fn black_hole_keeps_nothing() {
         let mut s = BlackHoleStore;
-        ObjectStore::<i32>::set(&mut s, CacheKey::new("a"), CacheEntry::new("c", "a", 1, 0, 10, 0, t(0)).unwrap());
+        ObjectStore::<i32>::set(&mut s, CacheKey::new("a"), CacheEntry::new("c", "a", 1, 0, 10, 0, t(0)).unwrap()).unwrap();
         assert_eq!(ObjectStore::<i32>::size(&s), 0);
         assert!(!ObjectStore::<i32>::lookup(&s, &CacheKey::new("a")));
-        assert!(ObjectStore::<i32>::clear(&mut s, &CacheKey::new("a")));
+        assert!(ObjectStore::<i32>::clear(&mut s, &CacheKey::new("a")).unwrap());
     }
 
     #[test]

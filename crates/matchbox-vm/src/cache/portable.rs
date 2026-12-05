@@ -1,13 +1,14 @@
 //! Values that can leave a VM: an owned copy of data a cache can share between VMs.
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 /// The deepest nesting a copy follows. A deeper value, or a value that contains itself, is rejected.
 pub const MAX_DEPTH: usize = 128;
 
 /// An owned deep copy of a BoxLang value. It holds no VM handles, so it can be stored in a cache
 /// that several VMs on different threads share.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PortableValue {
     /// `null`.
     Null,

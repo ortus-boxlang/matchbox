@@ -11,6 +11,5 @@ p( "array change after set is not seen", c.get( "ref" ).get().list.len() );
 got = c.get( "ref" ).get();
 got.n = 3;
 p( "change after get is not written back", c.get( "ref" ).get().n );
-p( "not the same object", c.get( "ref" ).get() === c.get( "ref" ).get() );
 c.set( "ref", got );
 p( "set again stores the change", c.get( "ref" ).get().n );

@@ -1,0 +1,51 @@
+// FileSystemStore: file names, lower-cased keys, copies, persisted access counters and what clearAll removes.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+svc = cacheService();
+dir = getTempDirectory() & "/fs_oracle_" & createUUID();
+function names() { return ts( directoryList( dir, false, "name" ).sort( "text" ) ); }
+c = svc.createCache( "fs21", "BoxCacheProvider", { objectStore: "FileSystemStore", directory: dir } );
+p( "directory created", directoryExists( dir ) );
+c.set( "Key One", { a: 1, list: [ 1, 2 ] } );
+c.set( "weird/key:name?", "v" );
+c.set( "100%", "pct" );
+p( "files", names() );
+p( "keys are lower case", ts( c.getKeys().sort( "text" ) ) );
+p( "get ignores case", c.get( "KEY ONE" ).get().a );
+got = c.get( "key one" ).get();
+got.a = 99;
+p( "value is a copy", c.get( "key one" ).get().a );
+p( "entry keeps its own spelling", c.getCachedObjectMetadata( "key one" ).key );
+p( "hits are persisted", c.getCachedObjectMetadata( "key one" ).hits );
+p( "size", c.getSize() );
+p( "lookup", c.lookup( "WEIRD/KEY:NAME?" ) );
+p( "clear", c.clear( "100%" ) );
+p( "clear again", c.clear( "100%" ) );
+c.set( "user_1", 1 ); c.set( "user_2", 2 );
+p( "clearAll filter", c.clearAll( cacheFilter( "user_*" ) ) );
+p( "clearAll filter nothing", c.clearAll( cacheFilter( "zz*" ) ) );
+p( "after filter", ts( c.getKeys().sort( "text" ) ) );
+// a damaged file reads as a miss, and a write heals it
+fileWrite( dir & "/key one.cache", "not a cache entry" );
+p( "damaged get", c.get( "key one" ).isPresent() );
+p( "damaged lookup", c.lookup( "key one" ) );
+c.set( "key one", "healed" );
+p( "healed", c.get( "key one" ).get() );
+// clearAll empties the directory, files that are not cache entries included
+fileWrite( dir & "/notes.txt", "keep me?" );
+c.clearAll();
+p( "after clearAll", names() );
+// expired entries are removed when read
+c.set( "short", "v", 1 );
+sleep( 1300 );
+p( "expired get", c.get( "short" ).isPresent() );
+p( "expired file removed", names() );
+// eviction removes the oldest entry files
+small = svc.createCache( "fs21small", "BoxCacheProvider", { objectStore: "FileSystemStore", directory: dir & "/small", maxObjects: 2, evictCount: 1, evictionPolicy: "FIFO" } );
+small.set( "a", 1 ); sleep( 30 ); small.set( "b", 2 ); sleep( 30 ); small.set( "c", 3 );
+small.reap();
+p( "evicted", ts( small.getKeys().sort( "text" ) ) );
+p( "evictionCount", small.getStats().evictionCount() );
+// a directory is required
+try { svc.createCache( "fs21none", "BoxCacheProvider", { objectStore: "FileSystemStore" } ); p( "no directory", "accepted" ); } catch ( any e ) { p( "no directory", "error" ); }
+directoryDelete( dir, true );

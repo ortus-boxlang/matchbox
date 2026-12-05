@@ -2,6 +2,7 @@
 
 use super::config::CacheConfig;
 use super::key::CacheKey;
+use super::persist::Persist;
 use super::provider::BoxCacheProvider;
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -38,7 +39,7 @@ pub struct CacheService<V> {
     free_memory_percent: Option<fn() -> f64>,
 }
 
-impl<V: Clone> CacheService<V> {
+impl<V: Clone + Persist> CacheService<V> {
     /// Creates the service with `default` and BoxLang's internal caches registered.
     ///
     /// # Panics
@@ -154,11 +155,19 @@ impl<V: Clone> CacheService<V> {
         }
     }
 
-    /// Empties every cache. A failing cache does not stop the others, matching BoxLang.
-    pub fn clear_all_caches(&self) {
+    /// Empties every cache. A failing cache does not stop the others, matching BoxLang, and the
+    /// first failure is returned once all of them were tried.
+    ///
+    /// # Errors
+    ///
+    /// The first error a cache returned.
+    pub fn clear_all_caches(&self) -> Result<(), String> {
+        let mut first = Ok(());
         for (_, cache) in &self.caches {
-            cache.locked().clear_all(None);
+            let result = cache.locked().clear_all(None).map(|_| ());
+            first = first.and(result);
         }
+        first
     }
 
     /// Reaps every cache and returns the first reap error, after all of them ran.
@@ -235,7 +244,7 @@ mod tests {
         let mut svc = CacheService::<i32>::new(None, t());
         let c = svc.create_default_cache("two", t()).unwrap();
         c.locked().set("k", 1, 0, None, None, t()).unwrap();
-        svc.clear_all_caches();
+        svc.clear_all_caches().unwrap();
         assert_eq!(c.locked().size(None), 0);
         assert!(svc.shutdown_cache("TWO"));
         assert!(!svc.has_cache("two") && !svc.shutdown_cache("two"));
