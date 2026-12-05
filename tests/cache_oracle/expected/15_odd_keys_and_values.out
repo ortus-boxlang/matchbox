@@ -1,0 +1,17 @@
+odd key 1 = true
+odd key 2 = true
+odd key 3 = true
+odd key 4 = true
+odd key 5 = true
+odd key 6 = true
+numeric key as string = true
+padded key distinct = true/true/false
+null key throws = true
+null value stored = true
+null value present = false
+false value present = true
+false value = false
+zero value = 0
+date value = 2026-01-02
+closure value = called
+size = 11

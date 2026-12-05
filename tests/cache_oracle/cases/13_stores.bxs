@@ -1,0 +1,27 @@
+// Object stores selected with the objectStore property.
+function p( label, value ) { println( label & " = " & value ); }
+function msg( e ) { return reReplace( e.message, ":.*$", "" ); }
+svc = cacheService();
+function exercise( store, extra = {} ) {
+	var props = { objectStore: store };
+	props.append( extra );
+	var c = svc.createCache( "store_" & store, "BoxCacheProvider", props );
+	c.set( "a", 1 ); c.set( "b", { x: [ 1, 2 ] } );
+	p( store & " size", c.getSize() );
+	p( store & " get a", c.get( "a" ).isPresent() );
+	p( store & " get b", c.get( "b" ).isPresent() ? jsonSerialize( c.get( "b" ).get() ) : "empty" );
+	p( store & " keys", c.getKeys().sort( "text" ).toString() );
+	p( store & " lookup", c.lookup( "a" ) );
+	p( store & " clear a", c.clear( "a" ) );
+	p( store & " size after clear", c.getSize() );
+	c.clearAll();
+	p( store & " size after clearAll", c.getSize() );
+}
+exercise( "ConcurrentStore" );
+exercise( "ConcurrentSoftReferenceStore" );
+exercise( "BlackHoleStore" );
+dir = getTempDirectory() & "/matchbox-cache-oracle-" & createUUID();
+exercise( "FileSystemStore", { directory: dir } );
+p( "FileSystemStore directory created", directoryExists( dir ) );
+directoryDelete( dir, true );
+try { svc.createCache( "store_nope", "BoxCacheProvider", { objectStore: "Nope" } ); p( "unknown store", "accepted" ); } catch ( any e ) { p( "unknown store error", msg( e ) ); }

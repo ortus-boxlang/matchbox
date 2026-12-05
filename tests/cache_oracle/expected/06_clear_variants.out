@@ -1,0 +1,18 @@
+clear one = true
+clear missing = false
+keys = [a2, b1, b2]
+clear many class = Struct
+clear many = a1=true,b1=true,zz=false
+keys = [a2, b2]
+clearQuiet = true
+keys = [a1, b1, b2]
+clearAll size = 0
+clearAll filter = true
+keys = [b1, b2]
+clearAll filter nothing = false
+keys = [a1, a2, b1, b2]
+clearByPrefix fields = [cacheName, deleted, durationMs, prefixes]
+clearByPrefix deleted = 2
+clearByPrefix prefixes = ["a"]
+clearByPrefix cacheName = default
+keys = [b1, b2]

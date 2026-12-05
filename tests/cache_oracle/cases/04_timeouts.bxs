@@ -1,0 +1,27 @@
+// Timeouts, last access timeouts, eternal entries and what an expired entry looks like.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+c.clearStats();
+c.set( "short", "v", 1 );
+c.set( "eternal", "v", 0 );
+c.set( "idle", "v", 100, 1 );
+c.set( "busy", "v", 100, 2 );
+p( "eternal flag", c.getCachedObjectMetadata( "eternal" ).isEternal );
+p( "eternal timeout", c.getCachedObjectMetadata( "eternal" ).timeout );
+p( "short before", c.get( "short" ).isPresent() );
+sleep( 1200 );
+c.get( "busy" );
+sleep( 1200 );
+p( "short after timeout present", c.get( "short" ).isPresent() );
+p( "short after timeout lookup", c.lookup( "short" ) );
+p( "idle after last access timeout", c.get( "idle" ).isPresent() );
+p( "busy touched keeps living", c.get( "busy" ).isPresent() );
+p( "eternal still there", c.get( "eternal" ).isPresent() );
+p( "keys", c.getKeys().sort( "text" ).toString() );
+p( "size", c.getSize() );
+p( "misses", c.getStats().misses() );
+p( "expiredCount", c.getStats().expiredCount() );
+c.reap();
+p( "size after reap", c.getSize() );
+p( "reapCount", c.getStats().reapCount() );

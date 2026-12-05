@@ -1,0 +1,20 @@
+// Key filters: wildcard, regex and the session prefix filter.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+for ( k in [ "user_1", "user_22", "User_3", "order_1", "order-2", "x.y", "session_a", "bx.session.b" ] ) { c.set( k, k ); }
+function keysOf( f ) { return c.getKeys( f ).sort( "text" ).toString(); }
+f = cacheFilter( "user_*" );
+p( "filter class", f.getClass().getSimpleName() );
+p( "wildcard prefix", keysOf( f ) );
+p( "wildcard suffix", keysOf( cacheFilter( "*_1" ) ) );
+p( "wildcard middle", keysOf( cacheFilter( "*r_2*" ) ) );
+p( "wildcard question mark", keysOf( cacheFilter( "user_?" ) ) );
+p( "wildcard multiple patterns", keysOf( cacheFilter( "user_1,order_1" ) ) );
+p( "wildcard exact", keysOf( cacheFilter( "x.y" ) ) );
+p( "wildcard none", keysOf( cacheFilter( "nothing*" ) ) );
+rf = cacheFilter( "^order[_-]\d$", true );
+p( "regex class", rf.getClass().getSimpleName() );
+p( "regex", keysOf( rf ) );
+p( "regex case", keysOf( cacheFilter( "^user_\d+$", true ) ) );
+p( "regex dot", keysOf( cacheFilter( "x\.y", true ) ) );

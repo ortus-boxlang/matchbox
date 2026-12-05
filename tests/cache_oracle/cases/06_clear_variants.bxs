@@ -1,0 +1,33 @@
+// clear in all its forms and what each returns.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+function flat( s ) { return s.keyArray().sort( "text" ).map( ( k ) => k & "=" & s[ k ] ).toList( "," ); }
+function fill() { c.clearAll(); c.set( "a1", 1 ); c.set( "a2", 2 ); c.set( "b1", 3 ); c.set( "b2", 4 ); }
+fill();
+p( "clear one", c.clear( "a1" ) );
+p( "clear missing", c.clear( "zz" ) );
+p( "keys", c.getKeys().sort( "text" ).toString() );
+fill();
+r = c.clear( "a1", "b1", "zz" );
+p( "clear many class", r.getClass().getSimpleName() );
+p( "clear many", flat( r ) );
+p( "keys", c.getKeys().sort( "text" ).toString() );
+fill();
+p( "clearQuiet", c.clearQuiet( "a2" ) );
+p( "keys", c.getKeys().sort( "text" ).toString() );
+fill();
+c.clearAll();
+p( "clearAll size", c.getSize() );
+fill();
+p( "clearAll filter", c.clearAll( cacheFilter( "a*" ) ) );
+p( "keys", c.getKeys().sort( "text" ).toString() );
+fill();
+p( "clearAll filter nothing", c.clearAll( cacheFilter( "zz*" ) ) );
+p( "keys", c.getKeys().sort( "text" ).toString() );
+fill();
+r = c.clearByPrefix( [ "a" ], 100 );
+p( "clearByPrefix fields", r.keyArray().sort( "text" ).toString() );
+p( "clearByPrefix deleted", r.deleted );
+p( "clearByPrefix prefixes", jsonSerialize( r.prefixes ) );
+p( "clearByPrefix cacheName", r.cacheName );
+p( "keys", c.getKeys().sort( "text" ).toString() );

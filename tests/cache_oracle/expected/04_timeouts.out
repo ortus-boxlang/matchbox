@@ -1,0 +1,14 @@
+eternal flag = true
+eternal timeout = 0
+short before = true
+short after timeout present = false
+short after timeout lookup = false
+idle after last access timeout = false
+busy touched keeps living = true
+eternal still there = true
+keys = [busy, eternal]
+size = 2
+misses = 3
+expiredCount = 0
+size after reap = 2
+reapCount = 1

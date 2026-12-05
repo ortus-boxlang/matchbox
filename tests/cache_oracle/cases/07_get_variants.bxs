@@ -1,0 +1,27 @@
+// get, getQuiet and lookup with several keys or a filter.
+function p( label, value ) { println( label & " = " & value ); }
+function flat( s ) { return s.keyArray().sort( "text" ).map( ( k ) => k & "=" & s[ k ] ).toList( "," ); }
+c = cache();
+c.clearAll();
+c.set( "user_1", "ana" ); c.set( "user_2", "bo" ); c.set( "order_1", "o1" );
+r = c.get( "user_1", "user_2", "nope" );
+p( "get many class", r.getClass().getSimpleName() );
+p( "get many keys", r.keyArray().sort( "text" ).toString() );
+p( "get many user_1 present", r[ "user_1" ].isPresent() );
+p( "get many user_1 value", r[ "user_1" ].get() );
+p( "get many nope present", r[ "nope" ].isPresent() );
+r = c.get( cacheFilter( "user_*" ) );
+p( "get filter keys", r.keyArray().sort( "text" ).toString() );
+p( "get filter value", r[ "user_2" ].get() );
+r = c.lookup( "user_1", "nope" );
+p( "lookup many", flat( r ) );
+r = c.lookup( cacheFilter( "order_*" ) );
+p( "lookup filter", flat( r ) );
+r = c.getQuiet( "user_1" );
+p( "getQuiet", r.get() );
+before = c.getCachedObjectMetadata( "user_1" ).hits;
+c.getQuiet( "user_1" );
+p( "getQuiet is quiet", c.getCachedObjectMetadata( "user_1" ).hits == before );
+p( "keys filter", c.getKeys( cacheFilter( "user_*" ) ).sort( "text" ).toString() );
+p( "keys filter none", c.getKeys( cacheFilter( "zz*" ) ).toString() );
+p( "getKeys all", c.getKeys().sort( "text" ).toString() );

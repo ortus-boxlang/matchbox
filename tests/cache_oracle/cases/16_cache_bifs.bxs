@@ -1,0 +1,17 @@
+// The five core BIFs.
+function p( label, value ) { println( label & " = " & value ); }
+function msg( e ) { return reReplace( e.message, " ?(Valid|Available) (caches|providers) are:.*$", "" ); }
+p( "cache() class", cache().getClass().getSimpleName() );
+p( "cache() name", cache().getName() );
+p( "cache( 'default' ) name", cache( "default" ).getName() );
+p( "cache( 'DEFAULT' ) name", cache( "DEFAULT" ).getName() );
+p( "cacheNames class", cacheNames().getClass().getSimpleName() );
+p( "cacheNames core", cacheNames().sort( "text" ).toString() );
+p( "cacheProviders", cacheProviders().toString() );
+p( "cacheService class", cacheService().getClass().getSimpleName() );
+f = cacheFilter( "a*" );
+p( "cacheFilter class", f.getClass().getSimpleName() );
+p( "cacheFilter regex class", cacheFilter( "a.*", true ).getClass().getSimpleName() );
+p( "cacheFilter regex false class", cacheFilter( "a*", false ).getClass().getSimpleName() );
+try { cache( "nope_cache" ); p( "cache missing", "returned" ); } catch ( any e ) { p( "cache missing error", msg( e ) ); }
+try { cacheFilter( "[" , true ); p( "bad regex", "accepted" ); } catch ( any e ) { p( "bad regex error", e.type ); }

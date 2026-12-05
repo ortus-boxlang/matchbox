@@ -1,0 +1,23 @@
+fields = [cacheName, created, hits, isEternal, key, lastAccessTimeout, lastAccessed, metadata, timeout]
+k1 timeout = 30
+k1 lastAccessTimeout = 20
+k1 hits = 0
+k1 isEternal = false
+k1 cacheName = default
+k1 key = k1
+k1 metadata = {}
+k1 created type = Instant
+k1 created <= lastAccessed = true
+k2 default timeout = 3600
+k2 default lastAccessTimeout = 1800
+hits after two gets = 2
+getQuiet value = v1
+hits after getQuiet = 2
+lookup does not count a hit = true
+hits after lookup = 2
+lookupQuiet = true
+custom metadata = {"owner":"ana","tags":[1,2]}
+report keys = [k1, k2, k3]
+report entry fields = [cacheName, created, hits, isEternal, key, lastAccessTimeout, lastAccessed, metadata, timeout]
+key map fields = [cacheName, created, hits, isEternal, key, lastAccessTimeout, lastAccessed, metadata, timeout]
+metadata of missing = {}

@@ -1,0 +1,31 @@
+// Basic get, set, lookup, clear and key listing on the default cache.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+p( "name", c.getName() );
+p( "type", c.getType() );
+p( "enabled", c.isEnabled() );
+p( "size empty", c.getSize() );
+c.set( "a", 1 );
+c.set( "B", "two" );
+p( "size", c.getSize() );
+r = c.get( "a" );
+p( "get class", r.getClass().getSimpleName() );
+p( "get present", r.isPresent() );
+p( "get value", r.get() );
+m = c.get( "nope" );
+p( "miss present", m.isPresent() );
+p( "miss empty", m.isEmpty() );
+p( "lookup a", c.lookup( "a" ) );
+p( "lookup A", c.lookup( "A" ) );
+p( "lookup nope", c.lookup( "nope" ) );
+p( "keys", c.getKeys().sort( "text" ).toString() );
+p( "get B via b", c.get( "b" ).get() );
+c.set( "A", "replaced" );
+p( "size after case insensitive set", c.getSize() );
+p( "value after case insensitive set", c.get( "a" ).get() );
+p( "clear a", c.clear( "a" ) );
+p( "clear a again", c.clear( "a" ) );
+p( "size after clear", c.getSize() );
+c.clearAll();
+p( "size after clearAll", c.getSize() );
+p( "default cache name is listed", cacheNames().find( "default" ) > 0 );

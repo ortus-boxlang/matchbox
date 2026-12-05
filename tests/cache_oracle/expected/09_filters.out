@@ -1,0 +1,12 @@
+filter class = WildcardFilter
+wildcard prefix = [User_3, user_1, user_22]
+wildcard suffix = [order_1, user_1]
+wildcard middle = [user_22]
+wildcard question mark = [User_3, user_1]
+wildcard multiple patterns = []
+wildcard exact = []
+wildcard none = []
+regex class = RegexFilter
+regex = [order-2, order_1]
+regex case = [User_3, user_1, user_22]
+regex dot = [x.y]

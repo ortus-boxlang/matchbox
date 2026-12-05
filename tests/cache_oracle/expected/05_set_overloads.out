@@ -1,0 +1,12 @@
+one = 3600/1800
+two = 50/1800
+three = 60/40
+four = 70/50
+struct set keys = [four, one, s1, s2, three, two]
+struct set s1 timeouts = 3600/1800
+struct set with timeouts = 80/70 80/70
+string timeout = 90/1800
+decimal timeout error = Can't cast [12.7] to a long.
+negative timeout error = Timeout cannot be negative
+array value = [1,"a",{"x":1}]
+empty string present = true

@@ -1,0 +1,24 @@
+// Unusual keys and values.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+keys = [ "", " ", 5, "Key With Spaces", repeatString( "k", 300 ), char( 252 ) & "n" & char( 239 ) ];
+for ( i = 1; i <= keys.len(); i++ ) {
+	try { c.set( keys[ i ], "v" ); p( "odd key " & i, c.lookup( keys[ i ] ) ); } catch ( any e ) { p( "odd key " & i & " error", e.message ); }
+}
+p( "numeric key as string", c.lookup( "5" ) );
+p( "padded key distinct", c.lookup( "Key With Spaces" ) & "/" & c.lookup( "key with spaces" ) & "/" & c.lookup( "KeyWithSpaces" ) );
+try { c.set( javacast( "null", 0 ), "v" ); p( "null key", "accepted" ); } catch ( any e ) { p( "null key throws", true ); }
+c.set( "nullval", javacast( "null", 0 ) );
+p( "null value stored", c.lookup( "nullval" ) );
+p( "null value present", c.get( "nullval" ).isPresent() );
+c.set( "falsey", false );
+p( "false value present", c.get( "falsey" ).isPresent() );
+p( "false value", c.get( "falsey" ).get() );
+c.set( "zero", 0 );
+p( "zero value", c.get( "zero" ).get() );
+c.set( "date", createDate( 2026, 1, 2 ) );
+p( "date value", dateFormat( c.get( "date" ).get(), "yyyy-MM-dd" ) );
+c.set( "closure", () => "called" );
+p( "closure value", c.get( "closure" ).get()() );
+p( "size", c.getSize() );

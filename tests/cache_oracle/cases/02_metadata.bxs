@@ -1,0 +1,35 @@
+// Per entry metadata: field names, default timeouts, hit counting, quiet reads.
+function p( label, value ) { println( label & " = " & value ); }
+c = cache();
+c.clearAll();
+c.set( "k1", "v1", 30, 20 );
+c.set( "k2", { a: 1 } );
+md = c.getCachedObjectMetadata( "k1" );
+p( "fields", md.keyArray().sort( "text" ).toString() );
+p( "k1 timeout", md.timeout );
+p( "k1 lastAccessTimeout", md.lastAccessTimeout );
+p( "k1 hits", md.hits );
+p( "k1 isEternal", md.isEternal );
+p( "k1 cacheName", md.cacheName );
+p( "k1 key", md.key );
+p( "k1 metadata", jsonSerialize( md.metadata ) );
+p( "k1 created type", md.created.getClass().getSimpleName() );
+p( "k1 created <= lastAccessed", md.created <= md.lastAccessed );
+p( "k2 default timeout", c.getCachedObjectMetadata( "k2" ).timeout );
+p( "k2 default lastAccessTimeout", c.getCachedObjectMetadata( "k2" ).lastAccessTimeout );
+c.get( "k1" );
+c.get( "k1" );
+c.get( "missing" );
+p( "hits after two gets", c.getCachedObjectMetadata( "k1" ).hits );
+p( "getQuiet value", c.getQuiet( "k1" ).get() );
+p( "hits after getQuiet", c.getCachedObjectMetadata( "k1" ).hits );
+p( "lookup does not count a hit", c.lookup( "k1" ) );
+p( "hits after lookup", c.getCachedObjectMetadata( "k1" ).hits );
+p( "lookupQuiet", c.lookupQuiet( "k1" ) );
+c.set( "k3", "v3", 10, 5, { owner: "ana", tags: [ 1, 2 ] } );
+p( "custom metadata", jsonSerialize( c.getCachedObjectMetadata( "k3" ).metadata ) );
+rep = c.getStoreMetadataReport();
+p( "report keys", rep.keyArray().sort( "text" ).toString() );
+p( "report entry fields", rep[ "k1" ].keyArray().sort( "text" ).toString() );
+p( "key map fields", c.getStoreMetadataKeyMap().keyArray().sort( "text" ).toString() );
+p( "metadata of missing", jsonSerialize( c.getCachedObjectMetadata( "nope" ) ) );

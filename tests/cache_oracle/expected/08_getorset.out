@@ -1,0 +1,13 @@
+first = made
+second = made
+supplier calls = 1
+stored = made
+timeout only = 77/1800
+both timeouts = 66/33
+metadata = {"by":"me"}
+null supplier result = true
+null supplier stored = true
+null supplier calls again = 1
+supplier error = supplier failed
+failed supplier stored = false
+hits counted by second getOrSet = 2
