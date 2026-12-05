@@ -1,0 +1,33 @@
+// Change listeners on a class `variables` scope
+function check( cond, msg ) {
+    if ( !cond ) { throw( msg ); }
+}
+function show( v ) { return isNull( v ) ? "" : v; }
+
+class Store {
+    property name="title" default="hi";
+    variables.log = [];
+    function init() {
+        variables.registerChangeListener( ( key, newValue, oldValue, target ) => {
+            variables.log.append( key & ":" & show( oldValue ) & "->" & show( newValue ) );
+            return newValue;
+        } );
+        return this;
+    }
+    function direct() { variables.count = 1; variables.count = 2; }
+    function events() { return variables.log; }
+}
+
+s = new Store();
+s.direct();
+s.title = "implicit";
+s.setTitle( "setter" );
+
+events = s.events();
+check( events.len() == 4, "expected 4 events, got " & events.len() & ": " & events.toList( "|" ) );
+check( events[ 1 ] == "count:->1", "variables.x assign: " & events[ 1 ] );
+check( events[ 2 ] == "count:1->2", "variables.x update: " & events[ 2 ] );
+check( events[ 3 ] == "title:hi->implicit", "implicit setter: " & events[ 3 ] );
+check( events[ 4 ] == "title:implicit->setter", "explicit setter: " & events[ 4 ] );
+check( s.title == "setter", "stored value" );
+println( "class change listeners ok" );

@@ -341,8 +341,20 @@ impl BxNativeObject for VariablesScopeProxy {
         _vm: &mut dyn BxVM,
         _id: usize,
         name: &str,
-        _args: &[BxValue],
+        args: &[BxValue],
     ) -> Result<BxValue, String> {
+        if name.eq_ignore_ascii_case("registerChangeListener") {
+            let Some(owner) = self.owner else {
+                return Err("Change listeners are only supported on a class variables scope".to_string());
+            };
+            let (key, listener) = match args.len() {
+                1 => (None, args[0]),
+                2 => (Some(_vm.to_string(args[0])), args[1]),
+                _ => return Err("registerChangeListener() expects ( [key], listener )".to_string()),
+            };
+            _vm.register_change_listener(owner, key, listener)?;
+            return Ok(BxValue::new_null());
+        }
         Err(format!("Method {} not found on variables scope.", name))
     }
 
@@ -1238,6 +1250,17 @@ impl BxVM for VM {
         }
     }
 
+    fn array_push_checked(&mut self, id: usize, val: BxValue) -> Result<(), String> {
+        let val = if self.array_observed(id) {
+            let next = (self.array_len(id) + 1).to_string();
+            self.notify_change_listeners(id, &next, val, BxValue::new_null())?
+        } else {
+            val
+        };
+        self.array_push(id, val);
+        Ok(())
+    }
+
     fn array_push(&mut self, id: usize, val: BxValue) {
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             arr.push(val);
@@ -1245,6 +1268,11 @@ impl BxVM for VM {
     }
 
     fn array_pop(&mut self, id: usize) -> Result<BxValue, String> {
+        if self.array_observed(id) && self.array_len(id) > 0 {
+            let last = self.array_len(id) - 1;
+            let old = self.array_get(id, last);
+            self.notify_change_listeners(id, &(last + 1).to_string(), BxValue::new_null(), old)?;
+        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             Ok(arr.pop().unwrap_or(BxValue::new_null()))
         } else {
@@ -1261,6 +1289,12 @@ impl BxVM for VM {
     }
 
     fn array_set(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String> {
+        let val = if self.array_observed(id) {
+            let old = self.array_get(id, idx);
+            self.notify_change_listeners(id, &(idx + 1).to_string(), val, old)?
+        } else {
+            val
+        };
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             if idx < arr.len() {
                 arr[idx] = val;
@@ -1279,6 +1313,10 @@ impl BxVM for VM {
     }
 
     fn array_delete_at(&mut self, id: usize, idx: usize) -> Result<BxValue, String> {
+        if self.array_observed(id) && idx < self.array_len(id) {
+            let old = self.array_get(id, idx);
+            self.notify_change_listeners(id, &(idx + 1).to_string(), BxValue::new_null(), old)?;
+        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             if idx < arr.len() {
                 Ok(arr.remove(idx))
@@ -1291,6 +1329,11 @@ impl BxVM for VM {
     }
 
     fn array_insert_at(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String> {
+        let val = if self.array_observed(id) {
+            self.notify_change_listeners(id, &(idx + 1).to_string(), val, BxValue::new_null())?
+        } else {
+            val
+        };
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             if idx <= arr.len() {
                 arr.insert(idx, val);
@@ -1308,6 +1351,12 @@ impl BxVM for VM {
     }
 
     fn array_clear(&mut self, id: usize) -> Result<(), String> {
+        if self.array_observed(id) {
+            for idx in (0..self.array_len(id)).rev() {
+                let old = self.array_get(id, idx);
+                self.notify_change_listeners(id, &(idx + 1).to_string(), BxValue::new_null(), old)?;
+            }
+        }
         if let GcObject::Array(arr) = self.heap.get_mut(id) {
             arr.clear();
             Ok(())
@@ -2025,18 +2074,25 @@ impl VM {
     }
 
     /// Property write on a native object; see `native_object_get`.
-    fn native_object_set(&mut self, object: &Rc<RefCell<dyn BxNativeObject>>, name: &str, value: BxValue) {
+    /// Returns the stored value, which a class `variables` change listener may replace.
+    fn native_object_set(&mut self, object: &Rc<RefCell<dyn BxNativeObject>>, name: &str, value: BxValue) -> Result<BxValue, String> {
         if object.borrow().native_data("matchbox.script_variables").is_some() {
             self.insert_global(name.to_lowercase(), value);
-            return;
+            return Ok(value);
         }
         let owner = object.borrow().native_data("matchbox.variables_scope")
             .and_then(|pointer| unsafe { (*(pointer as *const VariablesScopeProxy)).owner });
+        let mut value = value;
         if let Some(owner) = owner {
+            if self.array_observed(owner) {
+                let old = object.borrow().get_property(name);
+                value = self.notify_change_listeners(owner, &name.to_lowercase(), value, old)?;
+            }
             // The proxy mutates an Rc map; dirty its instance for the incremental collector.
             let _ = self.heap.get_mut(owner);
         }
         object.borrow_mut().set_property(name, value);
+        Ok(value)
     }
 
     /// Shared GET_PRIVATE resolution; JIT intrinsic guards must respect the same scopes.
@@ -3335,6 +3391,7 @@ impl VM {
                      "transpose" => Some("arraytranspose".to_string()),
                      "unique" => Some("arrayunique".to_string()),
                      "unshift" => Some("arrayunshift".to_string()),
+                     "registerchangelistener" => Some("registerchangelistener".to_string()),
                      "zip" => Some("arrayzip".to_string()),
                      "tojson" => Some("serializejson".to_string()),
                      "toset" => Some("toset".to_string()),
@@ -5817,6 +5874,21 @@ impl VM {
                         let scope = self.local_scope(fiber_idx).as_gc_id().unwrap();
                         self.struct_set(scope, &name, val);
                     } else if let Some(id) = instance {
+                        let val = if self.array_observed(id) {
+                            let old = match self.heap.get(id) {
+                                GcObject::Instance(inst) => inst.variables.borrow().get(&name).copied().unwrap_or(BxValue::new_null()),
+                                _ => BxValue::new_null(),
+                            };
+                            match self.notify_change_listeners(id, &name, val, old) {
+                                Ok(stored) => stored,
+                                Err(error) => {
+                                    flush_ip!(); self.throw_error(fiber_idx, &error)?;
+                                    frame_changed = true; continue 'quantum;
+                                }
+                            }
+                        } else {
+                            val
+                        };
                         if let GcObject::Instance(inst) = self.heap.get_mut(id) {
                             inst.variables.borrow_mut().insert(name, val);
                         }
@@ -6108,6 +6180,13 @@ impl VM {
                             && self.struct_observed(id)
                         {
                             flush_ip!();
+                            if matches!(self.heap.get_opt(id), Some(GcObject::Array(_))) && self.array_observed(id) {
+                                match self.assign_array_index(id, index_val, val) {
+                                    Ok(()) => self.fibers[fiber_idx].stack.push(val),
+                                    Err(error) => self.throw_error(fiber_idx, &error)?,
+                                }
+                                frame_changed = true; continue 'quantum;
+                            }
                             match self.assign_struct(id, index_string, val) {
                                 Ok(()) => self.fibers[fiber_idx].stack.push(val),
                                 Err(error) => self.throw_error(fiber_idx, &error)?,
@@ -6209,8 +6288,14 @@ impl VM {
                                     frame_changed = true; continue 'quantum;
                                 }
                                 let object = object.clone();
-                                self.native_object_set(&object, index_string.as_deref().expect("Indexed property requires a name"), val);
-                                self.fibers[fiber_idx].stack.push(val);
+                                let stored = match self.native_object_set(&object, index_string.as_deref().expect("Indexed property requires a name"), val) {
+                                    Ok(stored) => stored,
+                                    Err(error) => {
+                                        flush_ip!(); self.throw_error(fiber_idx, &error)?;
+                                        frame_changed = true; continue 'quantum;
+                                    }
+                                };
+                                self.fibers[fiber_idx].stack.push(stored);
                             }
                             _ => {
                                 flush_ip!();
@@ -6690,8 +6775,14 @@ impl VM {
                                     frame_changed = true; continue 'quantum;
                                 }
                                 let obj = obj.clone();
-                                self.native_object_set(&obj, &name, val);
-                                self.fibers[fiber_idx].stack.push(val);
+                                let stored = match self.native_object_set(&obj, &name, val) {
+                                    Ok(stored) => stored,
+                                    Err(error) => {
+                                        flush_ip!(); self.throw_error(fiber_idx, &error)?;
+                                        frame_changed = true; continue 'quantum;
+                                    }
+                                };
+                                self.fibers[fiber_idx].stack.push(stored);
                             }
                             _ => {
                                 flush_ip!();
@@ -6733,8 +6824,14 @@ impl VM {
                                 let old = self.native_object_get(&object, &name);
                                 if old.is_number() {
                                     let new = BxValue::new_number(old.as_number() + 1.0);
-                                    self.native_object_set(&object, &name, new);
-                                    self.fibers[fiber_idx].stack.push(new);
+                                    let stored = match self.native_object_set(&object, &name, new) {
+                                        Ok(stored) => stored,
+                                        Err(error) => {
+                                            flush_ip!(); self.throw_error(fiber_idx, &error)?;
+                                            frame_changed = true; continue 'quantum;
+                                        }
+                                    };
+                                    self.fibers[fiber_idx].stack.push(stored);
                                 } else {
                                     flush_ip!();
                                     self.throw_error(fiber_idx, "Increment operand must be a number")?;
@@ -8407,8 +8504,15 @@ impl VM {
 
     pub fn set_instance_variable(&mut self, receiver: BxValue, name: &str, value: BxValue) -> Result<()> {
         let id = receiver.as_gc_id().ok_or_else(|| anyhow::anyhow!("Value is not an object instance"))?;
+        let key = name.to_lowercase();
+        let value = if self.array_observed(id) {
+            let old = self.instance_variable(receiver, &key).unwrap_or(BxValue::new_null());
+            self.notify_change_listeners(id, &key, value, old).map_err(anyhow::Error::msg)?
+        } else {
+            value
+        };
         match self.heap.get_mut(id) {
-            GcObject::Instance(instance) => { instance.variables.borrow_mut().insert(name.to_lowercase(), value); Ok(()) }
+            GcObject::Instance(instance) => { instance.variables.borrow_mut().insert(key, value); Ok(()) }
             _ => bail!("Value is not an object instance"),
         }
     }

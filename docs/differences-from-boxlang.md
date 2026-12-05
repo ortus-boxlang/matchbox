@@ -102,10 +102,12 @@ These BoxLang language features exist in the JVM runtime but are not yet availab
 
 ## Change Listeners
 
-- `registerChangeListener()` works on **structs** only for now. Arrays, class `variables` scopes and queries are not supported.
-- Call it as a member function: `data.registerChangeListener( listener )` or `data.registerChangeListener( "key", listener )`. The `data.$bx.registerChangeListener()` form is not available.
-- The listener receives the key as a plain string, not a `Key` object.
-- A struct with a listener stays alive for the lifetime of the VM.
+- `registerChangeListener()` works on **structs**, **arrays** and a class's **`variables` scope**. Queries are not supported (BoxLang does not support them either).
+- Call it as a member function: `data.registerChangeListener( listener )` or `data.registerChangeListener( "key", listener )`, and `variables.registerChangeListener( ... )` inside a class. The `data.$bx.registerChangeListener()` form is not available.
+- The listener receives the key as a plain string (a 1-based index for arrays), not a `Key` object. Class `variables` keys are lower case.
+- A listener on a value does not see changes made inside a nested struct or array. Register listeners on the nested value too.
+- A bare `x = 1` inside a class function is a local variable, as in BoxLang, so it does not fire the class listener. Use `variables.x = 1`.
+- A value with a listener is kept alive for the lifetime of the VM.
 
 ## Scoping Differences
 

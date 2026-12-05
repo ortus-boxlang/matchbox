@@ -1,0 +1,62 @@
+// Array change listeners mirror BoxLang's registerChangeListener (keys are 1-based indexes)
+function check( cond, msg ) {
+    if ( !cond ) { throw( msg ); }
+}
+function show( v ) { return isNull( v ) ? "" : v; }
+
+log = [];
+arr = [ 1, 2 ];
+arr.registerChangeListener( ( key, newValue, oldValue, target ) => {
+    log.append( key & ":" & show( oldValue ) & "->" & show( newValue ) );
+    return newValue;
+} );
+
+arr.append( 3 );
+arr[ 1 ] = 9;
+arr.deleteAt( 1 );
+arrayInsertAt( arr, 1, 7 );
+
+check( log.len() == 4, "expected 4 events, got " & log.len() & ": " & log.toList( "|" ) );
+check( log[ 1 ] == "3:->3", "append: " & log[ 1 ] );
+check( log[ 2 ] == "1:1->9", "index assign: " & log[ 2 ] );
+check( log[ 3 ] == "1:9->", "deleteAt: " & log[ 3 ] );
+check( log[ 4 ] == "1:->7", "insertAt: " & log[ 4 ] );
+check( arr.toList( "," ) == "7,2,3", "array contents: " & arr.toList( "," ) );
+
+// Returned value is stored
+t = [ 0 ];
+t.registerChangeListener( ( key, newValue, oldValue, target ) => newValue * 2 );
+t[ 1 ] = 21;
+check( t[ 1 ] == 42, "listener return value stored, got " & t[ 1 ] );
+t.append( 5 );
+check( t[ 2 ] == 10, "append stores returned value, got " & t[ 2 ] );
+
+// Index filter
+hits = [];
+u = [ 1, 1 ];
+u.registerChangeListener( 2, ( key, newValue, oldValue, target ) => {
+    hits.append( key );
+    return newValue;
+} );
+u[ 1 ] = 5;
+u[ 2 ] = 5;
+check( hits.len() == 1 && hits[ 1 ] == "2", "index filter: " & hits.toList( "|" ) );
+
+// Unobserved arrays are untouched
+v = [ 1 ];
+v[ 1 ] = 2;
+v.append( 3 );
+check( v.toList( "," ) == "2,3", "plain array still works" );
+// Hot loops must keep notifying (the JIT may not bypass listeners)
+count = 0;
+w = [];
+w.registerChangeListener( ( key, newValue, oldValue, target ) => {
+    count++;
+    return newValue;
+} );
+for ( i = 1; i <= 5000; i++ ) {
+    arrayAppend( w, i );
+}
+check( w.len() == 5000, "hot loop appended " & w.len() );
+check( count == 5000, "hot loop notified " & count & " times" );
+println( "array change listeners ok" );
