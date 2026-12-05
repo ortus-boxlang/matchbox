@@ -194,6 +194,26 @@ impl<V> ObjectStore<V> for BlackHoleStore {
     fn shutdown(&mut self) {}
 }
 
+/// Builds the store named by the `objectStore` property, matching names ignoring case.
+///
+/// `ConcurrentSoftReferenceStore` is accepted and behaves as [`ConcurrentStore`]: MatchBox has no
+/// soft references, so it never drops entries under memory pressure.
+///
+/// # Errors
+///
+/// Returns BoxLang's `Unable to load the custom object store: <name>` for names it does not know,
+/// which includes `FileSystemStore` and `JDBCStore` until they exist, and the settings error when
+/// `evictCount` or `evictionPolicy` are invalid.
+pub fn build_store<V: 'static>(name: &str, config: &CacheConfig) -> Result<Box<dyn ObjectStore<V>>, String> {
+    match name.to_ascii_lowercase().as_str() {
+        "concurrentstore" | "concurrentsoftreferencestore" => {
+            Ok(Box::new(ConcurrentStore::new(StoreSettings::from_config(config)?)))
+        }
+        "blackholestore" => Ok(Box::new(BlackHoleStore)),
+        _ => Err(format!("Unable to load the custom object store: {name}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,7 +228,7 @@ mod tests {
     }
 
     fn put(store: &mut ConcurrentStore<i32>, key: &str, at: i64, timeout: i64) {
-        store.set(CacheKey::new(key), CacheEntry::new(key, 0, timeout, 0, t(at)));
+        store.set(CacheKey::new(key), CacheEntry::new("c", key, 0, 0, timeout, 0, t(at)).unwrap());
     }
 
     fn names(store: &ConcurrentStore<i32>) -> Vec<String> {
@@ -320,7 +340,7 @@ mod tests {
     #[test]
     fn black_hole_keeps_nothing() {
         let mut s = BlackHoleStore;
-        ObjectStore::<i32>::set(&mut s, CacheKey::new("a"), CacheEntry::new("a", 1, 10, 0, t(0)));
+        ObjectStore::<i32>::set(&mut s, CacheKey::new("a"), CacheEntry::new("c", "a", 1, 0, 10, 0, t(0)).unwrap());
         assert_eq!(ObjectStore::<i32>::size(&s), 0);
         assert!(!ObjectStore::<i32>::lookup(&s, &CacheKey::new("a")));
         assert!(ObjectStore::<i32>::clear(&mut s, &CacheKey::new("a")));

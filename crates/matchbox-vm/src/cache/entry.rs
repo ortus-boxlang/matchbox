@@ -7,6 +7,8 @@ use chrono::{DateTime, Duration, Utc};
 /// Timeouts are in seconds. A `timeout` of 0 makes the entry eternal.
 #[derive(Debug, Clone)]
 pub struct CacheEntry<V> {
+    /// Name of the cache that holds the entry.
+    pub cache_name: String,
     /// The key spelling of the latest write.
     pub key: String,
     /// The stored value.
@@ -21,12 +23,42 @@ pub struct CacheEntry<V> {
     pub last_accessed: DateTime<Utc>,
     /// Number of reads that counted as hits.
     pub hits: u64,
+    /// User metadata passed to `set`, an empty struct when none was given.
+    pub metadata: V,
 }
 
 impl<V> CacheEntry<V> {
     /// Creates a fresh entry written at `now` with zero hits.
-    pub fn new(key: impl Into<String>, value: V, timeout: i64, last_access_timeout: i64, now: DateTime<Utc>) -> Self {
-        Self { key: key.into(), value, timeout, last_access_timeout, created: now, last_accessed: now, hits: 0 }
+    ///
+    /// # Errors
+    ///
+    /// Fails with BoxLang's messages when a timeout is negative, the timeout is checked first.
+    pub fn new(
+        cache_name: impl Into<String>,
+        key: impl Into<String>,
+        value: V,
+        metadata: V,
+        timeout: i64,
+        last_access_timeout: i64,
+        now: DateTime<Utc>,
+    ) -> Result<Self, String> {
+        if timeout < 0 {
+            return Err("Timeout cannot be negative".to_string());
+        }
+        if last_access_timeout < 0 {
+            return Err("Last access timeout cannot be negative".to_string());
+        }
+        Ok(Self {
+            cache_name: cache_name.into(),
+            key: key.into(),
+            value,
+            metadata,
+            timeout,
+            last_access_timeout,
+            created: now,
+            last_accessed: now,
+            hits: 0,
+        })
     }
 
     /// True when the entry never expires, which BoxLang decides from `timeout == 0` alone.
@@ -58,6 +90,7 @@ impl<V> CacheEntry<V> {
     /// Restarts the lifetime at `now`, used when `resetTimeoutOnAccess` is on.
     pub fn reset_created(&mut self, now: DateTime<Utc>) {
         self.created = now;
+        self.last_accessed = now;
     }
 }
 
@@ -72,20 +105,20 @@ mod tests {
 
     #[test]
     fn eternal_never_expires() {
-        let e = CacheEntry::new("k", 1, 0, 5, t(0));
+        let e = CacheEntry::new("c", "k", 1, 0, 0, 5, t(0)).unwrap();
         assert!(e.is_eternal() && !e.is_expired(t(10_000)));
     }
 
     #[test]
     fn expires_by_timeout() {
-        let e = CacheEntry::new("k", 1, 10, 0, t(0));
+        let e = CacheEntry::new("c", "k", 1, 0, 10, 0, t(0)).unwrap();
         assert!(!e.is_expired(t(10)));
         assert!(e.is_expired(t(11)));
     }
 
     #[test]
     fn expires_by_idle_before_timeout() {
-        let mut e = CacheEntry::new("k", 1, 100, 5, t(0));
+        let mut e = CacheEntry::new("c", "k", 1, 0, 100, 5, t(0)).unwrap();
         assert!(e.is_expired(t(6)));
         e.touch(t(4));
         assert!(!e.is_expired(t(6)));

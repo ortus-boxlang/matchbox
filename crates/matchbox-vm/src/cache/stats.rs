@@ -15,8 +15,8 @@ pub struct CacheStats {
     pub reap_count: u64,
     /// JVM garbage collections BoxLang reports, always 0 here.
     pub garbage_collections: u64,
-    /// When the last reap started.
-    pub last_reap: Option<DateTime<Utc>>,
+    /// When the last reap ran, the start time until the first reap.
+    pub last_reap: DateTime<Utc>,
     /// When the cache was created or its stats last reset.
     pub started: DateTime<Utc>,
 }
@@ -24,7 +24,7 @@ pub struct CacheStats {
 impl CacheStats {
     /// Creates zeroed stats that started at `now`.
     pub fn new(now: DateTime<Utc>) -> Self {
-        Self { hits: 0, misses: 0, eviction_count: 0, reap_count: 0, garbage_collections: 0, last_reap: None, started: now }
+        Self { hits: 0, misses: 0, eviction_count: 0, reap_count: 0, garbage_collections: 0, last_reap: now, started: now }
     }
 
     /// Hit percentage truncated to an integer, `0` with no reads.
