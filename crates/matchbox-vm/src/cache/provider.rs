@@ -5,7 +5,7 @@ use super::entry::CacheEntry;
 use super::filter::KeyFilter;
 use super::key::CacheKey;
 use super::stats::CacheStats;
-use super::store::{ObjectStore, build_store};
+use super::store::{AnyStore, ObjectStore, build_store};
 use chrono::{DateTime, Utc};
 
 /// What a [`BoxCacheProvider::set`] did, so the caller can announce the right event.
@@ -27,7 +27,7 @@ pub struct BoxCacheProvider<V> {
     /// Processed properties.
     config: CacheConfig,
     /// Where the entries live.
-    store: Box<dyn ObjectStore<V>>,
+    store: AnyStore<V>,
     /// Hit, miss, eviction and reap counters.
     stats: CacheStats,
     /// False after [`BoxCacheProvider::shutdown`].
@@ -48,7 +48,7 @@ impl<V> std::fmt::Debug for BoxCacheProvider<V> {
     }
 }
 
-impl<V: Clone + 'static> BoxCacheProvider<V> {
+impl<V: Clone> BoxCacheProvider<V> {
     /// Creates a provider from processed properties.
     ///
     /// `free_memory_percent` reports the free memory as a percentage, `None` when the

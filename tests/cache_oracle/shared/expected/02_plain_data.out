@@ -1,0 +1,14 @@
+string = stored
+number = stored
+integer = stored
+boolean = stored
+date = stored
+struct = stored
+closure error = A shared cache can only hold plain data, not a function, an 
+struct with closure error = A shared cache can only hold plain data, not a function, an 
+array with closure error = A shared cache can only hold plain data, not a function, an 
+circular error = A shared cache cannot hold a value nested deeper than 128 le
+nested roundtrip = {"a":1,"b":[1,2,{"c":"deep"}]}
+date roundtrip = 2026-01-02
+integer roundtrip = 7
+keys = boolean,date,integer,nested,number,string,struct

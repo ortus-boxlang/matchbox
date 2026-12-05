@@ -1,0 +1,26 @@
+// Shared mode: which values can be stored, and the error for the ones that cannot.
+function p( label, value ) { println( label & " = " & value ); }
+function tryset( label, value ) {
+	try { cache().set( label, value ); p( label, "stored" ); }
+	catch ( any e ) { p( label & " error", left( e.message, 60 ) ); }
+}
+c = cache();
+c.clearAll();
+tryset( "string", "text" );
+tryset( "number", 4.5 );
+tryset( "integer", 7 );
+tryset( "boolean", true );
+tryset( "date", createDate( 2026, 1, 2 ) );
+tryset( "struct", { a: 1, b: { c: [ 1, "two", { d: true } ] } } );
+tryset( "closure", () => 1 );
+tryset( "struct with closure", { f: () => 1 } );
+tryset( "array with closure", [ 1, () => 1 ] );
+cyc = {};
+cyc.self = cyc;
+tryset( "circular", cyc );
+n = { a: 1, b: [ 1, 2, { c: "deep" } ] };
+c.set( "nested", n );
+p( "nested roundtrip", jsonSerialize( c.get( "nested" ).get() ) );
+p( "date roundtrip", dateFormat( c.get( "date" ).get(), "yyyy-MM-dd" ) );
+p( "integer roundtrip", c.get( "integer" ).get() );
+p( "keys", c.getKeys().sort( "text" ).toList( "," ) );

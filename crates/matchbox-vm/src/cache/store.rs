@@ -196,6 +196,65 @@ impl<V> ObjectStore<V> for BlackHoleStore {
     fn shutdown(&mut self) {}
 }
 
+/// Any of the stores a cache can use. An enum, not a trait object, so a cache over values that can
+/// cross threads can itself be shared between threads.
+#[derive(Debug)]
+pub enum AnyStore<V> {
+    /// In-memory, [`ConcurrentStore`].
+    Concurrent(ConcurrentStore<V>),
+    /// Keeps nothing, [`BlackHoleStore`].
+    BlackHole(BlackHoleStore),
+}
+
+/// Calls the same method on whichever store the enum holds.
+macro_rules! on_store {
+    ($self:ident, $s:ident => $call:expr) => {
+        match $self {
+            AnyStore::Concurrent($s) => $call,
+            AnyStore::BlackHole($s) => $call,
+        }
+    };
+}
+
+impl<V> ObjectStore<V> for AnyStore<V> {
+    fn name(&self) -> &'static str {
+        on_store!(self, s => ObjectStore::<V>::name(s))
+    }
+    fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<&CacheEntry<V>> {
+        on_store!(self, s => s.get(key, now))
+    }
+    fn get_quiet(&self, key: &CacheKey) -> Option<&CacheEntry<V>> {
+        on_store!(self, s => s.get_quiet(key))
+    }
+    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) {
+        on_store!(self, s => s.set(key, entry))
+    }
+    fn clear(&mut self, key: &CacheKey) -> bool {
+        on_store!(self, s => ObjectStore::<V>::clear(s, key))
+    }
+    fn clear_all(&mut self, filter: Option<&KeyFilter>) -> bool {
+        on_store!(self, s => ObjectStore::<V>::clear_all(s, filter))
+    }
+    fn keys(&self, filter: Option<&KeyFilter>) -> Vec<CacheKey> {
+        on_store!(self, s => ObjectStore::<V>::keys(s, filter))
+    }
+    fn lookup(&self, key: &CacheKey) -> bool {
+        on_store!(self, s => ObjectStore::<V>::lookup(s, key))
+    }
+    fn size(&self) -> usize {
+        on_store!(self, s => ObjectStore::<V>::size(s))
+    }
+    fn entries(&self) -> Vec<&CacheEntry<V>> {
+        on_store!(self, s => s.entries())
+    }
+    fn evict(&mut self) -> Result<usize, String> {
+        on_store!(self, s => ObjectStore::<V>::evict(s))
+    }
+    fn shutdown(&mut self) {
+        on_store!(self, s => ObjectStore::<V>::shutdown(s))
+    }
+}
+
 /// Builds the store named by the `objectStore` property, matching names ignoring case.
 ///
 /// `ConcurrentSoftReferenceStore` is accepted and behaves as [`ConcurrentStore`]: MatchBox has no
@@ -205,12 +264,12 @@ impl<V> ObjectStore<V> for BlackHoleStore {
 ///
 /// Returns BoxLang's `Unable to load the custom object store: <name>` for names it does not know,
 /// which includes `FileSystemStore` and `JDBCStore` until they exist.
-pub fn build_store<V: 'static>(name: &str, config: &CacheConfig) -> Result<Box<dyn ObjectStore<V>>, String> {
+pub fn build_store<V>(name: &str, config: &CacheConfig) -> Result<AnyStore<V>, String> {
     match name.to_ascii_lowercase().as_str() {
         "concurrentstore" | "concurrentsoftreferencestore" => {
-            Ok(Box::new(ConcurrentStore::new(StoreSettings::from_config(config))))
+            Ok(AnyStore::Concurrent(ConcurrentStore::new(StoreSettings::from_config(config))))
         }
-        "blackholestore" => Ok(Box::new(BlackHoleStore)),
+        "blackholestore" => Ok(AnyStore::BlackHole(BlackHoleStore)),
         _ => Err(format!("Unable to load the custom object store: {name}")),
     }
 }

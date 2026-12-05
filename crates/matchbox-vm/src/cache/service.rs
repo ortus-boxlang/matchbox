@@ -4,11 +4,22 @@ use super::config::CacheConfig;
 use super::key::CacheKey;
 use super::provider::BoxCacheProvider;
 use chrono::{DateTime, Utc};
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// A shared handle to one cache.
-pub type CacheHandle<V> = Rc<RefCell<BoxCacheProvider<V>>>;
+pub type CacheHandle<V> = Arc<Mutex<BoxCacheProvider<V>>>;
+
+/// Locks a mutex, ignoring poisoning: a cache stays usable after a panic elsewhere.
+pub trait Locked<T> {
+    /// The guard of the lock.
+    fn locked(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for Mutex<T> {
+    fn locked(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 /// Name of the cache `cache()` returns without arguments.
 pub const DEFAULT_CACHE: &str = "default";
@@ -27,7 +38,7 @@ pub struct CacheService<V> {
     free_memory_percent: Option<fn() -> f64>,
 }
 
-impl<V: Clone + 'static> CacheService<V> {
+impl<V: Clone> CacheService<V> {
     /// Creates the service with `default` and BoxLang's internal caches registered.
     ///
     /// # Panics
@@ -98,7 +109,7 @@ impl<V: Clone + 'static> CacheService<V> {
         }
         let config = CacheConfig::process(properties).map_err(|e| e.0)?;
         let cache = BoxCacheProvider::new(name, config, self.free_memory_percent, now)?;
-        let handle = Rc::new(RefCell::new(cache));
+        let handle = Arc::new(Mutex::new(cache));
         self.caches.push((CacheKey::new(name), handle.clone()));
         Ok(handle)
     }
@@ -136,7 +147,7 @@ impl<V: Clone + 'static> CacheService<V> {
         match self.caches.iter().position(|(k, _)| *k == key) {
             Some(i) => {
                 let (_, cache) = self.caches.remove(i);
-                cache.borrow_mut().shutdown();
+                cache.locked().shutdown();
                 true
             }
             None => false,
@@ -146,7 +157,7 @@ impl<V: Clone + 'static> CacheService<V> {
     /// Empties every cache. A failing cache does not stop the others, matching BoxLang.
     pub fn clear_all_caches(&self) {
         for (_, cache) in &self.caches {
-            cache.borrow_mut().clear_all(None);
+            cache.locked().clear_all(None);
         }
     }
 
@@ -158,7 +169,7 @@ impl<V: Clone + 'static> CacheService<V> {
     pub fn reap_all_caches(&self, now: DateTime<Utc>) -> Result<(), String> {
         let mut first = Ok(());
         for (_, cache) in &self.caches {
-            let result = cache.borrow_mut().reap(now);
+            let result = cache.locked().reap(now);
             first = first.and(result);
         }
         first
@@ -167,7 +178,7 @@ impl<V: Clone + 'static> CacheService<V> {
     /// Shuts every cache down and unregisters them all, `default` included.
     pub fn remove_all_caches(&mut self) {
         for (_, cache) in self.caches.drain(..) {
-            cache.borrow_mut().shutdown();
+            cache.locked().shutdown();
         }
     }
 
@@ -199,19 +210,19 @@ mod tests {
         names.sort();
         assert_eq!(names, ["bxCodeSnippets", "bxHttpClients", "bxRegex", "bxSessions", "default"]);
         assert!(svc.has_cache("DEFAULT") && !svc.has_cache("svc_missing"));
-        assert_eq!(svc.default_cache().borrow().name(), "default");
+        assert_eq!(svc.default_cache().locked().name(), "default");
         assert_eq!(svc.registered_providers(), ["BoxCacheProvider"]);
         assert!(svc.has_provider("boxcacheprovider") && !svc.has_provider("Nope"));
 
         let one = svc.create_cache("svc_one", "BoxCacheProvider", &props(&[("maxObjects", "11")]), t()).unwrap();
-        assert_eq!(one.borrow().config().int("maxObjects"), Some(11));
+        assert_eq!(one.locked().config().int("maxObjects"), Some(11));
         assert_eq!(
             svc.create_cache("svc_one", "BoxCacheProvider", &props(&[("maxObjects", "12")]), t()).err().unwrap(),
             "Cache [svc_one] already exists."
         );
         let again = svc.create_cache_if_absent("svc_one", "BoxCacheProvider", &props(&[("maxObjects", "13")]), t()).unwrap();
-        assert_eq!(again.borrow().config().int("maxObjects"), Some(11));
-        assert_eq!(svc.create_default_cache("svc_three", t()).unwrap().borrow().config().int("maxObjects"), Some(1000));
+        assert_eq!(again.locked().config().int("maxObjects"), Some(11));
+        assert_eq!(svc.create_default_cache("svc_three", t()).unwrap().locked().config().int("maxObjects"), Some(1000));
         assert_eq!(
             svc.create_cache("svc_bad", "NoSuchProvider", &[], t()).err().unwrap(),
             "No cache provider with the name [NoSuchProvider] is registered."
@@ -223,12 +234,12 @@ mod tests {
     fn shutdown_clear_and_remove() {
         let mut svc = CacheService::<i32>::new(None, t());
         let c = svc.create_default_cache("two", t()).unwrap();
-        c.borrow_mut().set("k", 1, 0, None, None, t()).unwrap();
+        c.locked().set("k", 1, 0, None, None, t()).unwrap();
         svc.clear_all_caches();
-        assert_eq!(c.borrow().size(None), 0);
+        assert_eq!(c.locked().size(None), 0);
         assert!(svc.shutdown_cache("TWO"));
         assert!(!svc.has_cache("two") && !svc.shutdown_cache("two"));
-        assert!(!c.borrow().is_enabled());
+        assert!(!c.locked().is_enabled());
         svc.remove_all_caches();
         assert!(svc.registered_caches().is_empty());
     }
