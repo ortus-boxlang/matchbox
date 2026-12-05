@@ -56,6 +56,30 @@ So a cached value has one of two forms, chosen by the runtime mode:
 
 In portable mode a value that cannot be copied (closure, class instance, native handle) is rejected on `set` with a clear error. It fails loudly and does not give a per-worker miss.
 
+### The question in plain terms (decision pending)
+
+A cache holds values such as structs, arrays and objects. In BoxLang:
+
+```
+cache().set( "user", user )
+user.name = "Ana"            // changes the object the cache holds, too
+cache().get( "user" )        // returns the very same object, name is "Ana"
+```
+
+MatchBox keeps each value in the memory of one VM. The command line tool, the browser, ESP32 and Lambda each run one VM, so there is no question there: the cache behaves exactly like BoxLang.
+
+The server is different. It runs several workers, and each worker is its own VM with its own memory. One worker cannot touch another worker's values. There are two ways to give the server a cache:
+
+| | A. One shared cache (recommended) | B. One cache per worker |
+| --- | --- | --- |
+| A request on worker 1 stores a value | Worker 2 sees it | Worker 2 does not see it |
+| `clearAll()` | Clears it for everyone | Clears it on one worker only |
+| What `get` returns | A copy. Changing the copy does not change the cache unless you `set` it again | The same object, as in BoxLang |
+| Values that cannot be copied (closures, class instances) | `set` fails with a clear error | Works |
+| Risk | Code that relies on changing a cached object in place breaks | The same request gives a hit or a miss depending on which worker answers it |
+
+Recommendation: A. A cache that answers differently depending on which worker handled the request is worse than a cache that returns copies, and most cached values are plain data (strings, structs, query results). Status: waiting for the project owner to choose.
+
 ## Module layout
 
 New module `crates/matchbox-vm/src/cache/` (no OS or JVM assumptions, so it builds for WASM and ESP32). The BIFs stay in `bifs/cache.rs`.
