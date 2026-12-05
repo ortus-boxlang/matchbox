@@ -157,7 +157,7 @@ function arrayDelete(array, value, scope = "one") {
         var i = len(array);
         while (i >= 1) {
             if (_arrayValueEquals(array[i], value)) {
-                arrayDeleteAt(array, i);
+                _arrayRemoveAt(array, i);
                 removed = true;
             }
             i = i - 1;
@@ -165,7 +165,7 @@ function arrayDelete(array, value, scope = "one") {
     } else {
         var index = arrayFind(array, value);
         if (index > 0) {
-            arrayDeleteAt(array, index);
+            _arrayRemoveAt(array, index);
             removed = true;
         }
     }
@@ -277,7 +277,7 @@ function arrayDeleteNoCase(array, value, scope = "one") {
         var i = len(array);
         while (i >= 1) {
             if (_arrayValueEqualsNoCase(array[i], value)) {
-                arrayDeleteAt(array, i);
+                _arrayRemoveAt(array, i);
                 removed = true;
             }
             i = i - 1;
@@ -285,7 +285,7 @@ function arrayDeleteNoCase(array, value, scope = "one") {
     } else {
         var index = arrayFindNoCase(array, value);
         if (index > 0) {
-            arrayDeleteAt(array, index);
+            _arrayRemoveAt(array, index);
             removed = true;
         }
     }
@@ -397,7 +397,7 @@ function arrayShift(array, defaultValue) {
         throw "arrayShift() cannot shift an empty array";
     }
     var value = array[1];
-    arrayDeleteAt(array, 1);
+    _arrayRemoveAt(array, 1);
     return value;
 }
 
@@ -735,7 +735,7 @@ function arraySplice(array, index, deleteCount = 0, replacements) {
     for (var d = 0; d < dc; d++) {
         if (start <= len(array)) {
             arrayAppend(removed, array[start]);
-            arrayDeleteAt(array, start);
+            _arrayRemoveAt(array, start);
         }
     }
     if (!isNull(replacements)) {

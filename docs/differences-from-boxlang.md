@@ -91,7 +91,7 @@ These BoxLang language features exist in the JVM runtime but are not yet availab
 | `include` / `import` multi-file | ⚠️ Partial | `import` works for classes; `include` not fully supported |
 | Switch / match statements | ❌ | Use `if/else if` chains |
 | `cfhttp` / HTTP component syntax | ❌ | Use the native [`http()` BIF](http.md) instead |
-| Template / tag syntax | ❌ | Script syntax only |
+| Template / tag syntax (`.bxm`) | ⚠️ Partial | `bx:set`, `bx:output`, `bx:if`, `bx:loop`, `bx:switch`, `bx:try`, `bx:function` and `bx:include` work, and `matchbox-server` hosts `.bxm` apps. `bx:savecontent` and custom `<bx:_name />` components are not available yet |
 | Query of Queries | ❌ | No database layer |
 | Component (`cfc`) files | ❌ | Use `.bxs` class files |
 | ORM / Hibernate | ❌ | No persistence layer |
@@ -100,14 +100,28 @@ These BoxLang language features exist in the JVM runtime but are not yet availab
 
 ---
 
-## Change Listeners
+## Change Listeners and `$bx`
 
-- `registerChangeListener()` works on **structs**, **arrays** and a class's **`variables` scope**. Queries are not supported (BoxLang does not support them either).
-- Call it as a member function: `data.registerChangeListener( listener )` or `data.registerChangeListener( "key", listener )`, and `variables.registerChangeListener( ... )` inside a class. The `data.$bx.registerChangeListener()` form is not available.
-- The listener receives the key as a plain string (a 1-based index for arrays), not a `Key` object. Class `variables` keys are lower case.
+Every struct, array, class instance and class `variables` scope has a `$bx` metadata object, as on the JVM:
+`value.$bx.meta`, `value.$bx.$class.getName()`, `value.$bx.getTarget()`,
+`value.$bx.registerChangeListener( [key], listener )` and `value.$bx.removeChangeListener( key )`. The same
+script runs on both runtimes. There is no `value.registerChangeListener()` shortcut, because BoxLang does not have one.
+
+```javascript
+data = {};
+data.$bx.registerChangeListener( ( key, newValue, oldValue, target ) => newValue );
+```
+
+- Listeners work on **structs**, **arrays** and a class's **`variables` scope** (`variables.$bx.registerChangeListener( ... )`). `this`, class instances and queries are not supported (BoxLang does not support them either).
+- One listener per key: registering again for the same key replaces it. A listener for the exact key wins over the catch-all listener, which is only the fallback.
+- The listener receives the key as a plain string (a 1-based index for arrays), not a `Key` object, and its return value is stored. Class `variables` keys are lower case.
+- Array listeners fire for `arrayAppend()`, `arrayPrepend()`, `arrayInsertAt()`, index assignment and `arrayDeleteAt()`, as on the JVM. `arrayClear()`, `arrayPop()` and other removals do not notify. `arrayDeleteAt()` notifies after the removal, with the element that moved into that index as the old value.
 - A listener on a value does not see changes made inside a nested struct or array. Register listeners on the nested value too.
 - A bare `x = 1` inside a class function is a local variable, as in BoxLang, so it does not fire the class listener. Use `variables.x = 1`.
 - A value with a listener is kept alive for the lifetime of the VM.
+- `$bx.$class` returns an object with `getName()`, `getSimpleName()` and `toString()` instead of a Java class.
+- `$bx.meta` of a class instance has the BoxLang field names (`name`, `fullname`, `simpleName`, `type`, `extends`, `implements`, `functions`, `properties`, `annotations`, `documentation`, `path`, ...). MatchBox does not keep property declarations, annotations, documentation or the source path, so `properties` is an empty array, `annotations` and `documentation` are empty structs, and `path` is an empty string. Function parameters report type `any`.
+- Other `$bx` types (functions, queries, ranges, sets, dates) are not implemented yet.
 
 ## Scoping Differences
 

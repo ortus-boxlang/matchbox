@@ -5,7 +5,7 @@ function check( cond, msg ) {
 
 log = [];
 s = { a: 1 };
-s.registerChangeListener( ( key, newValue, oldValue, target ) => {
+s.$bx.registerChangeListener( ( key, newValue, oldValue, target ) => {
     log.append( key & ":" & ( isNull( oldValue ) ? "" : oldValue ) & "->" & ( isNull( newValue ) ? "" : newValue ) );
     return newValue;
 } );
@@ -26,14 +26,14 @@ check( s.a == 5, "stored value" );
 
 // Returned value is what gets stored
 t = { n: 0 };
-t.registerChangeListener( ( key, newValue, oldValue, target ) => newValue * 2 );
+t.$bx.registerChangeListener( ( key, newValue, oldValue, target ) => newValue * 2 );
 t.n = 21;
 check( t.n == 42, "listener return value is stored, got " & t.n );
 
 // Key filter only fires for that key
 hits = [];
 u = { x: 1, y: 1 };
-u.registerChangeListener( "x", ( key, newValue, oldValue, target ) => {
+u.$bx.registerChangeListener( "x", ( key, newValue, oldValue, target ) => {
     hits.append( key );
     return newValue;
 } );
