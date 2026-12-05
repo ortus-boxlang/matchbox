@@ -1017,7 +1017,15 @@ fn cache_of<V: CacheValue>(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
     };
     V::service().locked().reap_due_caches(now());
     announce_all_events::<V>(vm)?;
-    let found = V::service().locked().get_cache(&name);
+    // An application's own cache wins over a global one of the same name.
+    let found = {
+        let service = V::service();
+        let service = service.locked();
+        match application_name(vm) {
+            Some(app) if service.has_cache(&format!("{app}:{name}")) => service.get_cache(&format!("{app}:{name}")),
+            _ => service.get_cache(&name),
+        }
+    };
     match found {
         Ok(handle) => Ok(object(vm, CacheObject::<V> { cache: handle })),
         Err(_) => Err(missing_cache::<V>(vm, &name)),
@@ -1098,6 +1106,18 @@ impl<V: CacheValue> ServiceObject<V> {
         vm.announce(event, data)
     }
 
+    /// Shuts a cache down and unregisters it, announcing each step. Nothing happens for an unknown name.
+    fn shutdown_named(vm: &mut dyn BxVM, cache_name: &str) -> Result<(), String> {
+        let svc = V::service();
+        let Ok(cache) = svc.locked().get_cache(cache_name) else { return Ok(()) };
+        Self::announce(vm, "beforeCacheShutdown", Some(&cache), None)?;
+        cache.locked().shutdown();
+        Self::announce(vm, "afterCacheShutdown", Some(&cache), None)?;
+        Self::announce(vm, "beforeCacheRemoval", Some(&cache), None)?;
+        svc.locked().shutdown_cache(cache_name);
+        Self::announce(vm, "afterCacheRemoval", None, Some(cache_name))
+    }
+
     /// Runs one method of the service object.
     fn dispatch(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
         let svc = V::service();
@@ -1141,13 +1161,7 @@ impl<V: CacheValue> ServiceObject<V> {
             }
             "shutdowncache" => {
                 let cache_name = text(vm, 0);
-                let Ok(cache) = svc.locked().get_cache(&cache_name) else { return Ok(BxValue::new_null()) };
-                Self::announce(vm, "beforeCacheShutdown", Some(&cache), None)?;
-                cache.locked().shutdown();
-                Self::announce(vm, "afterCacheShutdown", Some(&cache), None)?;
-                Self::announce(vm, "beforeCacheRemoval", Some(&cache), None)?;
-                svc.locked().shutdown_cache(&cache_name);
-                Self::announce(vm, "afterCacheRemoval", None, Some(&cache_name))?;
+                Self::shutdown_named(vm, &cache_name)?;
                 Ok(BxValue::new_null())
             }
             "clearallcaches" => {
@@ -1167,6 +1181,96 @@ impl<V: CacheValue> ServiceObject<V> {
     }
 }
 
+// ----------------------------------------------------------------------------
+// Application caches
+// ----------------------------------------------------------------------------
+
+/// VM global that holds the name of the application the program runs in.
+const APPLICATION_NAME: &str = "__mb_application_name";
+
+/// The name of the application this VM runs, when it runs in one.
+fn application_name(vm: &dyn BxVM) -> Option<String> {
+    let value = vm.get_global_value(APPLICATION_NAME)?;
+    (!value.is_null()).then(|| vm.to_string(value))
+}
+
+/// Reads the `caches` an application declares: names and their `provider` and `properties`.
+fn declared_caches(vm: &dyn BxVM, caches: Option<BxValue>) -> Result<Vec<(String, String, Vec<(String, String)>)>, String> {
+    let Some(caches) = caches.filter(|c| !c.is_null()) else { return Ok(Vec::new()) };
+    let id = caches.as_gc_id().filter(|_| vm.is_struct_value(caches)).ok_or("The application's caches setting must be a struct")?;
+    let mut declared = Vec::new();
+    for name in vm.struct_key_array(id) {
+        let definition = vm.struct_get(id, &name);
+        let def_id = definition.as_gc_id().filter(|_| vm.is_struct_value(definition)).ok_or_else(|| format!("The definition of the cache [{name}] must be a struct"))?;
+        let provider = Some(vm.struct_get(def_id, "provider")).filter(|p| !p.is_null()).map_or("BoxCacheProvider".to_string(), |p| vm.to_string(p));
+        let properties = properties_arg(vm, Some(&vm.struct_get(def_id, "properties")))?;
+        declared.push((name, provider, properties));
+    }
+    Ok(declared)
+}
+
+/// Creates the caches an application declares, named `<application>:<cache>`, and makes `cache()`
+/// look there first. A cache that already exists is kept.
+fn application_start_of<V: CacheValue>(vm: &mut dyn BxVM, app: &str, caches: Option<BxValue>) -> Result<(), String> {
+    for (name, provider, properties) in declared_caches(vm, caches)? {
+        let full = format!("{app}:{name}");
+        let existed = V::service().locked().has_cache(&full);
+        let created = V::service().locked().create_cache_if_absent(&full, &provider, &properties, now())?;
+        if !existed {
+            ServiceObject::<V>::announce(vm, "afterCacheRegistration", Some(&created), None)?;
+        }
+    }
+    announce_all_events::<V>(vm)
+}
+
+/// Shuts down the caches an application declared.
+fn application_end_of<V: CacheValue>(vm: &mut dyn BxVM, app: &str, caches: Option<BxValue>) -> Result<(), String> {
+    for (name, _, _) in declared_caches(vm, caches)? {
+        ServiceObject::<V>::shutdown_named(vm, &format!("{app}:{name}"))?;
+    }
+    announce_all_events::<V>(vm)
+}
+
+/// Tells the cache that this VM runs in the application `name`, without creating anything. A host
+/// that keeps globals per request calls this at the start of each request.
+pub fn set_application_name(vm: &mut dyn BxVM, name: &str) {
+    let value = string(vm, name);
+    vm.insert_global(APPLICATION_NAME.to_string(), value);
+}
+
+/// Tells the cache that this VM runs in the application `name`, and creates its declared caches.
+///
+/// # Errors
+///
+/// Fails when the `caches` setting is not a struct of struct definitions, or a cache cannot be created.
+pub fn application_start(vm: &mut dyn BxVM, name: &str, caches: Option<BxValue>) -> Result<(), String> {
+    set_application_name(vm, name);
+    if shared() { application_start_of::<PortableValue>(vm, name, caches) } else { application_start_of::<Held>(vm, name, caches) }
+}
+
+/// Shuts down the caches the application `name` declared.
+///
+/// # Errors
+///
+/// The errors of shutting a cache down.
+pub fn application_end(vm: &mut dyn BxVM, name: &str, caches: Option<BxValue>) -> Result<(), String> {
+    if shared() { application_end_of::<PortableValue>(vm, name, caches) } else { application_end_of::<Held>(vm, name, caches) }
+}
+
+/// `__bxCacheApplicationStart( name, caches )`, called by the application wrapper of a program.
+fn application_start_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().map(|a| vm.to_string(*a)).unwrap_or_default();
+    application_start(vm, &name, args.get(1).copied())?;
+    Ok(BxValue::new_null())
+}
+
+/// `__bxCacheApplicationEnd( name, caches )`.
+fn application_end_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().map(|a| vm.to_string(*a)).unwrap_or_default();
+    application_end(vm, &name, args.get(1).copied())?;
+    Ok(BxValue::new_null())
+}
+
 /// `cacheService()`.
 fn cache_service(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     Ok(if shared() {
@@ -1183,4 +1287,6 @@ pub fn register_cache_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("cacheNames".to_string(), NativeBif { func: cache_names, params: params![] });
     bifs.insert("cacheProviders".to_string(), NativeBif { func: cache_providers, params: params![] });
     bifs.insert("cacheService".to_string(), NativeBif { func: cache_service, params: params![] });
+    bifs.insert("__bxcacheapplicationstart".to_string(), NativeBif::positional(application_start_bif));
+    bifs.insert("__bxcacheapplicationend".to_string(), NativeBif::positional(application_end_bif));
 }

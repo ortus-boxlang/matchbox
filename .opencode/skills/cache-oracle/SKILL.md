@@ -40,6 +40,10 @@ The jar: `oracle.py fetch` downloads the published snapshot. A jar built from th
 - `getOrSet` reads the key twice on a miss (two misses are counted) and a stored null counts as a miss. Never hold a cache borrow while a callback runs: the supplier may use the same cache.
 - Values are stored by reference (`Rc<RootedValue>`). The server calls `share_caches_between_vms()` and then one process-wide cache holds `PortableValue` copies (`cache/portable.rs`; conversion in `bifs/cache.rs`). Both modes run the same code through the `CacheValue` trait. `MATCHBOX_CACHE_SHARED=1` turns the shared mode on for a script, which is how `cache_oracle_tests` runs every case a second time. Cases that depend on sharing objects (`14`, `15`) are listed in `NOT_SHARED`, and `tests/cache_oracle/shared/` holds what the shared mode prints instead (recorded from MatchBox, not BoxLang). Never hold a cache lock while a callback runs.
 
+## Application caches
+
+`this.caches` of an `Application.bx` creates `<app>:<cache>` caches (`application_start` in `bifs/cache.rs`, called by the CLI wrapper in `src/app_descriptor.rs` and by the server's `application.rs`). `cache()` reads the VM global `__mb_application_name` and prefers `<app>:<name>`. Cases that need an application live in `tests/cache_oracle/app/` next to their `Application.bx`.
+
 ## Events
 
 The provider cannot announce events (that needs the VM), so it records `CacheEvent`s in order and the glue announces them once the call is done (`announce_cache_events`). Listeners in a case are closures registered with `boxRegisterInterceptor( fn, state )`. Print the sorted data keys of each event: BoxLang's struct order is a hash order. `clearQuiet` and `setQuiet`-style calls record nothing.
@@ -54,4 +58,4 @@ BoxLang reaps from a timer thread. MatchBox reaps on use: `reap_if_due` runs at 
 
 ## Out of scope for a quick fix
 
-`JDBCStore`, events, `bx:cache` and application-scoped caches have their own tasks in the design doc.
+`JDBCStore`, `bx:cache`, and application caches in the Lambda and ESP32 runners have their own tasks in the design doc.

@@ -1,0 +1,19 @@
+// Caches declared by an application: named <application>:<cache>, found by cache(), shut down with the application.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+function msg( e ) { return reReplace( e.message, " ?(Valid|Available) (caches|providers) are:.*$", "" ); }
+p( "cache() is the application's default", cache().getName() );
+p( "its maxObjects", cache().getConfig().properties.maxObjects );
+p( "cache( 'default' )", cache( "default" ).getName() );
+p( "extra", cache( "extra" ).getName() );
+p( "extra defaultTimeout", cache( "extra" ).getConfig().properties.defaultTimeout );
+p( "extra store", cache( "extra" ).getConfig().properties.objectStore );
+p( "a global cache still resolves", cache( "bxSessions" ).getName() );
+p( "the service default is the global one", cacheService().getDefaultCache().getName() );
+p( "the service has the application caches", cacheService().hasCache( "cacheoracleapp:default" ) );
+p( "global default is separate", cacheService().getCache( "default" ).getConfig().properties.maxObjects );
+cache().set( "k", 1 );
+p( "stored in the application cache", cacheService().getCache( "cacheoracleapp:default" ).lookup( "k" ) );
+p( "not in the global one", cacheService().getCache( "default" ).lookup( "k" ) );
+p( "application cache names", ts( cacheNames().filter( ( n ) => n.startsWith( "cacheoracleapp:" ) ).sort( "text" ) ) );
+try { cache( "nothere" ); p( "missing", "returned" ); } catch ( any e ) { p( "missing", msg( e ) ); }

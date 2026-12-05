@@ -1,0 +1,10 @@
+class {
+	this.name = "cacheoracleapp";
+	this.caches = {
+		default : { properties : { maxObjects : 7 } },
+		extra   : { provider : "BoxCache", properties : { defaultTimeout : 99, objectStore : "BlackHoleStore" } }
+	};
+	function onApplicationEnd( application ) {
+		println( "caches at application end: " & cacheService().hasCache( "cacheoracleapp:default" ) & "/" & cacheService().hasCache( "cacheoracleapp:extra" ) );
+	}
+}

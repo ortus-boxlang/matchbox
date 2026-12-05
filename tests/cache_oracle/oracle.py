@@ -25,6 +25,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
 CASES = ROOT / "cases"
+APP_CASES = ROOT / "app"  # cases that run inside an application: the folder has an Application.bx
 EXPECTED = ROOT / "expected"
 BOXLANG_VERSION = "1.21.0-snapshot"
 JAR_URL = f"https://downloads.ortussolutions.com/ortussolutions/boxlang/{BOXLANG_VERSION}/boxlang-{BOXLANG_VERSION}.jar"
@@ -49,7 +50,7 @@ def fetch() -> int:
 
 def selected(filters: list[str]) -> list[pathlib.Path]:
     """The case files whose name contains one of the filters (all of them when there are none)."""
-    cases = sorted(CASES.glob("*.bxs"))
+    cases = sorted([*CASES.glob("*.bxs"), *APP_CASES.glob("*.bxs")], key=lambda c: c.stem)
     if filters:
         cases = [c for c in cases if any(f in c.stem for f in filters)]
     return cases

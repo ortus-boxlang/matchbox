@@ -35,14 +35,24 @@ fn passes(script: &std::path::Path, expected: &std::path::Path, shared: bool) ->
     out.status.success() && String::from_utf8_lossy(&out.stdout) == expected
 }
 
-/// The oracle cases, sorted.
+/// The oracle cases, sorted. Those in `app/` run inside the application next to them.
 fn case_names() -> Vec<String> {
-    let mut cases: Vec<String> = fs::read_dir(oracle_dir().join("cases"))
-        .expect("cases dir")
-        .filter_map(|e| e.ok()?.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+    let mut cases: Vec<String> = ["cases", "app"]
+        .iter()
+        .flat_map(|dir| fs::read_dir(oracle_dir().join(dir)).expect("cases dir"))
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            (path.extension()? == "bxs").then(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))?
+        })
         .collect();
     cases.sort();
     cases
+}
+
+/// The script of a case, in `cases/` or in `app/`.
+fn script_of(case: &str) -> std::path::PathBuf {
+    let plain = oracle_dir().join("cases").join(format!("{case}.bxs"));
+    if plain.exists() { plain } else { oracle_dir().join("app").join(format!("{case}.bxs")) }
 }
 
 #[test]
@@ -56,7 +66,7 @@ fn cache_oracle_cases_match_boxlang() {
         }
     }
     for case in &cases {
-        let script = oracle_dir().join("cases").join(format!("{case}.bxs"));
+        let script = script_of(case);
         let expected = oracle_dir().join("expected").join(format!("{case}.out"));
         match (passes(&script, &expected, false), pending.contains(case)) {
             (false, false) => problems.push(format!("{case}: fails, fix it or add it to pending.txt")),
@@ -76,7 +86,7 @@ fn shared_cache_matches_boxlang_except_where_copies_differ() {
     let pending = pending();
     let mut problems = Vec::new();
     for case in case_names().iter().filter(|c| !pending.contains(*c) && !NOT_SHARED.contains(&c.as_str())) {
-        let script = oracle_dir().join("cases").join(format!("{case}.bxs"));
+        let script = script_of(case);
         let expected = oracle_dir().join("expected").join(format!("{case}.out"));
         if !passes(&script, &expected, true) {
             problems.push(format!("{case}: differs from BoxLang when the cache is shared"));
