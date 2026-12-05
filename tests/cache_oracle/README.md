@@ -45,3 +45,7 @@ Found by this oracle and fixed upstream in BL-2843 (`clearAllCaches`), BL-2844 (
 ## Not covered yet
 
 Interception events (C8), the reaper's timing and `reapFrequency` (C7), JDBCStore, memory threshold eviction.
+
+## In `cargo test`
+
+`cargo test --test cache_oracle_tests` runs every case on MatchBox and compares it with `expected/`. Cases in `pending.txt` are known failures. The test fails when a pending case starts passing (remove it from the list) or when any other case fails, so progress only goes forward. The Rust unit tests for the cache core are in `crates/matchbox-vm/src/cache/` (`cargo test -p matchbox_vm cache`).
