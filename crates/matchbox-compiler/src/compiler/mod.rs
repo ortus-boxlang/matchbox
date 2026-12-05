@@ -167,6 +167,7 @@ impl Compiler {
         compiler.source_dependencies = Arc::clone(&self.source_dependencies);
         compiler.class_name = self.class_name.clone();
         compiler.root_dir = self.root_dir.clone();
+        compiler.source_dir = self.source_dir.clone();
         compiler
     }
 
@@ -599,6 +600,9 @@ impl Compiler {
                 }
                 self.end_scope();
                 Ok(())
+            }
+            StatementKind::Component { name, attributes, body } if name.starts_with('_') && name.len() > 1 => {
+                self.compile_custom_tag(&name[1..], attributes, body.as_deref(), stmt.line)
             }
             StatementKind::Component { name, attributes, body } if name.eq_ignore_ascii_case("savecontent") => {
                 self.compile_savecontent(attributes, body.as_deref(), stmt.line)
@@ -2978,6 +2982,89 @@ impl Compiler {
                 Ok(())
             }
         }
+    }
+
+    /// The template file for `<bx:_name />`: `name.bxm` (dots are directories) next to the calling template, then
+    /// through the mappings, as BoxLang's `findByName` does.
+    fn find_custom_tag(&self, name: &str) -> Option<PathBuf> {
+        let relative = name.replace('.', "/");
+        let current = self
+            .source_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut bases = vec![current.join(&relative)];
+        bases.extend(crate::mappings::candidates(&self.mappings, name));
+        for base in bases {
+            for extension in ["bxm", "bxs", "cfm"] {
+                let file = base.with_extension(extension);
+                if file.is_file() {
+                    return Some(file);
+                }
+            }
+        }
+        None
+    }
+
+    /// `<bx:_name attr="x">body</bx:_name>` runs the template `name.bxm` as a custom tag, like BoxLang: it sees
+    /// `attributes`, `caller` (the calling `variables` scope) and `thisComponent` (`executionMode`, `hasEndTag`,
+    /// `generatedContent`), has its own local variables, and runs once in `start` mode and, when the tag has a body
+    /// (a self-closing tag counts as an empty body), again in `end` mode. The template is compiled into a function.
+    fn compile_custom_tag(&mut self, name: &str, attributes: &[(Expression, Expression)], body: Option<&[Statement]>, line: u32) -> Result<()> {
+        let Some(file) = self.find_custom_tag(name) else {
+            bail!("Custom tag [{name}] not found: no {} template next to this one or in a mapping", format!("{}.bxm", name.replace('.', "/")))
+        };
+        self.source_dependencies.store(true, Ordering::Relaxed);
+        let source = fs::read_to_string(&file)?;
+        let source_path = file.to_string_lossy().to_string();
+        let ast = if file.extension().and_then(|extension| extension.to_str()) == Some("bxs") {
+            parser::parse(&source, Some(&source_path))?
+        } else {
+            parser::parse_bxm(&source, Some(&source_path))?
+        };
+        record_loaded_source(&ast);
+        let parameters: Vec<crate::ast::FunctionParam> = ["attributes", "caller", "thisComponent"]
+            .iter()
+            .map(|parameter| crate::ast::FunctionParam { name: (*parameter).to_string(), type_name: None, required: false, default_value: None })
+            .collect();
+
+        let previous_dir = self.source_dir.clone();
+        let previous_filename = self.chunk.filename.clone();
+        let previous_line = self.current_line;
+        self.source_dir = file.parent().map(|parent| parent.to_path_buf());
+        self.chunk.filename = source_path;
+        let tag = self.compile_function(&format!("customtag@{name}"), &parameters, &FunctionBody::Block(ast), AstFunctionModifiers::default(), FunctionKind::Udf);
+        self.source_dir = previous_dir;
+        self.chunk.filename = previous_filename;
+        self.current_line = previous_line;
+        let tag = tag?;
+
+        self.compile_expression(&Expression::new(ExpressionKind::Identifier("__mb_customtag".into()), line))?;
+        let tag = self.chunk.add_constant(Constant::CompiledFunction(tag));
+        self.chunk.emit1(op::CONSTANT, tag, line);
+        self.compile_expression(&Expression::new(ExpressionKind::Literal(Literal::Struct(attributes.to_vec())), line))?;
+        let body_function = self.compile_function(&format!("customtag-body@{line}@{}", self.chunk.code.len()), &[], &FunctionBody::Component(body.map(|statements| statements.to_vec()).unwrap_or_default()), AstFunctionModifiers::default(), FunctionKind::ComponentBody)?;
+        let body_function = self.chunk.add_constant(Constant::CompiledFunction(body_function));
+        self.chunk.emit1(op::CONSTANT, body_function, line);
+        self.compile_expression(&Expression::new(ExpressionKind::Identifier("variables".into()), line))?;
+        self.chunk.emit1(op::CALL, 4, line);
+        // Same early-exit handling as any component: `return` in the body leaves the caller.
+        self.chunk.emit0(op::DUP, line);
+        let early = self.chunk.add_constant(Constant::String(BoxString::new("isEarlyExit")));
+        self.chunk.emit2(op::INVOKE, early, 0, line);
+        let skip = self.chunk.code.len();
+        self.chunk.emit1(op::JUMP_IF_FALSE, 0, line);
+        self.chunk.emit0(op::POP, line);
+        if !self.is_component_body {
+            let value = self.chunk.add_constant(Constant::String(BoxString::new("returnValue")));
+            self.chunk.emit1(op::MEMBER, value, line);
+        }
+        self.chunk.emit0(op::RETURN, line);
+        let target = self.chunk.code.len();
+        self.chunk.code[skip] = op::JUMP_IF_FALSE as u32 | (((target - skip - 1) as u32) << 8);
+        self.chunk.emit0(op::POP, line);
+        self.chunk.emit0(op::POP, line);
+        Ok(())
     }
 
     /// One expression from source text, for names that are only known as attribute text.

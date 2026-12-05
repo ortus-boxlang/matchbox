@@ -1,0 +1,19 @@
+<bx:script>
+function expect( actual, expected, label ) {
+    if ( actual != expected ) { throw( "failed: " & label & " expected [" & expected & "] got [" & actual & "]" ); }
+}
+function flat( text ) { return replace( text, char( 10 ), "", "all" ); }
+</bx:script>
+<bx:savecontent variable="selfClosing"><bx:_ctag_panel title="T" x-on:click="go" /></bx:savecontent>
+<bx:script>
+expect( flat( selfClosing ), "[start:true:title,x-on:click][end:true:title,x-on:click]<>", "self closing tag runs start and end" );
+expect( fromTag, "set by tag", "caller scope is writable" );
+expect( isDefined( "tagLocal" ), false, "tag locals do not leak" );
+</bx:script>
+<bx:savecontent variable="withBody"><bx:_ctag_panel title="B">body <bx:output>#1 + 1#</bx:output></bx:_ctag_panel></bx:savecontent>
+<bx:script>
+expect( flat( withBody ), "[start:true:title][end:true:title]<body 2>", "body is captured into generatedContent" );
+</bx:script>
+<bx:script>mode = "start";</bx:script>
+<bx:savecontent variable="branches"><bx:if mode == "end">wrong<bx:elseif mode eq "start">right<bx:else>wrong</bx:if></bx:savecontent>
+<bx:script>expect( branches, "right", "bx:if keeps == and eq operators" );</bx:script>
