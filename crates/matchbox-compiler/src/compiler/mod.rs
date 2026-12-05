@@ -596,6 +596,9 @@ impl Compiler {
                 self.end_scope();
                 Ok(())
             }
+            StatementKind::Component { name, attributes, body } if name.eq_ignore_ascii_case("savecontent") => {
+                self.compile_savecontent(attributes, body.as_deref(), stmt.line)
+            }
             StatementKind::Component { name, .. } if name.eq_ignore_ascii_case("thread") => {
                 bail!("The thread component is not supported yet in MatchBox")
             }
@@ -2845,6 +2848,74 @@ impl Compiler {
         if let Some(value) = value { self.compile_expression(value)?; }
         else { let null = self.chunk.add_constant(Constant::Null); self.chunk.emit1(op::CONSTANT, null, line); }
         self.chunk.emit1(op::CALL, 2, line);
+        Ok(())
+    }
+
+    /// `savecontent variable="x" trim="true" append="false"`: run the body with its output captured and
+    /// store the text in `x`. Compiled as `x = __mb_savecontent( body, trim, append, previous )`.
+    fn compile_savecontent(&mut self, attributes: &[(Expression, Expression)], body: Option<&[Statement]>, line: u32) -> Result<()> {
+        let Some(body) = body else { bail!("The savecontent component requires a body") };
+        let attribute = |name: &str| {
+            attributes.iter().find_map(|(key, value)| match &key.kind {
+                ExpressionKind::Literal(Literal::String(parts)) => match parts.as_slice() {
+                    [StringPart::Text(text)] if text.eq_ignore_ascii_case(name) => Some(value),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
+        let text_of = |expression: &Expression| match &expression.kind {
+            ExpressionKind::Literal(Literal::String(parts)) => match parts.as_slice() {
+                [StringPart::Text(text)] => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(variable) = attribute("variable").and_then(text_of) else {
+            bail!("The savecontent component requires a literal variable attribute")
+        };
+        // `variables.html` and `local.html` name the same variable as `html` in a MatchBox script or function.
+        let name = match variable.split_once('.') {
+            Some((scope, rest)) if (scope.eq_ignore_ascii_case("variables") || scope.eq_ignore_ascii_case("local")) && !rest.contains('.') => rest.to_string(),
+            Some(_) => bail!("The savecontent variable [{variable}] must be a plain variable name"),
+            None => variable,
+        };
+        let append = attribute("append");
+
+        self.compile_expression(&Expression::new(ExpressionKind::Identifier("__mb_savecontent".into()), line))?;
+        let function = self.compile_function(&format!("savecontent@{line}@{}", self.chunk.code.len()), &[], &FunctionBody::Component(body.to_vec()), AstFunctionModifiers::default(), FunctionKind::ComponentBody)?;
+        let function = self.chunk.add_constant(Constant::CompiledFunction(function));
+        self.chunk.emit1(op::CONSTANT, function, line);
+        let false_constant = self.chunk.add_constant(Constant::Boolean(false));
+        match attribute("trim") {
+            Some(trim) => self.compile_expression(trim)?,
+            None => self.chunk.emit1(op::CONSTANT, false_constant, line),
+        }
+        match append {
+            Some(append) => self.compile_expression(append)?,
+            None => self.chunk.emit1(op::CONSTANT, false_constant, line),
+        }
+        // The previous value is only read when appending, so a plain savecontent never touches an undefined variable.
+        match append {
+            Some(_) => self.compile_expression(&Expression::new(ExpressionKind::Identifier(name.clone()), line))?,
+            None => {
+                let null = self.chunk.add_constant(Constant::Null);
+                self.chunk.emit1(op::CONSTANT, null, line);
+            }
+        }
+        self.chunk.emit1(op::CALL, 4, line);
+
+        let lower_name = name.to_lowercase();
+        if let Some(slot) = self.resolve_local(&name) {
+            self.chunk.emit1(op::SET_LOCAL_POP, slot as u32, line);
+        } else if self.is_class || self.is_function {
+            let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(lower_name.as_str())));
+            self.chunk.emit1(op::SET_PRIVATE, name_idx as u32, line);
+            self.chunk.emit0(op::POP, line);
+        } else {
+            let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(lower_name.as_str())));
+            self.chunk.emit1(op::SET_GLOBAL_POP, name_idx as u32, line);
+        }
         Ok(())
     }
 

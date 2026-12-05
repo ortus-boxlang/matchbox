@@ -214,6 +214,7 @@ pub fn register_all() -> HashMap<String, BxNativeFunction> {
     );
     bifs.insert("lock".to_string(), system::lock as BxNativeFunction);
     bifs.insert("__supercall".to_string(), system::super_call as BxNativeFunction);
+    bifs.insert("__mb_savecontent".to_string(), system::save_content as BxNativeFunction);
     bifs.insert("getbasetagdata".to_string(), system::get_base_tag_data as BxNativeFunction);
     bifs.insert("getbasetaglist".to_string(), system::get_base_tag_list as BxNativeFunction);
     bifs.insert("getbasetemplatepath".to_string(), system::get_base_template_path as BxNativeFunction);
