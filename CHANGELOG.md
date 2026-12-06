@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Test coverage for template attribute names that start with `@`, `:` or `.` (Alpine-style `@click.prevent`, `:class`, `.prop`) on custom tags. MatchBox already accepted them; BoxLang 1.20 does not yet (fixed by ortus-boxlang/boxlang#745)
 - `bx:savecontent` in templates and script: `variable` (any variable path such as `html`, `variables.html` or `data.page`, or a computed name), `trim`, `append`, and `return` inside the body (the output is discarded and the function returns), matching the BoxLang JVM
 - Custom tags in templates: `<bx:_name attr="x">body</bx:_name>` loads `name.bxm` (dots are directories) from the calling template's directory or a mapping, and runs it with `attributes`, `caller` and `thisComponent` (`executionMode`, `hasEndTag`, `generatedContent`) exactly like the BoxLang JVM: the tag runs in `start` mode, then `end` mode after the body is captured. Attribute names like `x-on:click` work
 - The `$bx` metadata convention, matching the BoxLang JVM: `value.$bx` on structs, arrays, class instances and class `variables` scopes, with `meta`, `$class` (an object with `getName()` and `getSimpleName()`), `getTarget()`, `registerChangeListener( [key], listener )` and `removeChangeListener( key )`. `$bx.meta` has the BoxLang field names for structs and for classes (name, functions with parameters, extends, implements, and so on). Class properties, annotations, documentation and the source path are not kept by MatchBox, so those fields are empty
