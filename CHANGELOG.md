@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Symbolic link support matching the BoxLang JVM (BL-2820): `fileIsSymlink( path )`, `fileReadSymlink( path, resolve )`, an `overwrite` argument on `fileCreateSymlink()` (which now returns the link path), `isLink` and `linkTarget` keys on `fileInfo()` (the `is_symlink` and `target` keys remain as aliases), `isLink` and `linkTarget` columns in the `directoryList()` query, and a `followLinks` argument (default false) on `directoryList()`, `directoryCopy()` and `directoryDelete()`. `directoryCopy()` now copies links as links
 
 ### Fixed
+- `Class::function()` works on module classes (`bxModules.greeter.models.Counter::twice( 4 )`, or through an import), under `--module` and the app server. Before, it failed to compile
 - `Class::function()` works on a class file, through an import, an import alias or a dotted path (`core.Color::named()`), as in BoxLang. Before, the class resolved to null. A class file that names itself (`new C()` or `C::f()` inside `C.bx`) no longer loads itself again
 - A class resolves a short name in `new Name()` relative to its own folder (a sibling class, or itself), as BoxLang does. Before, it failed with "Can only instantiate classes."
 
