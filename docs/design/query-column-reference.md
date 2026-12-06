@@ -67,3 +67,30 @@ Not in this change: `bx:loop query` (MatchBox has no query loop yet), `queryNull
 5. Check script run on BoxLang 1.21 snapshot and MatchBox, same output.
 6. Tests in `tests/scripts`, registered in `tests/integration_tests.rs`. Run the compat suite before and after.
 7. Rustdoc on every touched item, `CHANGELOG.md` Unreleased entry, matchbox-docs `docs/reference/language/query-and-data.md`.
+
+## Follow-up: parity audit against BoxLang 1.21
+
+The first run of `chk/t.bxs` on BoxLang 1.21 and MatchBox found four differences. Parity is the goal, so each is fixed.
+
+| Case | BoxLang 1.21 | Fix |
+| --- | --- | --- |
+| `q.a[ 9 ]` and `q.a` on an empty query | empty string, no error | return `""` (`allowAccessToNonExistentRows` is on by default) |
+| row after `break`/`return`/`throw` in `for ( r in q )` | back to 1 | restore the row when the loop is left, not only when it runs out |
+| `arrayLen( q["a"] )`, `jsonSerialize( q["a"] )` | whole column | compile bracket access as the first argument of an `array*` function or `jsonSerialize` to the column array |
+
+### queryExecute
+
+BoxLang's `queryExecute( sql, params, options )` (`QueryExecute`, `QueryOptions`, `PendingQuery`, `ExecutedQuery`):
+
+- Options: `cache`, `cacheKey`, `cacheTimeout`, `cacheLastAccessTimeout`, `cacheProvider`, `columnKey`, `datasource`, `dbtype`, `fetchSize`, `maxRows`, `password`, `username`, `result`, `returnType` (`query`, `array` of structs, `struct` of structs with `columnKey`), `timeout`, `transformer` (closure, class with `transform( query, metadata )`, or a name registered in `this.queryTransformers`). Application defaults come from `this.queryOptions`.
+- Listeners (interceptor states): `onQueryBuild`, `preQueryExecute`, `postQueryExecute`, `onQueryExecuteError`. `onJSONQuerySerialize` fires when a query is serialized.
+- Results: every `returnType` reads the same cells, so `q.col` on a `query` result is the current row, an `array` result is an array of structs and a `struct` result is keyed by `columnKey`.
+
+MatchBox already has the options and `transformer` (`bifs/datasource.rs`). It has no interceptor events for queries and no `this.queryOptions` or `this.queryTransformers`.
+
+### Tasks
+
+1. Column reads: out-of-range and empty-query reads give `""`, the row is restored on loop exit, the bracket form works for array BIFs. Add each to `tests/scripts/datasource_query_column_reference.bxs`. The test that asserts "row out of range throws" is wrong and is corrected.
+2. Audit `queryExecute` on SQLite with one script run on BoxLang 1.21 and MatchBox: every `returnType`, `columnKey`, `maxRows`, `result`, `cache*`, `transformer` (closure, class, registered name), `this.queryOptions`, and the listeners with the data each receives. List the differences in this file.
+3. Fix the differences, with tests in `tests/scripts`.
+4. CHANGELOG entry and the matchbox-docs page, with the audit table.
