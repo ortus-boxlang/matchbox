@@ -1,20 +1,19 @@
 # JDBCStore and the database modules
 
-Status: design, no code. Part of the cache parity work (`docs/design/cache-parity.md`, task C6).
-Goal: `objectStore: "JDBCStore"` works in MatchBox like in BoxLang, and every Ortus database module has a MatchBox backend.
+Status: design, hybrid approach agreed. Part of the cache parity work (`docs/design/cache-parity.md`, task C6).
+Goal: `objectStore: "JDBCStore"` works in MatchBox like in BoxLang, and MySQL, MariaDB, SQL Server, PostgreSQL and SQLite work natively with the settings of their Ortus modules.
 
 ## Decisions
 
 1. **Scope.** SQLite, PostgreSQL, MySQL, MariaDB, SQL Server and Oracle. Derby and HyperSQL are Java-only databases, so `bx-derby` and `bx-hypersql` are skipped and not touched.
-2. **SQLite and PostgreSQL stay built into `matchbox_vm`.** `queryExecute` keeps working with no module. Their modules (`bx-sqlite`, `bx-postgresql`) get a MatchBox backend that registers the same drivers under the same names, so one install story holds for every database.
-3. **Oracle needs the Oracle client libraries at run time.** The backend says so in its error when they are missing, and the module docs list it.
+2. **Built-in drivers, no plugin.** SQLite and PostgreSQL already live in `matchbox_vm`. MySQL, MariaDB (one `mysql` crate serves both) and SQL Server (`tiberius`) join them behind Cargo features, `bif-mysql` and `bif-mssql`, on by default in release builds. `queryExecute` and `JDBCStore` work with no module installed.
+3. **Oracle is a module only if asked for.** It needs the Oracle client libraries at run time, so it does not ship built in. The plugin SDK `matchbox.datasource.v1` capability is off the critical path and is not built now.
 4. **Native only.** No database driver in WebAssembly or on ESP32. `JDBCStore` there fails with a message that names the platform, like `FileSystemStore`.
 
 ## What exists
 
 - `matchbox_vm::datasource`: `DbDriver { name(), execute( sql, params ) -> QueryResult }`, a process-wide registry of drivers by datasource name, and built-in SQLite and PostgreSQL drivers.
 - Datasources are read from `matchbox.toml` (`[datasources.name] driver = "..."`) by `register_datasources_from_config`. An unknown driver name is skipped with a warning.
-- Dual modules (`bx-toml`, `bx-yaml`, `bx-image`) ship a native plugin under `native/`. The plugin SDK has no way to register a database driver.
 
 ## What a database module is, and what MatchBox does instead
 
@@ -38,94 +37,58 @@ The class builds a JDBC URL from those settings (`jdbc:mysql://host:3306/db?...`
 
 Not everything maps. Client-side load balancing and replication (`protocol` on MySQL and MariaDB) and Kerberos on Oracle are driver features, not protocol features, and the Rust clients do not have them. Those modules document the difference.
 
-## J1: a datasource capability in the plugin SDK
+## H1: `JDBCStore`
 
-New additive capability `matchbox.datasource.v1` (ABI major stays 1). The plugin hands the host a driver table; the host calls it, which is the other direction from the other capabilities, so values cross as text and bytes only, never as BoxLang values.
+`cache/jdbc_store.rs`, an `ObjectStore` over an `Arc<dyn DbDriver>`. Properties as BoxLang: `datasource`, `table` (default `boxlang_cache`), `autoCreate` (default true). It holds copies, like `FileSystemStore`, so values go through `Persist` and are stored as bytes. Keys are stored lower case in a unique column, the entry's own spelling next to it. Counters are written back on `get`, like `FileSystemStore` after BL-2848.
 
-```rust
-/// What a plugin registers for one database engine.
-pub struct DriverV1 {
-    /// Opens a connection pool from the datasource settings (JSON). Writes an opaque handle.
-    pub open: unsafe extern "C" fn( config: Text, handle: *mut *mut c_void, error: *mut Owned ) -> i32,
-    /// Runs one statement. `params` is a JSON array, the result a JSON document, both described below.
-    pub execute: unsafe extern "C" fn( handle: *mut c_void, sql: Text, params: Text, result: *mut Owned, error: *mut Owned ) -> i32,
-    /// Closes the pool.
-    pub close: unsafe extern "C" fn( handle: *mut c_void ),
-    /// Frees an `Owned` buffer the plugin returned.
-    pub free: unsafe extern "C" fn( Owned ),
-}
-// host side, available through the capability table
-register_driver( context, name: Text, driver: *const DriverV1 ) -> i32
-```
+A `Dialect` enum, chosen from the driver `name()`, carries what differs per engine:
 
-Safe Rust API in `matchbox-plugin-sdk` so a module writes no `unsafe`:
+| Need | SQLite | PostgreSQL | MySQL, MariaDB | SQL Server |
+| --- | --- | --- | --- | --- |
+| create table if missing | `IF NOT EXISTS` | `IF NOT EXISTS` | `IF NOT EXISTS` | `IF OBJECT_ID` check |
+| upsert | `ON CONFLICT DO UPDATE` | `ON CONFLICT DO UPDATE` | `ON DUPLICATE KEY UPDATE` | `MERGE` |
+| bytes column | `BLOB` | `BYTEA` | `LONGBLOB` | `VARBINARY(MAX)` |
+| evict `n` rows in policy order | `DELETE ... IN (SELECT ... ORDER BY ... LIMIT n)` | same | derived table | `DELETE TOP (n)` through a CTE |
 
-```rust
-pub trait Driver: Send + Sync + Sized {
-    fn open( config: &DatasourceSettings ) -> Result<Self, String>;
-    fn execute( &self, sql: &str, params: &[Param] ) -> Result<QueryResult, String>;
-}
-// in the plugin's init function
-datasource::register::<MySqlDriver>( &api, "mysql" )?;
-```
+Tested in the oracle with a `JDBCStore` case on both engines, each against its own SQLite database. Other dialects get unit tests of the SQL text, and live tests where a database is available.
 
-Wire format, text only so it never depends on a layout:
+## H2: built-in MySQL, MariaDB and SQL Server drivers
 
-- Settings: `{ "driver", "host", "port", "database", "username", "password", "maxConnections", "properties": { ... } }`.
-- Params: `[ null, true, 7, 1.5, "text", { "bytes": "<base64>" } ]`.
-- Result: `{ "columns": [ { "name", "type" } ], "rows": [ [ ... ] ], "affected": 0 }`, bytes as `{ "bytes": "<base64>" }`.
+Files: `datasource/drivers/mysql.rs` (names `mysql` and `mariadb`) and `datasource/drivers/mssql.rs`. Both implement `DbDriver`, are wired into `datasourceRegister` and `register_datasources_from_config`, and map to `QueryColumnType` like the PostgreSQL driver. The error for an unknown driver lists all names.
 
-Host side: `ModuleDriver` implements `DbDriver` by calling the table, so `queryExecute`, `JDBCStore` and everything else see one trait. A driver must be `Send + Sync` because the shared server cache calls it from any thread.
+Settings and defaults mirror the Java module classes:
 
-Selecting a driver: `register_datasources_from_config` looks up a registered driver factory by the `driver` name when the name is not built in. Plugins are loaded before datasources are registered.
+| | MySQL | MariaDB | SQL Server |
+| --- | --- | --- | --- |
+| `driver` | `mysql` | `mariadb` | `mssql` |
+| port | 3306 | 3306 | 1433 |
+| required | `database` | `database` | `database` |
+| extras | tuning defaults mapped to client options (statement cache 250, batch rewrite) | same | `instanceName`, `trustServerCertificate` default true |
+| unsupported | `protocol=loadbalance` or `replication` fails with a clear message | `failover`, `loadbalance`, `replication`, `sequential` the same | none |
 
-## J2: `JDBCStore`
+Messages match the modules (`The database property is required for the MySQL JDBC Driver`). SQL Server `@name=?` procedure parameters and generated keys as a result set are checked against the module and added if the protocol allows. Blocking clients only: `tiberius` is async, so the driver owns a small current-thread runtime per pool and blocks on it. Live tests need a database, so they are gated on an environment variable and run in CI with service containers.
 
-`cache/jdbc_store.rs`, an `ObjectStore` over an `Arc<dyn DbDriver>`. Properties as BoxLang: `datasource`, `table` (default `boxlang_cache`), `autoCreate` (default true). It holds copies, like `FileSystemStore`, so values go through `Persist` and are stored as bytes.
+## H3: module pull requests
 
-A `Dialect` enum carries what differs per engine:
-
-| Need | SQLite | PostgreSQL | MySQL, MariaDB | SQL Server | Oracle |
-| --- | --- | --- | --- | --- | --- |
-| create table if missing | `IF NOT EXISTS` | `IF NOT EXISTS` | `IF NOT EXISTS` | `IF OBJECT_ID` check | catch `ORA-00955` |
-| upsert | `ON CONFLICT DO UPDATE` | `ON CONFLICT DO UPDATE` | `ON DUPLICATE KEY UPDATE` | `MERGE` | `MERGE` |
-| bytes column | `BLOB` | `BYTEA` | `LONGBLOB` | `VARBINARY(MAX)` | `BLOB` |
-| evict `n` rows in policy order | `DELETE ... IN (SELECT ... ORDER BY ... LIMIT n)` | same | derived table (MySQL cannot select from the target) | `DELETE TOP (n)` through a CTE | `FETCH FIRST n ROWS ONLY` |
-
-Keys are stored lower case in a unique column (`objectKey`), the entry's own spelling next to it. Counters are written back on `get`, like `FileSystemStore` after BL-2848.
-
-Tested against SQLite in the oracle (a `JDBCStore` case that runs on both engines, each with its own database). The other dialects get unit tests of the SQL text, and live tests where a database is available (CI of each module).
-
-## J3: the module backends
-
-One pull request per repository. A dual module adds the layout `bx-toml` has: `native/Cargo.toml` and sources, `native/package.bxs` that builds or takes a prebuilt library per target, a `matchboxTargets` task in `build.gradle`, `native/` tests, the `tests.yml` workflow that pins the MatchBox revision, and a readme section.
-
-| Module | MatchBox backend | Native code to add |
-| --- | --- | --- |
-| `bx-mysql` | `mysql` crate | driver, URL-free option building, tuning defaults mapped to the client's options |
-| `bx-mariadb` | the same crate, name `Mariadb` | driver with MariaDB's protocol list and defaults |
-| `bx-mssql` | `tiberius` | driver, `instanceName`, `trustServerCertificate`, `@name` procedure parameters |
-| `bx-oracle` | `oracle` (needs the Oracle client libraries) | driver, `serviceName` or `SID`, `ROWID` as text |
-| `bx-postgresql` | built in `postgres` driver | the module's settings and defaults applied, and its readme says MatchBox runs it natively |
-| `bx-sqlite` | built in `rusqlite` driver | `memory:name` shared databases and path normalization applied, readme the same |
-
-`bx-derby` and `bx-hypersql` are skipped.
-
-Two problems seen in the modules themselves, to be fixed in the same pull requests:
+One per repository: `bx-mysql`, `bx-mariadb`, `bx-postgresql`, `bx-sqlite`, `bx-mssql`, `bx-oracle`. Each gets a readme section that says MatchBox runs the module natively with the same settings, and the settings table aligned with the built-in driver. `bx-oracle` says Oracle is not built in and why. Bug fixes in the same pull requests:
 
 - `bx-postgresql` sets `DEFAULT_PORT = "5430"`; PostgreSQL's default port is 5432.
 - `bx-mariadb` has a stale comment about Derby copied from another driver.
 
-A module backend needs the SDK capability of J1, so each module pull request pins the MatchBox revision that carries it, as `bx-toml` does with `MATCHBOX_REV`.
+`bx-derby` and `bx-hypersql` are skipped. Each pull request follows that repository's Jira and changelog convention.
+
+## H4: docs and skills
+
+Caching page (JDBCStore), a datasource page with the driver table, `differences-from-boxlang.md`, release notes, `CHANGELOG.md`, and the `cache-oracle` and add-bif style skills where they mention datasources.
 
 ## Order
 
-1. J1 (SDK capability and `ModuleDriver`), with a test plugin that wraps SQLite.
-2. J2 (`JDBCStore`) on SQLite, then the other dialects.
-3. J3 module PRs, `bx-sqlite` and `bx-postgresql` first, then MySQL and MariaDB, then SQL Server, then Oracle.
-4. Docs: Caching (JDBCStore), the module pages, `dual-modules.md`.
+1. H1 `JDBCStore` on SQLite and PostgreSQL dialects, oracle case, tests.
+2. H2 MySQL and MariaDB driver, then SQL Server driver, each with its dialect added to `JDBCStore`.
+3. H3 module pull requests.
+4. H4 docs, then the pull request for `bxrig`.
 
 ## Open questions
 
-- Does every module already have a `box.json` with `matchbox.artifacts` (the dual module pattern), or do some need the layout added? Checked per repository in J3.
-- Connection pooling: the pool belongs to the plugin (`maxConnections`). The host never sees connections.
+- Live test databases for MySQL, MariaDB and SQL Server in CI (service containers) versus local only.
+- Whether `tiberius` TLS needs `native-tls` or `rustls`; pick the one the workspace already uses.
