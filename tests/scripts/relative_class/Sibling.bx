@@ -1,0 +1,4 @@
+class {
+    function init( v ) { variables.v = v; return this; }
+    function v() { return variables.v; }
+}

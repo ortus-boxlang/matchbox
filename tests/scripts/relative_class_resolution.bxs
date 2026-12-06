@@ -1,0 +1,4 @@
+// A class resolves short names relative to its own folder, as in BoxLang.
+p = new relative_class.Pt( 1 );
+assert( p.plus( 2 ).x() == 3 );
+assert( p.other( 5 ).v() == 5 );
