@@ -342,6 +342,7 @@ mod tests {
             username: String::new(),
             password: String::new(),
             max_connections: 1,
+            properties: Vec::new(),
         })
         .unwrap();
         let settings = StoreSettings { evict_count, policy: Ok(policy), reset_timeout_on_access: false };
@@ -417,6 +418,7 @@ mod tests {
                 username: String::new(),
                 password: String::new(),
                 max_connections: 1,
+            properties: Vec::new(),
             })
             .unwrap(),
         );

@@ -68,13 +68,17 @@ pub struct DatasourceEntry {
     pub password: String,
     #[serde(rename = "maxConnections", default = "default_max_connections")]
     pub max_connections: u32,
+    /// Every other key of the datasource, such as `instanceName`, read by the drivers that use it.
+    #[serde(flatten)]
+    pub properties: HashMap<String, toml::Value>,
 }
 
 fn default_ds_host() -> String {
     "localhost".to_string()
 }
+/// 0 means "not given": each driver then uses its own default port.
 fn default_ds_port() -> u16 {
-    5432
+    0
 }
 fn default_max_connections() -> u32 {
     10

@@ -1,0 +1,243 @@
+//! The SQL Server driver, with the settings and defaults of the `bx-mssql` module.
+//!
+//! `tiberius` is asynchronous, so the driver owns a small runtime and blocks on it. Connections are
+//! kept in a free list, so a query takes one, runs, and puts it back.
+
+use crate::datasource::traits::{DatasourceConfig, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use std::sync::Mutex;
+use tiberius::{AuthMethod, Client, ColumnData, ColumnType, Config, FromSql, SqlBrowser, ToSql};
+use tokio::net::TcpStream;
+use tokio::runtime::Runtime;
+use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
+
+/// The port SQL Server listens on.
+const DEFAULT_PORT: u16 = 1433;
+/// First words of a statement that returns rows. Anything else runs as a command and reports the rows it changed.
+const QUERY_WORDS: [&str; 5] = ["select", "with", "exec", "execute", "values"];
+
+/// A connection to SQL Server.
+type Connection = Client<Compat<TcpStream>>;
+
+/// A pool of connections to a SQL Server database.
+pub struct MssqlDriver {
+    /// Runs the asynchronous client.
+    runtime: Runtime,
+    /// How to connect.
+    config: Config,
+    /// Whether to find the port through the SQL Server Browser, which a named instance needs when no port is given.
+    named_instance: bool,
+    /// Connections that are not in use, at most `max_idle` of them.
+    idle: Mutex<Vec<Connection>>,
+    /// The most connections kept open between queries.
+    max_idle: usize,
+}
+
+impl MssqlDriver {
+    /// Opens a pool from the datasource settings, with the checks of the Java module, and connects once to prove the settings work.
+    ///
+    /// Settings: `instanceName` selects a named instance, and then `port` is optional. `trustServerCertificate`
+    /// defaults to true, as in the module.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the module's message when `database` is missing, and when the server cannot be reached.
+    pub fn new(config: &DatasourceConfig) -> Result<Self, String> {
+        if config.database.is_empty() {
+            return Err("The database property is required for the Microsoft JDBC Driver".to_string());
+        }
+        let mut client_config = Config::new();
+        client_config.host(config.host_or_localhost());
+        client_config.database(&config.database);
+        client_config.authentication(AuthMethod::sql_server(&config.username, &config.password));
+        let instance = config.property("instanceName");
+        if let Some(instance) = instance {
+            client_config.instance_name(instance);
+        }
+        // With an instance name the port is optional: the SQL Server Browser knows it.
+        let named_instance = instance.is_some() && config.port == 0;
+        if !named_instance {
+            client_config.port(config.port_or(DEFAULT_PORT));
+        }
+        let trust = config.property("trustServerCertificate").is_none_or(|v| !v.eq_ignore_ascii_case("false"));
+        if trust {
+            client_config.trust_cert();
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Failed to start the SQL Server client: {e}"))?;
+        let driver = Self { runtime, config: client_config, named_instance, idle: Mutex::new(Vec::new()), max_idle: config.max_connections.max(1) as usize };
+        let first = driver.connect()?;
+        driver.give_back(first);
+        Ok(driver)
+    }
+
+    /// Opens a connection.
+    fn connect(&self) -> Result<Connection, String> {
+        self.runtime.block_on(async {
+            let tcp = if self.named_instance {
+                TcpStream::connect_named(&self.config).await.map_err(|e| e.to_string())
+            } else {
+                TcpStream::connect(self.config.get_addr()).await.map_err(|e| e.to_string())
+            }
+            .map_err(|e| format!("Failed to get connection: {e}"))?;
+            tcp.set_nodelay(true).map_err(|e| e.to_string())?;
+            Client::connect(self.config.clone(), tcp.compat_write()).await.map_err(|e| format!("Failed to get connection: {e}"))
+        })
+    }
+
+    /// A free connection, or a new one.
+    fn take(&self) -> Result<Connection, String> {
+        let idle = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
+        match idle {
+            Some(connection) => Ok(connection),
+            None => self.connect(),
+        }
+    }
+
+    /// Keeps a connection for the next query, unless enough are kept already.
+    fn give_back(&self, connection: Connection) {
+        let mut idle = self.idle.lock().unwrap_or_else(|p| p.into_inner());
+        if idle.len() < self.max_idle {
+            idle.push(connection);
+        }
+    }
+}
+
+impl DbDriver for MssqlDriver {
+    fn name(&self) -> &str {
+        "mssql"
+    }
+
+    fn execute(&self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
+        let mut connection = self.take()?;
+        let sql = convert_placeholders(sql);
+        let values: Vec<Box<dyn ToSql>> = params.iter().map(|p| to_sql(&p.value)).collect();
+        let refs: Vec<&dyn ToSql> = values.iter().map(|v| v.as_ref()).collect();
+        let returns_rows = sql.split_whitespace().next().is_some_and(|w| QUERY_WORDS.contains(&w.to_ascii_lowercase().as_str()));
+        let result = self.runtime.block_on(async {
+            if !returns_rows {
+                let done = connection.execute(sql.as_str(), &refs).await.map_err(|e| format!("Query failed: {e}"))?;
+                return Ok(QueryResult { columns: vec![], rows: vec![vec![]; done.total() as usize] });
+            }
+            let mut stream = connection.query(sql.as_str(), &refs).await.map_err(|e| format!("Query failed: {e}"))?;
+            let columns: Vec<QueryColumn> = stream
+                .columns()
+                .await
+                .map_err(|e| format!("Query failed: {e}"))?
+                .unwrap_or_default()
+                .iter()
+                .map(|c| QueryColumn { name: c.name().to_string(), col_type: column_type(c.column_type()) })
+                .collect();
+            let rows = stream.into_first_result().await.map_err(|e| format!("Query failed: {e}"))?;
+            Ok(QueryResult { columns, rows: rows.into_iter().map(|row| row.into_iter().map(from_sql).collect()).collect() })
+        });
+        // A connection that failed may be broken, so only a good one goes back.
+        if result.is_ok() {
+            self.give_back(connection);
+        }
+        result
+    }
+}
+
+/// Replaces `?` placeholders outside string literals with `@P1`, `@P2`, ...
+fn convert_placeholders(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let (mut n, mut in_string) = (1, false);
+    for c in sql.chars() {
+        match c {
+            '\'' => {
+                in_string = !in_string;
+                out.push(c);
+            }
+            '?' if !in_string => {
+                out.push_str(&format!("@P{n}"));
+                n += 1;
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// A statement parameter. A null goes as text, which SQL Server converts to the column's type.
+fn to_sql(value: &SqlValue) -> Box<dyn ToSql> {
+    match value {
+        SqlValue::Null => Box::new(Option::<String>::None),
+        SqlValue::Bool(b) => Box::new(*b),
+        SqlValue::Int(i) => Box::new(*i),
+        SqlValue::Float(f) => Box::new(*f),
+        SqlValue::Text(s) => Box::new(s.clone()),
+        SqlValue::Bytes(b) => Box::new(b.clone()),
+    }
+}
+
+/// A value read from a row. Dates and times become text like `2024-01-31 12:30:00`.
+fn from_sql(data: ColumnData<'static>) -> SqlValue {
+    let text = |value: Option<String>| value.map_or(SqlValue::Null, SqlValue::Text);
+    match &data {
+        ColumnData::U8(v) => v.map_or(SqlValue::Null, |v| SqlValue::Int(i64::from(v))),
+        ColumnData::I16(v) => v.map_or(SqlValue::Null, |v| SqlValue::Int(i64::from(v))),
+        ColumnData::I32(v) => v.map_or(SqlValue::Null, |v| SqlValue::Int(i64::from(v))),
+        ColumnData::I64(v) => v.map_or(SqlValue::Null, SqlValue::Int),
+        ColumnData::F32(v) => v.map_or(SqlValue::Null, |v| SqlValue::Float(f64::from(v))),
+        ColumnData::F64(v) => v.map_or(SqlValue::Null, SqlValue::Float),
+        ColumnData::Bit(v) => v.map_or(SqlValue::Null, SqlValue::Bool),
+        ColumnData::String(v) => text(v.as_ref().map(|s| s.to_string())),
+        ColumnData::Binary(v) => v.as_ref().map_or(SqlValue::Null, |b| SqlValue::Bytes(b.to_vec())),
+        ColumnData::Guid(v) => text(v.map(|g| g.to_string())),
+        ColumnData::Numeric(v) => v.map_or(SqlValue::Null, |n| SqlValue::Float(f64::from(n))),
+        ColumnData::Xml(v) => text(v.as_ref().map(|x| x.to_string())),
+        ColumnData::DateTime(_) | ColumnData::SmallDateTime(_) | ColumnData::DateTime2(_) => {
+            text(NaiveDateTime::from_sql(&data).ok().flatten().map(|d| d.format("%Y-%m-%d %H:%M:%S%.f").to_string()))
+        }
+        ColumnData::Date(_) => text(NaiveDate::from_sql(&data).ok().flatten().map(|d| d.to_string())),
+        ColumnData::Time(_) => text(NaiveTime::from_sql(&data).ok().flatten().map(|t| t.format("%H:%M:%S%.f").to_string())),
+        ColumnData::DateTimeOffset(_) => text(DateTime::<Utc>::from_sql(&data).ok().flatten().map(|d| d.to_rfc3339())),
+    }
+}
+
+/// The query column type of a SQL Server column.
+fn column_type(kind: ColumnType) -> QueryColumnType {
+    match kind {
+        ColumnType::Int1 | ColumnType::Int2 | ColumnType::Int4 | ColumnType::Intn => QueryColumnType::Integer,
+        ColumnType::Int8 => QueryColumnType::BigInt,
+        ColumnType::Float4 | ColumnType::Float8 | ColumnType::Floatn => QueryColumnType::Double,
+        ColumnType::Decimaln | ColumnType::Numericn | ColumnType::Money | ColumnType::Money4 => QueryColumnType::Decimal,
+        ColumnType::Bit | ColumnType::Bitn => QueryColumnType::Boolean,
+        ColumnType::Daten => QueryColumnType::Date,
+        ColumnType::Datetime | ColumnType::Datetime4 | ColumnType::Datetimen | ColumnType::Datetime2 | ColumnType::DatetimeOffsetn => QueryColumnType::Timestamp,
+        ColumnType::BigVarBin | ColumnType::BigBinary | ColumnType::Image => QueryColumnType::Blob,
+        ColumnType::Null => QueryColumnType::Null,
+        ColumnType::BigVarChar | ColumnType::BigChar | ColumnType::NVarchar | ColumnType::NChar | ColumnType::Text | ColumnType::NText => QueryColumnType::Varchar,
+        other => QueryColumnType::Other(format!("{other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholders_become_numbered_parameters_outside_strings() {
+        assert_eq!(convert_placeholders("select * from t where a = ? and b = '?' and c = ?"), "select * from t where a = @P1 and b = '?' and c = @P2");
+        assert_eq!(convert_placeholders("exec p @name=?"), "exec p @name=@P1");
+    }
+
+    #[test]
+    fn the_database_is_required() {
+        let config = DatasourceConfig {
+            driver: "mssql".into(),
+            host: String::new(),
+            port: 0,
+            database: String::new(),
+            username: String::new(),
+            password: String::new(),
+            max_connections: 1,
+            properties: Vec::new(),
+        };
+        assert_eq!(MssqlDriver::new(&config).err().unwrap(), "The database property is required for the Microsoft JDBC Driver");
+    }
+}

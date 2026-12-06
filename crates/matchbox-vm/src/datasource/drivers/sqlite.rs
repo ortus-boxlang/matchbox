@@ -141,6 +141,7 @@ mod tests {
             username: String::new(),
             password: String::new(),
             max_connections: 1,
+            properties: Vec::new(),
         })
         .unwrap();
 
@@ -152,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_blob_result_is_an_error() {
+    fn sqlite_blob_result_is_bytes() {
         let driver = SqliteDriver::new(&DatasourceConfig {
             driver: "sqlite".to_string(),
             host: String::new(),
@@ -161,12 +162,11 @@ mod tests {
             username: String::new(),
             password: String::new(),
             max_connections: 1,
+            properties: Vec::new(),
         })
         .unwrap();
 
-        let err = driver
-            .execute("SELECT CAST(x'0102' AS BLOB) AS val", &[])
-            .unwrap_err();
-        assert!(err.contains("BLOB") || err.contains("blob"));
+        let result = driver.execute("SELECT CAST(x'0102' AS BLOB) AS val", &[]).unwrap();
+        assert_eq!(result.rows, vec![vec![SqlValue::Bytes(vec![1, 2])]]);
     }
 }

@@ -18,8 +18,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "bif-datasource")]
 use std::rc::Rc;
-#[cfg(feature = "bif-datasource")]
-use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 #[cfg(feature = "bif-datasource")]
 use std::time::Instant;
@@ -91,6 +89,10 @@ fn declared_datasources(vm: &dyn BxVM, datasources: Option<BxValue>) -> Result<V
     Ok(declared)
 }
 
+/// The datasource settings every driver shares, which are not driver specific properties.
+#[cfg(feature = "bif-datasource")]
+const KNOWN_DATASOURCE_KEYS: [&str; 7] = ["driver", "host", "port", "database", "username", "password", "maxconnections"];
+
 /// Builds a driver from a settings struct and registers it under `name`.
 #[cfg(feature = "bif-datasource")]
 fn register_from_struct(vm: &mut dyn BxVM, name: &str, cfg_id: usize) -> Result<BxValue, String> {
@@ -103,7 +105,7 @@ fn register_from_struct(vm: &mut dyn BxVM, name: &str, cfg_id: usize) -> Result<
             if v.is_number() {
                 v.as_number() as u16
             } else {
-                5432
+                0
             }
         },
         database: vm.to_string(vm.struct_get(cfg_id, "database")),
@@ -117,32 +119,20 @@ fn register_from_struct(vm: &mut dyn BxVM, name: &str, cfg_id: usize) -> Result<
                 10
             }
         },
+        properties: vm
+            .struct_key_array(cfg_id)
+            .into_iter()
+            .filter(|key| !KNOWN_DATASOURCE_KEYS.contains(&key.to_lowercase().as_str()))
+            .map(|key| {
+                let value = vm.to_string(vm.struct_get(cfg_id, &key));
+                (key, value)
+            })
+            .collect(),
     };
 
-    let driver_name = config.driver.to_lowercase();
-
-    use crate::datasource::drivers::postgres::PostgresDriver;
-    use crate::datasource::drivers::sqlite::SqliteDriver;
-    match driver_name.as_str() {
-        "postgresql" | "postgres" => {
-            let driver = PostgresDriver::new(&config)
-                .map_err(|e| format!("Failed to create PostgreSQL datasource '{}': {}", name, e))?;
-            registry::register(&name, Arc::new(driver));
-            return Ok(BxValue::new_bool(true));
-        }
-        "sqlite" => {
-            let driver = SqliteDriver::new(&config)
-                .map_err(|e| format!("Failed to create SQLite datasource '{}': {}", name, e))?;
-            registry::register(&name, Arc::new(driver));
-            return Ok(BxValue::new_bool(true));
-        }
-        other => {
-            return Err(format!(
-                "Unknown datasource driver: '{}'. Supported: postgresql, sqlite",
-                other
-            ));
-        }
-    }
+    let driver = crate::datasource::drivers::create(&config).map_err(|e| format!("Failed to create datasource '{name}': {e}"))?;
+    registry::register(&name, driver);
+    Ok(BxValue::new_bool(true))
 }
 
 #[cfg(feature = "bif-datasource")]

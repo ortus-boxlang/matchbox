@@ -14,7 +14,7 @@ impl PostgresDriver {
     pub fn new(config: &DatasourceConfig) -> Result<Self, String> {
         let conn_str = format!(
             "host={} port={} dbname={} user={} password={}",
-            config.host, config.port, config.database, config.username, config.password
+            config.host_or_localhost(), config.port_or(5432), config.database, config.username, config.password
         );
         let manager = PostgresConnectionManager::new(
             conn_str

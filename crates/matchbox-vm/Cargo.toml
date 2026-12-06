@@ -63,6 +63,10 @@ cranelift-native = { version = "0.129.1", optional = true }
 postgres = { version = "0.19", default-features = false, features = ["with-chrono-0_4"], optional = true }
 r2d2 = { version = "0.8", optional = true }
 r2d2_postgres = { version = "0.18", optional = true }
+mysql = { version = "28", default-features = false, features = ["minimal-rust", "rustls-tls-ring"], optional = true }
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono", "sql-browser-tokio"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "time"], optional = true }
+tokio-util = { version = "0.7", features = ["compat"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "=0.2.114", optional = true }
@@ -82,7 +86,7 @@ bif-zip = ["zip", "tar", "flate2", "bzip2"]
 bif-crypto = ["sha1", "md-5", "hmac", "digest", "aes", "cipher", "des", "blowfish"]
 bif-cli = ["crossterm"]
 bif-jni = ["jni"]
-bif-datasource = ["postgres", "r2d2", "r2d2_postgres", "rusqlite"]
+bif-datasource = ["postgres", "r2d2", "r2d2_postgres", "rusqlite", "mysql", "tiberius", "tokio", "tokio-util"]
 qoq = []
 rusqlite = ["dep:rusqlite"]
 
