@@ -440,39 +440,29 @@ mod tests {
         assert_eq!(Dialect::of_driver("oracle").unwrap_err(), "The JDBCStore does not support the [oracle] datasource driver");
     }
 
-    /// The same store behavior on a MySQL or MariaDB server, when `MATCHBOX_TEST_MYSQL` names one
-    /// as `host,port,database,user,password`.
+    /// The store on every live database named by a `MATCHBOX_TEST_<ENGINE>` variable, see [`crate::datasource::drivers::live`].
     #[test]
-    fn live_mysql_store() {
-        let Ok(setting) = std::env::var("MATCHBOX_TEST_MYSQL") else { return };
-        let [host, port, database, user, password] = setting.split(',').collect::<Vec<_>>()[..] else { panic!("host,port,database,user,password") };
-        let driver = crate::datasource::drivers::create(&DatasourceConfig {
-            driver: "mariadb".into(),
-            host: host.into(),
-            port: port.parse().unwrap(),
-            database: database.into(),
-            username: user.into(),
-            password: password.into(),
-            max_connections: 2,
-            properties: Vec::new(),
-        })
-        .unwrap();
-        let settings = StoreSettings { evict_count: 2, policy: Ok(EvictionPolicy::Fifo), reset_timeout_on_access: false };
-        driver.execute("DROP TABLE IF EXISTS mb_cache_live", &[]).unwrap();
-        let mut s = JdbcStore::<i32>::new(settings, driver, "mb_cache_live", true).unwrap();
-        put(&mut s, "keep", 1, 0, 0);
-        put(&mut s, "A", 1, 1, 3600);
-        put(&mut s, "b", 2, 2, 3600);
-        put(&mut s, "c", 3, 3, 3600);
-        put(&mut s, "c", 4, 3, 3600);
-        assert_eq!(s.size(), 4);
-        assert_eq!(s.get(&CacheKey::new("C"), t(10)).unwrap().value, 4);
-        assert_eq!(s.get_quiet(&CacheKey::new("c")).unwrap().hits, 1);
-        assert_eq!(s.evict().unwrap(), 2);
-        let mut keys: Vec<String> = s.keys(None).iter().map(|k| k.name().to_string()).collect();
-        keys.sort();
-        assert_eq!(keys, ["c", "keep"]);
-        assert!(s.clear_all(None).unwrap());
-        assert_eq!(s.size(), 0);
+    fn live_store_on_every_configured_database() {
+        for engine in crate::datasource::drivers::live::ENGINES {
+            let Some(config) = crate::datasource::drivers::live::config(engine) else { continue };
+            let driver = crate::datasource::drivers::create(&config).unwrap_or_else(|e| panic!("{engine}: {e}"));
+            let settings = StoreSettings { evict_count: 2, policy: Ok(EvictionPolicy::Fifo), reset_timeout_on_access: false };
+            driver.execute("DROP TABLE IF EXISTS mb_cache_live", &[]).unwrap();
+            let mut s = JdbcStore::<i32>::new(settings, driver, "mb_cache_live", true).unwrap_or_else(|e| panic!("{engine}: {e}"));
+            put(&mut s, "keep", 1, 0, 0);
+            put(&mut s, "A", 1, 1, 3600);
+            put(&mut s, "b", 2, 2, 3600);
+            put(&mut s, "c", 3, 3, 3600);
+            put(&mut s, "c", 4, 3, 3600);
+            assert_eq!(s.size(), 4, "{engine}");
+            assert_eq!(s.get(&CacheKey::new("C"), t(10)).unwrap().value, 4, "{engine}");
+            assert_eq!(s.get_quiet(&CacheKey::new("c")).unwrap().hits, 1, "{engine}");
+            assert_eq!(s.evict().unwrap(), 2, "{engine}");
+            let mut keys: Vec<String> = s.keys(None).iter().map(|k| k.name().to_string()).collect();
+            keys.sort();
+            assert_eq!(keys, ["c", "keep"], "{engine}");
+            assert!(s.clear_all(None).unwrap(), "{engine}");
+            assert_eq!(s.size(), 0, "{engine}");
+        }
     }
 }

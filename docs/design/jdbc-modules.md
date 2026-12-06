@@ -57,7 +57,7 @@ Settings and defaults mirror the Java module classes:
 | extras | tuning defaults mapped to client options (statement cache 250, batch rewrite) | same | `instanceName`, `trustServerCertificate` default true |
 | unsupported | `protocol=loadbalance` or `replication` fails with a clear message | `failover`, `loadbalance`, `replication`, `sequential` the same | none |
 
-Messages match the modules (`The database property is required for the MySQL JDBC Driver`). SQL Server `@name=?` procedure parameters and generated keys as a result set are checked against the module and added if the protocol allows. Blocking clients only: `tiberius` is async, so the driver owns a small current-thread runtime per pool and blocks on it. The `mysql` crate is synchronous. MySQL and MariaDB are tested live (`MATCHBOX_TEST_MYSQL`); SQL Server is covered by unit tests only, because no server was available when it was written. Datasource settings the driver does not know are kept as `DatasourceConfig::properties`.
+Messages match the modules (`The database property is required for the MySQL JDBC Driver`). SQL Server `@name=?` procedure parameters and generated keys as a result set are checked against the module and added if the protocol allows. Blocking clients only: `tiberius` is async, so the driver owns a small current-thread runtime per pool and blocks on it. The `mysql` crate is synchronous. PostgreSQL, MySQL and MariaDB are tested live here, and all four servers (with SQL Server) by the `databases` GitHub workflow (`MATCHBOX_TEST_<ENGINE>`). Datasource settings the driver does not know are kept as `DatasourceConfig::properties`.
 
 ## H3: module pull requests
 

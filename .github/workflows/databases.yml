@@ -1,0 +1,73 @@
+name: Databases
+
+# Runs the live driver and JDBCStore tests against real servers. Locally, set MATCHBOX_TEST_<ENGINE>
+# (POSTGRESQL, MYSQL, MARIADB, MSSQL) to host,port,database,user,password and run
+# cargo test -p matchbox_vm --features bif-datasource --lib live_
+
+on:
+  pull_request:
+    paths:
+      - "crates/matchbox-vm/src/datasource/**"
+      - "crates/matchbox-vm/src/cache/**"
+      - "crates/matchbox-vm/Cargo.toml"
+      - ".github/workflows/databases.yml"
+  push:
+    branches: [develop]
+    paths:
+      - "crates/matchbox-vm/src/datasource/**"
+      - "crates/matchbox-vm/src/cache/**"
+      - "crates/matchbox-vm/Cargo.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Live databases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: mbpass
+          POSTGRES_DB: mbtest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: mbpass
+          MYSQL_DATABASE: mbtest
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pmbpass" --health-interval 5s --health-timeout 5s --health-retries 30
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: mbpass
+          MARIADB_DATABASE: mbtest
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 5s --health-retries 30
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "MbPass_12345"
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P MbPass_12345 -Q 'SELECT 1'" --health-interval 10s --health-timeout 5s --health-retries 30
+    env:
+      MATCHBOX_TEST_POSTGRESQL: 127.0.0.1,5432,mbtest,postgres,mbpass
+      MATCHBOX_TEST_MYSQL: 127.0.0.1,3306,mbtest,root,mbpass
+      MATCHBOX_TEST_MARIADB: 127.0.0.1,3307,mbtest,root,mbpass
+      MATCHBOX_TEST_MSSQL: 127.0.0.1,1433,master,sa,MbPass_12345
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Live driver and JDBCStore tests
+        run: cargo test -p matchbox_vm --features bif-datasource --lib live_ -- --test-threads=1
