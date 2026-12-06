@@ -1,0 +1,5 @@
+{
+	"datasources": {
+		"jdbcoracle": { "driver": "sqlite", "database": "/tmp/matchbox_oracle_jdbc_boxlang.db" }
+	}
+}

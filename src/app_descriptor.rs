@@ -193,7 +193,9 @@ try {{ __bxAppNamed = len( __bxApp.name ) > 0; }} catch ( any e ) {{ }}
 if ( __bxAppNamed ) {{ __bxLogApplication( __bxApp.name ); }}
 __bxAppCaches = nullValue();
 try {{ __bxAppCaches = __bxApp.caches; }} catch ( any e ) {{ }}
-if ( __bxAppNamed ) {{ __bxCacheApplicationStart( __bxApp.name, __bxAppCaches ); }}
+__bxAppDatasources = nullValue();
+try {{ __bxAppDatasources = __bxApp.datasources; }} catch ( any e ) {{ }}
+if ( __bxAppNamed ) {{ __bxDatasourceApplicationStart( __bxAppDatasources ); __bxCacheApplicationStart( __bxApp.name, __bxAppCaches ); }}
 try {{
     try {{
         __bxAppProceed = true;
@@ -209,7 +211,7 @@ try {{
 }} finally {{
     if ( __bxAppNamed ) {{
         try {{ __bxAppHook( __bxApp, "onApplicationEnd", [ application ], true ); }}
-        finally {{ __bxCacheApplicationEnd( __bxApp.name, __bxAppCaches ); }}
+        finally {{ __bxCacheApplicationEnd( __bxApp.name, __bxAppCaches ); __bxDatasourceApplicationEnd( __bxAppDatasources ); }}
     }}
 }}
 "#

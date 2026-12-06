@@ -19,7 +19,7 @@ use std::sync::Arc;
 pub const DEFAULT_TABLE: &str = "boxlang_cache";
 
 /// Columns read back for an entry, in the order [`JdbcStore::row_to_entry`] expects.
-const COLUMNS: &str = "objectKey, entryKey, objectValue, hits, created, lastAccessed, timeout, lastAccessTimeout";
+const COLUMNS: &str = "objectKey, objectValue, hits, created, lastAccessed, timeout, lastAccessTimeout";
 
 /// What differs between database engines for this store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +63,7 @@ impl Dialect {
     /// The statement that creates the cache table.
     fn create_table(self, table: &str) -> String {
         format!(
-            "CREATE TABLE {table} (objectKey VARCHAR(500) PRIMARY KEY, entryKey VARCHAR(500) NOT NULL, \
+            "CREATE TABLE {table} (objectKey VARCHAR(500) PRIMARY KEY, \
              objectValue {} NOT NULL, hits BIGINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, \
              lastAccessed BIGINT NOT NULL, timeout BIGINT NOT NULL DEFAULT 0, lastAccessTimeout BIGINT NOT NULL DEFAULT 0)",
             self.bytes_type()
@@ -76,6 +76,8 @@ impl Dialect {
 struct Body {
     /// Name of the cache that wrote the entry.
     cache_name: String,
+    /// The key as the entry spells it.
+    key: String,
     /// The encoded value.
     value: Vec<u8>,
     /// The encoded metadata.
@@ -144,28 +146,24 @@ impl<V: Clone + Persist> JdbcStore<V> {
 
     /// Builds an entry from a row of [`COLUMNS`].
     fn row_to_entry(row: &[SqlValue]) -> Option<CacheEntry<V>> {
-        let text = |i: usize| match row.get(i)? {
-            SqlValue::Text(s) => Some(s.clone()),
-            _ => None,
-        };
         let int = |i: usize| match row.get(i)? {
             SqlValue::Int(n) => Some(*n),
             SqlValue::Float(f) => Some(*f as i64),
             _ => None,
         };
         let time = |i: usize| Utc.timestamp_millis_opt(int(i)?).single();
-        let SqlValue::Bytes(bytes) = row.get(2)? else { return None };
+        let SqlValue::Bytes(bytes) = row.get(1)? else { return None };
         let body: Body = postcard::from_bytes(bytes).ok()?;
         Some(CacheEntry {
             cache_name: body.cache_name,
-            key: text(1)?,
+            key: body.key,
             value: V::decode(&body.value).ok()?,
             metadata: V::decode(&body.metadata).ok()?,
-            timeout: int(6)?,
-            last_access_timeout: int(7)?,
-            created: time(4)?,
-            last_accessed: time(5)?,
-            hits: u64::try_from(int(3)?).ok()?,
+            timeout: int(5)?,
+            last_access_timeout: int(6)?,
+            created: time(3)?,
+            last_accessed: time(4)?,
+            hits: u64::try_from(int(2)?).ok()?,
         })
     }
 
@@ -216,6 +214,7 @@ impl<V: Clone + Persist> ObjectStore<V> for JdbcStore<V> {
     fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String> {
         let body = postcard::to_allocvec(&Body {
             cache_name: entry.cache_name.clone(),
+            key: entry.key.clone(),
             value: entry.value.encode()?,
             metadata: entry.metadata.encode()?,
         })
@@ -224,11 +223,10 @@ impl<V: Clone + Persist> ObjectStore<V> for JdbcStore<V> {
         // Update first, insert when no row was there. The provider serializes writers in one process.
         let updated = self.run(
             &format!(
-                "UPDATE {} SET entryKey = ?, objectValue = ?, hits = ?, created = ?, lastAccessed = ?, timeout = ?, lastAccessTimeout = ? WHERE objectKey = ?",
+                "UPDATE {} SET objectValue = ?, hits = ?, created = ?, lastAccessed = ?, timeout = ?, lastAccessTimeout = ? WHERE objectKey = ?",
                 self.table
             ),
             vec![
-                SqlValue::Text(entry.key.clone()),
                 SqlValue::Bytes(body.clone()),
                 SqlValue::Int(entry.hits as i64),
                 SqlValue::Int(entry.created.timestamp_millis()),
@@ -240,10 +238,9 @@ impl<V: Clone + Persist> ObjectStore<V> for JdbcStore<V> {
         )?;
         if updated.rows.is_empty() {
             self.run(
-                &format!("INSERT INTO {} ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", self.table),
+                &format!("INSERT INTO {} ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)", self.table),
                 vec![
                     SqlValue::Text(row_key),
-                    SqlValue::Text(entry.key),
                     SqlValue::Bytes(body),
                     SqlValue::Int(entry.hits as i64),
                     SqlValue::Int(entry.created.timestamp_millis()),

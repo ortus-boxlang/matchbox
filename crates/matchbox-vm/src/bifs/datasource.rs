@@ -41,7 +41,60 @@ pub fn datasource_register(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
     let cfg_id = args[1]
         .as_gc_id()
         .ok_or_else(|| "datasourceRegister() second argument must be a struct".to_string())?;
+    register_from_struct(vm, &name, cfg_id)
+}
 
+/// Registers the datasources an application declares in `this.datasources`, a struct of datasource
+/// settings keyed by name. Nothing happens when the application declares none.
+///
+/// # Errors
+///
+/// Fails when `datasources` is not a struct of structs, or a datasource cannot be registered.
+#[cfg(feature = "bif-datasource")]
+pub fn application_datasources_start(vm: &mut dyn BxVM, datasources: Option<BxValue>) -> Result<(), String> {
+    for (name, id) in declared_datasources(vm, datasources)? {
+        register_from_struct(vm, &name, id)?;
+    }
+    Ok(())
+}
+
+/// Unregisters the datasources an application declared.
+///
+/// # Errors
+///
+/// Fails when `datasources` is not a struct of structs.
+#[cfg(feature = "bif-datasource")]
+pub fn application_datasources_end(vm: &mut dyn BxVM, datasources: Option<BxValue>) -> Result<(), String> {
+    for (name, _) in declared_datasources(vm, datasources)? {
+        registry::unregister(&name);
+    }
+    Ok(())
+}
+
+/// The names and settings ids of a `datasources` setting.
+#[cfg(feature = "bif-datasource")]
+fn declared_datasources(vm: &dyn BxVM, datasources: Option<BxValue>) -> Result<Vec<(String, usize)>, String> {
+    let Some(datasources) = datasources.filter(|d| !d.is_null()) else { return Ok(Vec::new()) };
+    let id = datasources
+        .as_gc_id()
+        .filter(|_| vm.is_struct_value(datasources))
+        .ok_or("The application's datasources setting must be a struct")?;
+    let mut declared = Vec::new();
+    for name in vm.struct_key_array(id) {
+        let definition = vm.struct_get(id, &name);
+        let def_id = definition
+            .as_gc_id()
+            .filter(|_| vm.is_struct_value(definition))
+            .ok_or_else(|| format!("The definition of the datasource [{name}] must be a struct"))?;
+        declared.push((name, def_id));
+    }
+    Ok(declared)
+}
+
+/// Builds a driver from a settings struct and registers it under `name`.
+#[cfg(feature = "bif-datasource")]
+fn register_from_struct(vm: &mut dyn BxVM, name: &str, cfg_id: usize) -> Result<BxValue, String> {
+    let name = name.to_string();
     let config = DatasourceConfig {
         driver: vm.to_string(vm.struct_get(cfg_id, "driver")),
         host: vm.to_string(vm.struct_get(cfg_id, "host")),

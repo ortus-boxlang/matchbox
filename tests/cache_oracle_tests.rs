@@ -27,7 +27,7 @@ fn pending() -> BTreeSet<String> {
 fn passes(script: &std::path::Path, expected: &std::path::Path, shared: bool) -> bool {
     let expected = fs::read_to_string(expected).expect("expected output");
     let mut command = Command::new(env!("CARGO_BIN_EXE_matchbox"));
-    command.arg(script).current_dir(env!("CARGO_MANIFEST_DIR"));
+    command.arg(script).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cache_oracle/config"));
     if shared {
         command.env("MATCHBOX_CACHE_SHARED", "1");
     }

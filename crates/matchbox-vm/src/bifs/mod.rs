@@ -574,6 +574,9 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("toscript".to_string(), NativeBif { func: conversion::to_script, params: params!["cfvar", "javascriptvar"] });
     bifs.insert("tounmodifiable".to_string(), NativeBif { func: conversion::to_unmodifiable, params: params!["value"] });
 
+    bifs.insert("__bxdatasourceapplicationstart".to_string(), NativeBif::positional(application_datasources_start_bif));
+    bifs.insert("__bxdatasourceapplicationend".to_string(), NativeBif::positional(application_datasources_end_bif));
+
     // Datasource BIFs
     #[cfg(feature = "bif-datasource")]
     {
@@ -4994,4 +4997,52 @@ mod tests {
 
         assert_eq!(actual, expected);
     }
+}
+
+
+/// Registers the datasources an application declares in `this.datasources`. Does nothing in a
+/// build without `bif-datasource`, which has no datasources to register.
+///
+/// # Errors
+///
+/// Fails when `datasources` is not a struct of structs, or a datasource cannot be registered.
+pub fn application_datasources_start(vm: &mut dyn BxVM, datasources: Option<BxValue>) -> Result<(), String> {
+    #[cfg(feature = "bif-datasource")]
+    {
+        datasource::application_datasources_start(vm, datasources)
+    }
+    #[cfg(not(feature = "bif-datasource"))]
+    {
+        let _ = (vm, datasources);
+        Ok(())
+    }
+}
+
+/// Unregisters the datasources an application declared.
+///
+/// # Errors
+///
+/// Fails when `datasources` is not a struct of structs.
+pub fn application_datasources_end(vm: &mut dyn BxVM, datasources: Option<BxValue>) -> Result<(), String> {
+    #[cfg(feature = "bif-datasource")]
+    {
+        datasource::application_datasources_end(vm, datasources)
+    }
+    #[cfg(not(feature = "bif-datasource"))]
+    {
+        let _ = (vm, datasources);
+        Ok(())
+    }
+}
+
+/// `__bxDatasourceApplicationStart( datasources )`, called by the application wrapper of a program.
+fn application_datasources_start_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    application_datasources_start(vm, args.first().copied())?;
+    Ok(BxValue::new_null())
+}
+
+/// `__bxDatasourceApplicationEnd( datasources )`.
+fn application_datasources_end_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    application_datasources_end(vm, args.first().copied())?;
+    Ok(BxValue::new_null())
 }
