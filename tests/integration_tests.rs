@@ -1520,6 +1520,13 @@ fn datasource_query_set_row() {
     run_ds_script("datasource_query_set_row.bxs");
 }
 
+/// q.col reads the current row, q.col[ n ] reads row n — no database needed.
+#[test]
+#[cfg(feature = "bif-datasource")]
+fn datasource_query_column_reference() {
+    run_ds_script("datasource_query_column_reference.bxs");
+}
+
 /// queryCurrentRow — no database needed.
 #[test]
 #[cfg(feature = "bif-datasource")]

@@ -1,0 +1,67 @@
+// q.col reads the current row's cell, like BoxLang (Query.dereference + unwrapQueryColumn).
+// No database connection required. The same script runs on BoxLang.
+function expect( actual, expected, label ) {
+	if ( actual != expected ) {
+		throw( message = label & ": expected [" & expected & "] got [" & actual & "]" );
+	}
+}
+
+q = queryNew( "a,b", "integer,varchar", [ { a: 1, b: "x" }, { a: 2, b: "y" }, { a: 3, b: "z" } ] );
+
+// At rest the first row is current
+expect( q.currentRow, 1, "currentRow at rest" );
+expect( q.a, 1, "q.a" );
+expect( q.a & "", "1", "q.a as string" );
+expect( q.a + 10, 11, "q.a as number" );
+expect( isArray( q.a ), false, "isArray( q.a )" );
+expect( isSimpleValue( q.a ), true, "isSimpleValue( q.a )" );
+expect( arrayLen( queryColumnData( q, "a" ) ), 3, "queryColumnData is the array" );
+expect( q.columnData( "a" ).toList(), "1,2,3", "q.columnData()" );
+expect( q.b.ucase(), "X", "method on the cell" );
+expect( len( q.b ), 1, "len( q.b )" );
+x = q.b;
+expect( x, "x", "stored cell" );
+expect( isArray( x ), false, "stored cell is not an array" );
+expect( isNull( q.zzz ), true, "unknown column" );
+
+// q.col[ n ] is row n
+expect( q.a[ 2 ], 2, "q.a[ 2 ]" );
+expect( q.b[ 3 ], "z", "q.b[ 3 ]" );
+expect( q[ "a" ][ 3 ], 3, "q[ 'a' ][ 3 ]" );
+var_outOfRange = false;
+try { q.a[ 9 ]; } catch ( any e ) { var_outOfRange = true; }
+expect( var_outOfRange, true, "row out of range throws" );
+
+// a for loop moves the current row and puts it back
+rows = [];
+for ( r in q ) {
+	rows.append( q.a & q.b & q.currentRow );
+}
+expect( rows.toList(), "1x1,2y2,3z3", "q.col inside the loop" );
+expect( q.currentRow, 1, "currentRow after the loop" );
+expect( q.a, 1, "q.a after the loop" );
+
+// nested access on a different query does not follow this one
+other = queryNew( "a", "integer", [ { a: 10 }, { a: 20 } ] );
+sum = 0;
+for ( r in q ) {
+	sum += q.a + other.a;
+}
+expect( sum, 6 + 30, "two queries" );
+
+// writes
+q.a = 99;
+expect( queryColumnData( q, "a" ).toList(), "99,2,3", "q.a = v writes the current row" );
+q.a[ 2 ] = 55;
+expect( queryColumnData( q, "a" ).toList(), "99,55,3", "q.a[ 2 ] = v writes row 2" );
+q[ "b" ][ 3 ] = "w";
+expect( queryColumnData( q, "b" ).toList(), "x,y,w", "q[ 'b' ][ 3 ] = v" );
+for ( r in q ) {
+	q.a = q.currentRow * 100;
+}
+expect( queryColumnData( q, "a" ).toList(), "100,200,300", "q.a = v in a loop" );
+
+// the oracle case: the result of queryExecute is a query too, so a dotted column is a cell
+result = queryNew( "c", "integer", [ { c: 7 } ] );
+expect( result.c, 7, "single row result" );
+println( "query column reference ok" );

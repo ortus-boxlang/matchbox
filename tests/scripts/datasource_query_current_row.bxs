@@ -5,12 +5,12 @@ q = queryNew("id,name", "integer,varchar")
 queryAddRow(q, {id: 1, name: "Alice"})
 queryAddRow(q, {id: 2, name: "Bob"})
 
-// Initial currentRow should be 0 (before any row)
-if (q.currentRow != 0) {
-    throw "Expected currentRow 0 initially, got: " & q.currentRow
+// Initial currentRow is 1, as in BoxLang
+if (q.currentRow != 1) {
+    throw "Expected currentRow 1 initially, got: " & q.currentRow
 }
 
 // Standalone BIF
-if (queryCurrentRow(q) != 0) {
-    throw "Expected queryCurrentRow 0 initially, got: " & queryCurrentRow(q)
+if (queryCurrentRow(q) != 1) {
+    throw "Expected queryCurrentRow 1 initially, got: " & queryCurrentRow(q)
 }
