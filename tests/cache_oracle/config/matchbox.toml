@@ -1,0 +1,4 @@
+# The datasource the JDBCStore oracle case uses, the MatchBox side of config/boxlang.json.
+[datasources.jdbcoracle]
+driver = "sqlite"
+database = "/tmp/matchbox_oracle_jdbc_matchbox.db"

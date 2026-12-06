@@ -1,0 +1,52 @@
+// JDBCStore: entries live in a table of a datasource: keys, copies, clearAll, expiry, tables and errors.
+// Not here, because BoxLang's JDBCStore does not do them on SQLite: creating the table (autoCreate), eviction (FETCH FIRST) and hits read back from the row.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+function rows( table ) { return queryGetCell( queryExecute( "select count(*) as c from " & table, {}, { datasource: "jdbcoracle" } ), "c", 1 ); }
+// BoxLang does not create the table on SQLite by itself, so the case does, with the columns BoxLang's JDBCStore uses.
+function table( name ) {
+	queryExecute( "drop table if exists " & name, {}, { datasource: "jdbcoracle" } );
+	queryExecute( "create table " & name & " ( objectKey VARCHAR(500) PRIMARY KEY, objectValue VARCHAR(32672), hits BIGINT DEFAULT 0, created TIMESTAMP DEFAULT CURRENT_TIMESTAMP, lastAccessed TIMESTAMP DEFAULT CURRENT_TIMESTAMP, timeout BIGINT DEFAULT 0, lastAccessTimeout BIGINT DEFAULT 0 )", {}, { datasource: "jdbcoracle" } );
+}
+table( "boxlang_cache" );
+table( "small_cache" );
+svc = cacheService();
+c = svc.createCache( "jdbc26", "BoxCacheProvider", { objectStore: "JDBCStore", datasource: "jdbcoracle", autoCreate: false } );
+c.set( "Key One", { a: 1, list: [ 1, 2 ] } );
+c.set( "other", "v" );
+p( "rows", rows( "boxlang_cache" ) );
+p( "get", c.get( "Key One" ).get().a );
+got = c.get( "Key One" ).get();
+got.a = 99;
+p( "value is a copy", c.get( "Key One" ).get().a );
+p( "entry keeps its own spelling", c.getCachedObjectMetadata( "Key One" ).key );
+p( "size", c.getSize() );
+p( "lookup", c.lookup( "other" ) );
+p( "lookup missing", c.lookup( "nope" ) );
+c.set( "other", "w" );
+p( "rows after overwrite", rows( "boxlang_cache" ) );
+p( "get overwritten", c.get( "other" ).get() );
+p( "keys", ts( c.getKeys().sort( "text" ).map( function( k ) { return lcase( k ); } ) ) );
+p( "clear", c.clear( "other" ) );
+p( "clear again", c.clear( "other" ) );
+c.set( "user_1", 1 ); c.set( "user_2", 2 );
+p( "clearAll filter", c.clearAll( cacheFilter( "user_*" ) ) );
+p( "after filter", c.getSize() );
+c.clearAll();
+p( "after clearAll", rows( "boxlang_cache" ) );
+// expired entries are removed when read
+c.set( "short", "v", 1 );
+sleep( 1300 );
+p( "expired get", c.get( "short" ).isPresent() );
+p( "expired rows", rows( "boxlang_cache" ) );
+// a cache can use a table of its own
+small = svc.createCache( "jdbc26small", "BoxCacheProvider", { objectStore: "JDBCStore", datasource: "jdbcoracle", table: "small_cache", autoCreate: false } );
+small.set( "a", 1 ); small.set( "b", 2 );
+p( "own table", rows( "small_cache" ) );
+p( "main table untouched", rows( "boxlang_cache" ) );
+// the table outlives the cache, a second cache on it sees the entries
+again = svc.createCache( "jdbc26again", "BoxCacheProvider", { objectStore: "JDBCStore", datasource: "jdbcoracle", table: "small_cache", autoCreate: false } );
+p( "a second cache sees them", ts( again.getKeys().sort( "text" ) ) );
+// errors
+try { svc.createCache( "jdbc26none", "BoxCacheProvider", { objectStore: "JDBCStore" } ); p( "no datasource", "accepted" ); } catch ( any e ) { p( "no datasource", e.message ); }
+try { svc.createCache( "jdbc26bad", "BoxCacheProvider", { objectStore: "JDBCStore", datasource: "nosuchds" } ); p( "unknown datasource", "accepted" ); } catch ( any e ) { p( "unknown datasource", "error" ); }

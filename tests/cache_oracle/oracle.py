@@ -25,6 +25,7 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parent
 REPO = ROOT.parent.parent
 CASES = ROOT / "cases"
+CONFIG = ROOT / "config"  # the working directory of every run: matchbox.toml and boxlang.json declare the datasources
 APP_CASES = ROOT / "app"  # cases that run inside an application: the folder has an Application.bx
 EXPECTED = ROOT / "expected"
 BOXLANG_VERSION = "1.21.0-snapshot"
@@ -60,7 +61,7 @@ def run(command: list[str], case: pathlib.Path) -> tuple[int, str]:
     """Run one case. Returns the exit code and stdout, with stderr appended after a marker line when it holds an error."""
     try:
         done = subprocess.run(
-            command + [str(case)], capture_output=True, text=True, timeout=TIMEOUT_SECONDS, cwd=REPO
+            command + [str(case)], capture_output=True, text=True, timeout=TIMEOUT_SECONDS, cwd=CONFIG
         )
     except subprocess.TimeoutExpired:
         return 124, "TIMEOUT\n"
@@ -68,7 +69,7 @@ def run(command: list[str], case: pathlib.Path) -> tuple[int, str]:
 
 
 def boxlang(case: pathlib.Path) -> tuple[int, str]:
-    return run(["java", "-jar", str(JAR)], case)
+    return run(["java", "-jar", str(JAR), "--bx-config", str(CONFIG / "boxlang.json")], case)
 
 
 def matchbox(case: pathlib.Path) -> tuple[int, str]:

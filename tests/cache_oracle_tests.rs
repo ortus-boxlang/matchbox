@@ -25,9 +25,12 @@ fn pending() -> BTreeSet<String> {
 /// True when MatchBox exits 0 and prints exactly the expected file. `shared` runs the case with the
 /// caches shared between VMs, as the server does.
 fn passes(script: &std::path::Path, expected: &std::path::Path, shared: bool) -> bool {
+    // The tests run side by side and the cases that use the `jdbcoracle` datasource share its database file.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let expected = fs::read_to_string(expected).expect("expected output");
     let mut command = Command::new(env!("CARGO_BIN_EXE_matchbox"));
-    command.arg(script).current_dir(env!("CARGO_MANIFEST_DIR"));
+    command.arg(script).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cache_oracle/config"));
     if shared {
         command.env("MATCHBOX_CACHE_SHARED", "1");
     }

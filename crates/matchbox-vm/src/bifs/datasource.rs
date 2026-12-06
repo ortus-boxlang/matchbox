@@ -18,8 +18,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "bif-datasource")]
 use std::rc::Rc;
-#[cfg(feature = "bif-datasource")]
-use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 #[cfg(feature = "bif-datasource")]
 use std::time::Instant;
@@ -41,7 +39,64 @@ pub fn datasource_register(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
     let cfg_id = args[1]
         .as_gc_id()
         .ok_or_else(|| "datasourceRegister() second argument must be a struct".to_string())?;
+    register_from_struct(vm, &name, cfg_id)
+}
 
+/// Registers the datasources an application declares in `this.datasources`, a struct of datasource
+/// settings keyed by name. Nothing happens when the application declares none.
+///
+/// # Errors
+///
+/// Fails when `datasources` is not a struct of structs, or a datasource cannot be registered.
+#[cfg(feature = "bif-datasource")]
+pub fn application_datasources_start(vm: &mut dyn BxVM, datasources: Option<BxValue>) -> Result<(), String> {
+    for (name, id) in declared_datasources(vm, datasources)? {
+        register_from_struct(vm, &name, id)?;
+    }
+    Ok(())
+}
+
+/// Unregisters the datasources an application declared.
+///
+/// # Errors
+///
+/// Fails when `datasources` is not a struct of structs.
+#[cfg(feature = "bif-datasource")]
+pub fn application_datasources_end(vm: &mut dyn BxVM, datasources: Option<BxValue>) -> Result<(), String> {
+    for (name, _) in declared_datasources(vm, datasources)? {
+        registry::unregister(&name);
+    }
+    Ok(())
+}
+
+/// The names and settings ids of a `datasources` setting.
+#[cfg(feature = "bif-datasource")]
+fn declared_datasources(vm: &dyn BxVM, datasources: Option<BxValue>) -> Result<Vec<(String, usize)>, String> {
+    let Some(datasources) = datasources.filter(|d| !d.is_null()) else { return Ok(Vec::new()) };
+    let id = datasources
+        .as_gc_id()
+        .filter(|_| vm.is_struct_value(datasources))
+        .ok_or("The application's datasources setting must be a struct")?;
+    let mut declared = Vec::new();
+    for name in vm.struct_key_array(id) {
+        let definition = vm.struct_get(id, &name);
+        let def_id = definition
+            .as_gc_id()
+            .filter(|_| vm.is_struct_value(definition))
+            .ok_or_else(|| format!("The definition of the datasource [{name}] must be a struct"))?;
+        declared.push((name, def_id));
+    }
+    Ok(declared)
+}
+
+/// The datasource settings every driver shares, which are not driver specific properties.
+#[cfg(feature = "bif-datasource")]
+const KNOWN_DATASOURCE_KEYS: [&str; 7] = ["driver", "host", "port", "database", "username", "password", "maxconnections"];
+
+/// Builds a driver from a settings struct and registers it under `name`.
+#[cfg(feature = "bif-datasource")]
+fn register_from_struct(vm: &mut dyn BxVM, name: &str, cfg_id: usize) -> Result<BxValue, String> {
+    let name = name.to_string();
     let config = DatasourceConfig {
         driver: vm.to_string(vm.struct_get(cfg_id, "driver")),
         host: vm.to_string(vm.struct_get(cfg_id, "host")),
@@ -50,7 +105,7 @@ pub fn datasource_register(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
             if v.is_number() {
                 v.as_number() as u16
             } else {
-                5432
+                0
             }
         },
         database: vm.to_string(vm.struct_get(cfg_id, "database")),
@@ -64,32 +119,20 @@ pub fn datasource_register(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
                 10
             }
         },
+        properties: vm
+            .struct_key_array(cfg_id)
+            .into_iter()
+            .filter(|key| !KNOWN_DATASOURCE_KEYS.contains(&key.to_lowercase().as_str()))
+            .map(|key| {
+                let value = vm.to_string(vm.struct_get(cfg_id, &key));
+                (key, value)
+            })
+            .collect(),
     };
 
-    let driver_name = config.driver.to_lowercase();
-
-    use crate::datasource::drivers::postgres::PostgresDriver;
-    use crate::datasource::drivers::sqlite::SqliteDriver;
-    match driver_name.as_str() {
-        "postgresql" | "postgres" => {
-            let driver = PostgresDriver::new(&config)
-                .map_err(|e| format!("Failed to create PostgreSQL datasource '{}': {}", name, e))?;
-            registry::register(&name, Arc::new(driver));
-            return Ok(BxValue::new_bool(true));
-        }
-        "sqlite" => {
-            let driver = SqliteDriver::new(&config)
-                .map_err(|e| format!("Failed to create SQLite datasource '{}': {}", name, e))?;
-            registry::register(&name, Arc::new(driver));
-            return Ok(BxValue::new_bool(true));
-        }
-        other => {
-            return Err(format!(
-                "Unknown datasource driver: '{}'. Supported: postgresql, sqlite",
-                other
-            ));
-        }
-    }
+    let driver = crate::datasource::drivers::create(&config).map_err(|e| format!("Failed to create datasource '{name}': {e}"))?;
+    registry::register(&name, driver);
+    Ok(BxValue::new_bool(true))
 }
 
 #[cfg(feature = "bif-datasource")]

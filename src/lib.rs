@@ -2162,38 +2162,28 @@ fn process_directory(
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "bif-datasource"))]
 fn register_datasources_from_config(project_dir: &Path) -> Result<()> {
-    use std::sync::Arc;
     let configs = modules::read_datasource_configs(project_dir)?;
     for (name, entry) in configs {
         let config = matchbox_vm::datasource::traits::DatasourceConfig {
-            driver: entry.driver.clone(),
+            driver: entry.driver,
             host: entry.host,
             port: entry.port,
             database: entry.database,
             username: entry.username,
             password: entry.password,
             max_connections: entry.max_connections,
+            properties: entry
+                .properties
+                .into_iter()
+                .map(|(key, value)| (key, value.as_str().map_or_else(|| value.to_string(), str::to_string)))
+                .collect(),
         };
-        match entry.driver.to_lowercase().as_str() {
-            "postgresql" | "postgres" => {
-                let driver =
-                    matchbox_vm::datasource::drivers::postgres::PostgresDriver::new(&config)
-                        .map_err(|e| {
-                            anyhow::anyhow!("Failed to create datasource '{}': {}", name, e)
-                        })?;
-                matchbox_vm::datasource::registry::register(&name, Arc::new(driver));
+        match matchbox_vm::datasource::drivers::create(&config) {
+            Ok(driver) => matchbox_vm::datasource::registry::register(&name, driver),
+            Err(error) if error.starts_with("Unknown datasource driver") => {
+                eprintln!("Warning: datasource '{name}': {error}, skipping.");
             }
-            "sqlite" => {
-                let driver = matchbox_vm::datasource::drivers::sqlite::SqliteDriver::new(&config)
-                    .map_err(|error| anyhow::anyhow!("Failed to create datasource '{}': {}", name, error))?;
-                matchbox_vm::datasource::registry::register(&name, Arc::new(driver));
-            }
-            other => {
-                eprintln!(
-                    "Warning: datasource '{}' has unknown driver '{}', skipping.",
-                    name, other
-                );
-            }
+            Err(error) => return Err(anyhow::anyhow!("Failed to create datasource '{name}': {error}")),
         }
     }
     Ok(())

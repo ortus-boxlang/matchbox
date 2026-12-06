@@ -43,15 +43,46 @@ pub struct QueryResult {
     pub rows: Vec<Vec<SqlValue>>,
 }
 
+/// The settings of one datasource, as `datasourceRegister()`, `this.datasources` or `matchbox.toml` give them.
 #[derive(Debug, Clone)]
 pub struct DatasourceConfig {
+    /// The driver name, such as `postgresql`, `sqlite`, `mysql`, `mariadb` or `mssql`.
     pub driver: String,
+    /// The host name. Empty means `localhost`.
     pub host: String,
+    /// The port. 0 means the driver's default.
     pub port: u16,
+    /// The database name, or the file of an SQLite database.
     pub database: String,
+    /// The user name.
     pub username: String,
+    /// The password.
     pub password: String,
+    /// The largest number of connections the pool opens.
     pub max_connections: u32,
+    /// Settings only some drivers read, such as `instanceName` or `protocol`, in the order given.
+    pub properties: Vec<(String, String)>,
+}
+
+impl DatasourceConfig {
+    /// A driver specific setting, matched ignoring case. `None` when it is missing or empty.
+    pub fn property(&self, name: &str) -> Option<&str> {
+        self.properties
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// The host, `localhost` when none was given.
+    pub fn host_or_localhost(&self) -> &str {
+        if self.host.is_empty() { "localhost" } else { &self.host }
+    }
+
+    /// The port, or the driver's default when none was given.
+    pub fn port_or(&self, default: u16) -> u16 {
+        if self.port == 0 { default } else { self.port }
+    }
 }
 
 /// The driver trait — implement per DB engine.

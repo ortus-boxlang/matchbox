@@ -164,6 +164,8 @@ fn end_application(vm: &mut VM, app: ApplicationState) {
             if let Some(name) = application_name(vm, listener) {
                 let caches = vm.instance_property(listener, "caches");
                 matchbox_vm::bifs::cache::application_end(vm, &name, caches).map_err(anyhow::Error::msg)?;
+                let datasources = vm.instance_property(listener, "datasources");
+                matchbox_vm::bifs::application_datasources_end(vm, datasources).map_err(anyhow::Error::msg)?;
             }
             ended?;
             vm.end_output_capture();
@@ -422,8 +424,11 @@ fn render_request(
             && let Some(name) = application_name(vm, listener)
         {
             if first {
+                let datasources = vm.instance_property(listener, "datasources");
                 let caches = vm.instance_property(listener, "caches");
-                if let Err(error) = matchbox_vm::bifs::cache::application_start(vm, &name, caches) {
+                if let Err(error) = matchbox_vm::bifs::application_datasources_start(vm, datasources)
+                    .and_then(|()| matchbox_vm::bifs::cache::application_start(vm, &name, caches))
+                {
                     applications.remove(&key);
                     return Err(anyhow::Error::msg(error));
                 }
