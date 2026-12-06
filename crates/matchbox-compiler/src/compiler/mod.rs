@@ -1639,7 +1639,10 @@ impl Compiler {
                     bail!("Static access `::` is not supported on {resolved}");
                 }
                 if self.is_runtime_module_class(&resolved) {
-                    bail!("Static access `::` is not yet supported on module class {resolved}");
+                    // Module classes are registered as globals under their dotted name.
+                    let idx = self.chunk.add_constant(Constant::String(BoxString::new(resolved.as_str())));
+                    self.chunk.emit1(op::GET_GLOBAL, idx, expr.line);
+                    return Ok(());
                 }
                 // A class defined in this program is a global; otherwise load its file, as `new` does.
                 let defined = !resolved.contains('.')

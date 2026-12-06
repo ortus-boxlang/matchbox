@@ -58,7 +58,7 @@ fn modules_survive_requests_gc_and_source_removal_with_classes_members_and_compo
     write(
         root,
         "boxlang_modules/greeter/models/Counter.bx",
-        "class { function init(value) { variables.value=value; return this; } function answer() { return variables.value; } }",
+        "class { static function twice(n) { return Counter::helper(n) * 2; } static function helper(n) { return n; } function init(value) { variables.value=value; return this; } function answer() { return variables.value; } }",
     );
     write(
         root,
@@ -78,7 +78,7 @@ fn modules_survive_requests_gc_and_source_removal_with_classes_members_and_compo
     write(
         root,
         "index.bxs",
-        "bx:wrap { writeOutput('X'.moduleGreet() & '|' & application.counter.answer() & '|' & webMarker()); } ",
+        "bx:wrap { writeOutput('X'.moduleGreet() & '|' & application.counter.answer() & '|' & webMarker() & '|' & bxModules.greeter.models.Counter::twice(4)); } ",
     );
     let runtime = runtime(root).unwrap();
     let engine = engine(root, runtime.clone());
@@ -89,7 +89,7 @@ fn modules_survive_requests_gc_and_source_removal_with_classes_members_and_compo
         req.headers.insert("x-test".into(), count.to_string());
         assert_eq!(
             engine.handle(req).unwrap().body,
-            format!("[Hi:X:{count}|42|{count}]").as_bytes()
+            format!("[Hi:X:{count}|42|{count}|8]").as_bytes()
         );
     }
 }

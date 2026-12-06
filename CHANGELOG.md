@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Static members as in BoxLang: `static { }` initializer blocks (run once, in order, before first use), the `static` scope inside static and instance methods (`static.counter++`), `static name = value;` as shorthand for `static.name = value`, and `Class::name` to read, assign, update and nest-assign a static variable from outside (`Counter::total = 10`). A class has one static scope shared by all its instances. Not yet: inherited static scopes (a subclass gets its own) and `this.name` falling back to a static variable
+- `Class::function()` works on module classes (`bxModules.greeter.models.Counter::twice( 4 )`, or through an import), under `--module` and the app server. Before, it failed to compile
 - `Class::function()` works on a class file, through an import, an import alias or a dotted path (`core.Color::named()`), as in BoxLang. Before, the class resolved to null. A class file that names itself (`new C()` or `C::f()` inside `C.bx`) no longer loads itself again
 - A class resolves a short name in `new Name()` relative to its own folder (a sibling class, or itself), as BoxLang does. Before, it failed with "Can only instantiate classes."
 
