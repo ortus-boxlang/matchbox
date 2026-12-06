@@ -17,7 +17,7 @@ BoxLang defines how the cache behaves. Never guess: run a script on BoxLang, rec
 | `tests/cache_oracle/expected/*.out` | What BoxLang printed. |
 | `tests/cache_oracle/pending.txt` | Cases MatchBox does not pass yet. A ratchet: it only shrinks. |
 | `tests/cache_oracle/oracle.py` | `fetch`, `record`, `verify`, `check`. |
-| `docs/design/cache-parity.md` | The design and the task list (C0 to C8). |
+| `docs/design/cache-parity.md` | The design and the task list (C0 to C10). |
 
 ## Add or change a behavior
 
@@ -66,6 +66,14 @@ BoxLang reaps from a timer thread. MatchBox reaps on use: `reap_if_due` runs at 
 
 Every case runs with the working directory `tests/cache_oracle/config`. Its `matchbox.toml` and `boxlang.json` both declare `jdbcoracle` (SQLite, each runtime its own file), so one script runs on both. BoxLang's `JDBCStore` only sees global datasources, not `this.datasources`. The recorded BoxLang is run with the `bx-sqlite` module installed in `~/.boxlang/modules/bx-sqlite` (download the zip from `downloads.ortussolutions.com/ortussolutions/boxlang-modules/bx-sqlite/<version>/`). Case 26 leaves out what BoxLang's JDBCStore does wrong on SQLite: it does not create the table (so the case does, with BoxLang's columns and `autoCreate: false`), it does not read `hits` back from the row, and eviction (`FETCH FIRST`) fails there. Live tests against PostgreSQL, MySQL, MariaDB and SQL Server are outside the oracle: set `MATCHBOX_TEST_<ENGINE>` (POSTGRESQL, MYSQL, MARIADB, MSSQL) to `host,port,database,user,password` and run `cargo test -p matchbox_vm --features bif-datasource --lib live_`.
 
-## Out of scope for a quick fix
+## The service surface
 
-Application caches in the Lambda and ESP32 runners have their own task in the design doc.
+`cacheService()` mirrors `ortus.boxlang.runtime.services.CacheService`. Read that class first when a method or event is missing: the methods and the events they announce are in the same file. `cache/service.rs` holds the registry (caches, and the custom providers `registerProvider` adds); the glue in `bifs/cache.rs` (`ServiceObject::dispatch`) announces the events. BoxLang takes a JVM class in `registerProvider`; MatchBox takes the name of a core provider, so that path has no oracle case and is covered by Rust unit tests. `replaceCache( name, cache )` registers the new cache under its own name. A script gets a cache it can register again by calling `shutdownCache` and then `setName()` on the object it kept. `service_shutdown` (called by the CLI after the script) announces `beforeCacheServiceShutdown` and `afterCacheServiceShutdown`; `afterCacheServiceStartup` is not announced because no script can hear it on BoxLang either. A shutdown prints in an order BoxLang does not fix (a parallel stream), so a case only listens to the two service events.
+
+## Application caches in the runners
+
+The CLI wrapper and the server call `application_start`. The Lambda runner calls it per invocation after `share_caches_between_vms()` (each invocation is a new VM), the ESP32 runner once in `run_application_start`. A runner needs `this.name` for the caches to exist.
+
+## Recording without the SQLite module
+
+`oracle.py` drops BoxLang's own log lines (`[WARN ]` and the like) from the output, so a missing `bx-sqlite` does not break `record`. Only case 26 needs the module; `verify` reports it as a difference when the module is missing.

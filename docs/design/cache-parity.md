@@ -1,6 +1,6 @@
 # Cache parity with BoxLang: API and design sketch
 
-Status: C0 to C5 are built (see the tasks table). C6 to C8 are next. Target: BoxLang 1.20 (`ortus.boxlang.runtime.cache`, about 7,000 lines of Java).
+Status: C0 to C10 are built. Target: BoxLang 1.20 (`ortus.boxlang.runtime.cache`, about 7,000 lines of Java).
 Goal: a `.bx` file that uses `cache()` behaves the same on BoxLang and on MatchBox. BoxLang is the oracle.
 
 ## Decisions already made
@@ -194,3 +194,31 @@ An unavailable store gives a clear error that names the platform.
 
 6. **JDBCStore comes after C7 and C8.** It will support every BoxLang vendor (Oracle, MySQL, MariaDB, PostgreSQL, SQL Server, Derby, HSQLDB, SQLite), because the Ortus database modules are in the `ortus-boxlang` organization. MatchBox needs an equivalent of each module (a pull request to each module repository) before the store can talk to that database. The oracle test runs the same script on each engine against its own database, so it compares behavior and not the table file.
 7. **The reaper runs on the VM's own thread, when the cache is used.** A rooted value is not safe to drop from another thread, so a timer thread cannot reap a cache that holds VM objects. Instead a cache whose `reapFrequency` has passed reaps itself on its next use (any `cache()` call or method call on it). The visible result is the same: expired entries are gone before anyone can see them, `reapCount` rises, and eviction runs. A cache nobody touches keeps its expired entries in memory until it is used again.
+
+## Service surface and runner caches (C9, C10)
+
+Reviewed against `CacheService.java` on BoxLang `development`. What was missing:
+
+| BoxLang | Shape in MatchBox |
+| --- | --- |
+| `registerCache( cache )` | Returns the cache. Fails with `Cache [x] already exists.` Announces `afterCacheRegistration` (`cacheService`, `cache`). |
+| `replaceCache( name, cache )` | Returns the service. When `name` exists: announces `beforeCacheReplacement` (`cacheService`, `oldCache`, `newCache`), then does the full `shutdownCache( name )`. Then `registerCache( cache )`. BoxLang registers under the new cache's own name, not under `name`, and so do we. |
+| `registerProvider( name, class )` | Returns the service. Fails with `Custom Provider [x] already exists.` BoxLang takes a Java class. MatchBox has no JVM, so the class is the name of a built-in provider (`BoxCacheProvider`), which makes `name` an alias. A MatchBox class as a provider is not supported and fails with a clear error. |
+| `removeProvider( name )` | Returns true when a provider was removed. |
+| `getProvider( name )` | Fails with `Cache Provider [x] does not exist. Valid providers are: [..]` for an unknown name. |
+| `afterCacheServiceStartup` | Not announced. BoxLang announces it before any script runs, so only module or configuration interceptors can hear it, and MatchBox has none. |
+| `beforeCacheServiceShutdown`, `afterCacheServiceShutdown` | Announced when the host shuts down. The CLI does it after the last line of the script, with every cache shut down in between (`service_shutdown`). The server does not call it yet. Data: `cacheService`. |
+| `afterCacheRegistration` for `createDefaultCache` | Announced like every other registration. |
+
+Application caches (`this.caches`) in the Lambda and ESP32 runners call `application_start` and `application_end` as the CLI wrapper and the server do.
+
+| # | Task | Done when |
+| --- | --- | --- |
+| C9 | Service methods and service events | Oracle cases 27 and 28 pass on both modes (done) |
+| C10 | Application caches in the Lambda and ESP32 runners | The runners call `application_start` (done; the Lambda runner compiles, the ESP32 runner cannot be built without the ESP toolchain) |
+
+Findings from the BoxLang source worth knowing:
+
+- `registerProvider`, `removeProvider` and `getProvider` work on a map of custom providers. The core provider is not in it, so `removeProvider( "BoxCacheProvider" )` is false and `registerProvider( "BoxCacheProvider", .. )` is the duplicate error.
+- `replaceCache( name, cache )` uses `name` only to find the cache to remove. The new cache is registered under its own name. The oracle pins this (case 27); it looks odd but matches the Javadoc's "a new one of the same name", so MatchBox does the same.
+- In the Lambda runner every invocation builds a fresh VM, so the application caches are shared between VMs. In the ESP32 runner there is one VM and they keep the objects.

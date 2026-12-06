@@ -1,0 +1,3 @@
+script = last line
+service before shutdown [cacheService] caches=5
+service after shutdown [cacheService] caches=0

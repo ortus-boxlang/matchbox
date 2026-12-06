@@ -18,6 +18,7 @@ MATCHBOX_BIN (default target/debug/matchbox). Standard library only.
 import difflib
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import urllib.request
@@ -68,8 +69,14 @@ def run(command: list[str], case: pathlib.Path) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
+LOG_LINE = re.compile(r"^\[\d{4}-\d\d-\d\dT[^\]]*\] \[[^\]]*\] \[(WARN|INFO|DEBUG)\s*\]")
+
+
 def boxlang(case: pathlib.Path) -> tuple[int, str]:
-    return run(["java", "-jar", str(JAR), "--bx-config", str(CONFIG / "boxlang.json")], case)
+    """Run one case on BoxLang. Its own log lines (a missing driver module, say) are not script output and are dropped."""
+    code, output = run(["java", "-jar", str(JAR), "--bx-config", str(CONFIG / "boxlang.json")], case)
+    kept = [line for line in output.splitlines(keepends=True) if not LOG_LINE.match(line)]
+    return code, "".join(kept)
 
 
 def matchbox(case: pathlib.Path) -> tuple[int, str]:

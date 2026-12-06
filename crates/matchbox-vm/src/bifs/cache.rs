@@ -22,6 +22,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Brand `native_object_data` uses to recognize a [`FilterObject`].
 const FILTER_BRAND: &str = "matchbox.cache.filter";
 
+/// Brand `native_object_data` uses to recognize a [`CacheObject`].
+const CACHE_BRAND: &str = "matchbox.cache.provider";
+
 /// Whether the caches are shared by every VM of the process (the server) and hold copies.
 static SHARED: AtomicBool = AtomicBool::new(false);
 
@@ -306,6 +309,15 @@ fn filter_arg(vm: &dyn BxVM, value: BxValue) -> Option<KeyFilter> {
     // SAFETY: only `FilterObject::native_data` hands out a pointer for this brand, and it points at
     // the object that is alive inside the VM for the duration of this call.
     Some(unsafe { &*(pointer as *const FilterObject) }.filter.clone())
+}
+
+/// The cache behind a value, when it is a cache object of the same value mode as `V`.
+fn cache_arg<V: CacheValue>(vm: &dyn BxVM, value: BxValue) -> Option<CacheHandle<V>> {
+    let pointer = vm.native_object_data(value, CACHE_BRAND)?;
+    // SAFETY: only `CacheObject::native_data` hands out a pointer for this brand, and it points at
+    // the object that is alive inside the VM for the duration of this call. The brand is the same for
+    // both value modes, but a VM only ever creates cache objects of the mode it runs in.
+    Some(unsafe { &*(pointer as *const CacheObject<V>) }.cache.clone())
 }
 
 /// Reads the keys of a call: several arguments are several keys, a single array is its items.
@@ -810,6 +822,10 @@ impl<V: CacheValue> CacheObject<V> {
 }
 
 impl<V: CacheValue> BxNativeObject for CacheObject<V> {
+    fn native_data(&self, kind: &str) -> Option<*mut std::ffi::c_void> {
+        (kind == CACHE_BRAND).then_some(self as *const Self as *mut std::ffi::c_void)
+    }
+
     fn get_property(&self, _name: &str) -> BxValue {
         BxValue::new_null()
     }
@@ -840,6 +856,11 @@ impl<V: CacheValue> CacheObject<V> {
                 Ok(object(vm, KeyObject { name }))
             }
             "gettype" => Ok(string(vm, "BoxCacheProvider")),
+            "setname" => {
+                let new_name = args.first().map(|a| vm.to_string(*a)).unwrap_or_default();
+                cache.locked().set_name(new_name);
+                Ok(object(vm, CacheObject::<V> { cache }))
+            }
             "isenabled" => Ok(BxValue::new_bool(cache.locked().is_enabled())),
             "getsize" => {
                 let n = cache.locked().size(first_filter.as_ref());
@@ -1133,6 +1154,19 @@ impl<V: CacheValue> ServiceObject<V> {
         vm.announce(event, data)
     }
 
+    /// Announces a service event with the service and the given named caches, as `replaceCache` does.
+    fn announce_caches(vm: &mut dyn BxVM, event: &str, caches: &[(&str, &CacheHandle<V>)]) -> Result<(), String> {
+        if !vm.has_interceptors(event) {
+            return Ok(());
+        }
+        let mut pairs = vec![("cacheService", object(vm, ServiceObject::<V>(PhantomData)))];
+        for (key, cache) in caches {
+            pairs.push((*key, object(vm, CacheObject::<V> { cache: (*cache).clone() })));
+        }
+        let data = struct_of(vm, pairs);
+        vm.announce(event, data)
+    }
+
     /// Shuts a cache down and unregisters it, announcing each step. Nothing happens for an unknown name.
     fn shutdown_named(vm: &mut dyn BxVM, cache_name: &str) -> Result<(), String> {
         let svc = V::service();
@@ -1184,7 +1218,35 @@ impl<V: CacheValue> ServiceObject<V> {
             }
             "createdefaultcache" => {
                 let created = svc.locked().create_default_cache(&text(vm, 0), now())?;
+                Self::announce(vm, "afterCacheRegistration", Some(&created), None)?;
                 Ok(object(vm, CacheObject::<V> { cache: created }))
+            }
+            "registercache" => {
+                let cache = args.first().and_then(|a| cache_arg::<V>(vm, *a)).ok_or("registerCache needs a cache")?;
+                svc.locked().register_cache(cache.clone())?;
+                Self::announce(vm, "afterCacheRegistration", Some(&cache), None)?;
+                Ok(object(vm, CacheObject::<V> { cache }))
+            }
+            "replacecache" => {
+                let cache_name = text(vm, 0);
+                let new_cache = args.get(1).and_then(|a| cache_arg::<V>(vm, *a)).ok_or("replaceCache needs a cache")?;
+                let old = svc.locked().get_cache(&cache_name).ok();
+                if let Some(old) = old {
+                    Self::announce_caches(vm, "beforeCacheReplacement", &[("oldCache", &old), ("newCache", &new_cache)])?;
+                    Self::shutdown_named(vm, &cache_name)?;
+                }
+                svc.locked().register_cache(new_cache.clone())?;
+                Self::announce(vm, "afterCacheRegistration", Some(&new_cache), None)?;
+                Ok(object(vm, ServiceObject::<V>(PhantomData)))
+            }
+            "registerprovider" => {
+                svc.locked().register_provider(&text(vm, 0), &text(vm, 1))?;
+                Ok(object(vm, ServiceObject::<V>(PhantomData)))
+            }
+            "removeprovider" => Ok(BxValue::new_bool(svc.locked().remove_provider(&text(vm, 0)))),
+            "getprovider" => {
+                let class = svc.locked().provider_class(&text(vm, 0))?;
+                Ok(string(vm, class))
             }
             "shutdowncache" => {
                 let cache_name = text(vm, 0);
@@ -1255,6 +1317,32 @@ fn application_end_of<V: CacheValue>(vm: &mut dyn BxVM, app: &str, caches: Optio
     for (name, _, _) in declared_caches(vm, caches)? {
         ServiceObject::<V>::shutdown_named(vm, &format!("{app}:{name}"))?;
     }
+    announce_all_events::<V>(vm)
+}
+
+/// Announces the end of the cache service, as BoxLang does when the runtime shuts down: the
+/// service event, every cache shut down and removed with its own events, then the service event again.
+///
+/// A host calls this once, after the last script line. Listeners registered with
+/// `boxRegisterInterceptor()` hear `beforeCacheServiceShutdown` and `afterCacheServiceShutdown` with
+/// the data `cacheService`.
+///
+/// # Errors
+///
+/// Fails when a listener throws.
+pub fn service_shutdown(vm: &mut dyn BxVM) -> Result<(), String> {
+    if shared() { service_shutdown_of::<PortableValue>(vm) } else { service_shutdown_of::<Held>(vm) }
+}
+
+/// [`service_shutdown`] for one value mode.
+fn service_shutdown_of<V: CacheValue>(vm: &mut dyn BxVM) -> Result<(), String> {
+    let none: [(&str, &CacheHandle<V>); 0] = [];
+    ServiceObject::<V>::announce_caches(vm, "beforeCacheServiceShutdown", &none)?;
+    let names = V::service().locked().registered_caches();
+    for name in names {
+        ServiceObject::<V>::shutdown_named(vm, &name)?;
+    }
+    ServiceObject::<V>::announce_caches(vm, "afterCacheServiceShutdown", &none)?;
     announce_all_events::<V>(vm)
 }
 

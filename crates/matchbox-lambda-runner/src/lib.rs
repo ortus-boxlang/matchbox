@@ -113,6 +113,7 @@ impl LambdaRuntime {
             let chunk = compile_source(application_path, &source)?;
             vm.interpret(chunk)?;
             let application = vm.construct_global_class("Application", Vec::new())?;
+            start_application_caches(&mut vm, application)?;
             call_optional_method(&mut vm, application, "onApplicationStart", Vec::new())?;
             Some(application)
         } else {
@@ -563,6 +564,29 @@ fn compile_source(path: &Path, source: &str) -> Result<matchbox_vm::Chunk> {
     .map_err(|err| anyhow!("Compiler Error in {}: {}", path.display(), err))?;
     chunk.reconstruct_functions();
     Ok(chunk)
+}
+
+/// Creates the caches the `Application` declares in `this.caches`, named `<this.name>:<cache>`.
+///
+/// Every invocation runs in a fresh VM, so the caches are shared between VMs: they hold copies of
+/// plain data and outlive the invocation, as the warm container does. An application without a
+/// `this.name` or without `this.caches` creates nothing. A cache that already exists is kept.
+///
+/// # Errors
+///
+/// Fails when `this.caches` is not a struct of cache definitions or a cache cannot be created.
+fn start_application_caches(vm: &mut VM, application: BxValue) -> Result<()> {
+    let Some(name) = vm
+        .instance_property(application, "name")
+        .filter(|value| !value.is_null())
+        .map(|value| vm.to_string(value))
+        .filter(|name| !name.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    matchbox_vm::bifs::cache::share_caches_between_vms();
+    let caches = vm.instance_property(application, "caches");
+    matchbox_vm::bifs::cache::application_start(vm, &name, caches).map_err(anyhow::Error::msg)
 }
 
 fn call_optional_method(

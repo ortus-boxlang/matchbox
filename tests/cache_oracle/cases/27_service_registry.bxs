@@ -1,0 +1,75 @@
+// The service's own surface: registerCache, replaceCache, the provider registry, and the events they announce.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+function fields( data ) { return listSort( structKeyList( data ), "text" ); }
+function listen( state, fn ) { boxRegisterInterceptor( fn, state ); }
+log = [];
+listen( "afterCacheRegistration", ( data ) => { log.append( "registered " & data.cache.getName() & " [" & fields( data ) & "]" ); } );
+listen( "beforeCacheReplacement", ( data ) => { log.append( "before replacement old=" & data.oldCache.getName() & " new=" & data.newCache.getName() & " [" & fields( data ) & "]" ); } );
+listen( "beforeCacheShutdown", ( data ) => { log.append( "before shutdown " & data.cache.getName() ); } );
+listen( "afterCacheShutdown", ( data ) => { log.append( "after shutdown " & data.cache.getName() ); } );
+listen( "beforeCacheRemoval", ( data ) => { log.append( "before removal " & data.cache.getName() ); } );
+listen( "afterCacheRemoval", ( data ) => { log.append( "after removal " & data.cacheName ); } );
+function show( title ) {
+	for ( l in log ) { p( title, l ); }
+	log.clear();
+}
+svc = cacheService();
+
+// registerCache
+a = svc.createCache( "s27a", "BoxCacheProvider", { reapFrequency: 3600 } );
+show( "create" );
+try { svc.registerCache( a ); } catch ( any e ) { p( "register twice", e.message ); }
+show( "register twice" );
+a.set( "k", 1 );
+svc.shutdownCache( "s27a" );
+p( "after shutdown has", svc.hasCache( "s27a" ) );
+show( "shutdown" );
+back = svc.registerCache( a );
+p( "register returns", back.getName() );
+p( "registered has", svc.hasCache( "s27a" ) );
+show( "register" );
+a.set( "k2", 2 );
+p( "usable again", ts( a.getKeys() ) );
+
+// replaceCache
+b = svc.createCache( "s27b", "BoxCacheProvider", { reapFrequency: 3600 } );
+b.set( "fromB", 1 );
+svc.shutdownCache( "s27b" );
+log.clear();
+b.setName( "s27a" );
+r = svc.replaceCache( "s27a", b );
+p( "replace returns service", r.hasCache( "s27a" ) );
+p( "replaced keys", ts( svc.getCache( "s27a" ).getKeys() ) );
+show( "replace" );
+c = svc.createCache( "s27c", "BoxCacheProvider", { reapFrequency: 3600 } );
+svc.shutdownCache( "s27c" );
+log.clear();
+c.setName( "s27new" );
+svc.replaceCache( "s27new", c );
+p( "replace absent", svc.hasCache( "s27new" ) );
+show( "replace absent" );
+d = svc.createCache( "s27d", "BoxCacheProvider", { reapFrequency: 3600 } );
+svc.shutdownCache( "s27d" );
+log.clear();
+d.setName( "s27other" );
+svc.replaceCache( "s27a", d );
+p( "replace under other name", svc.hasCache( "s27a" ) & " " & svc.hasCache( "s27other" ) );
+show( "replace other" );
+
+// createDefaultCache announces its registration
+svc.createDefaultCache( "s27default" );
+show( "createDefaultCache" );
+
+// the provider registry
+p( "providers", ts( svc.getRegisteredProviders() ) );
+p( "remove unknown", svc.removeProvider( "nope" ) );
+try { svc.getProvider( "nope" ); } catch ( any e ) { p( "getProvider unknown", e.message ); }
+try { svc.registerProvider( "BoxCacheProvider", nullValue() ); } catch ( any e ) { p( "register provider twice", e.message ); }
+try { svc.registerProvider( "boxcacheprovider", nullValue() ); } catch ( any e ) { p( "register provider case", e.message ); }
+p( "hasProvider alias", svc.hasProvider( "BoxCache" ) );
+p( "remove provider", svc.removeProvider( "BoxCacheProvider" ) );
+p( "remove provider again", svc.removeProvider( "BoxCacheProvider" ) );
+p( "providers after", ts( svc.getRegisteredProviders() ) );
+p( "hasProvider after", svc.hasProvider( "BoxCacheProvider" ) & " " & svc.hasProvider( "BoxCache" ) );
+try { svc.createCache( "s27late", "BoxCacheProvider", {} ); p( "create after remove", "ok" ); } catch ( any e ) { p( "create after remove", e.message ); }

@@ -99,6 +99,12 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
         &self.name
     }
 
+    /// Renames the cache. The service looks a cache up by the name it was registered under, so a
+    /// cache is renamed while it is not registered, as BoxLang's `setName` is used.
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+    }
+
     /// The processed properties.
     pub fn config(&self) -> &CacheConfig {
         &self.config
