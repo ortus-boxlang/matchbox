@@ -7042,8 +7042,10 @@ impl VM {
                             continue 'quantum;
                         }
                     }
-                    let a_s = self.to_box_string(a);
-                    let b_s = self.to_box_string(b);
+                    // A null joins as nothing, as in BoxLang: "a" & nullValue() is "a".
+                    let join_text = |vm: &Self, v: BxValue| if v.is_null() { BoxString::new("") } else { vm.to_box_string(v) };
+                    let a_s = join_text(self, a);
+                    let b_s = join_text(self, b);
                     let res_id = self.heap.alloc(GcObject::String(a_s.concat(&b_s)));
                     self.fibers[fiber_idx].stack.push(BxValue::new_ptr(res_id));
                 }

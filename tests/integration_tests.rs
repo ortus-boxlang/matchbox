@@ -322,6 +322,7 @@ script_test!(vm_i18n_bifs, "vm_i18n_bifs.bxs");
 script_test!(vm_watcher_bifs, "vm_watcher_bifs.bxs");
 script_test!(vm_cache_bifs, "vm_cache_bifs.bxs");
 script_test!(vm_box_register_interceptor, "vm_box_register_interceptor.bxs");
+script_test!(vm_null_concat, "vm_null_concat.bxs");
 #[cfg(feature = "qoq")]
 script_test!(vm_qoq_query_execute, "vm_qoq_query_execute.bxs");
 #[cfg(feature = "qoq")]

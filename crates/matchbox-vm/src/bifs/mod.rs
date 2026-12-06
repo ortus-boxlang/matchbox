@@ -1568,7 +1568,8 @@ fn to_string_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
     if args.len() != 1 {
         return Err("toString() expects exactly 1 argument".to_string());
     }
-    let s = vm.to_string(args[0]);
+    // toString( null ) is an empty string, as in BoxLang.
+    let s = if args[0].is_null() { String::new() } else { vm.to_string(args[0]) };
     Ok(BxValue::new_ptr(vm.string_new(s)))
 }
 
