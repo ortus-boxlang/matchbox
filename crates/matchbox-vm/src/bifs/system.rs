@@ -421,6 +421,108 @@ pub fn box_module_reload(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValu
     Err("Module hot reload is not supported; rebuild and restart the application".into())
 }
 
+/// `savecontent`, compiled as `__mb_savecontent( body, trim, append, previous )`: runs the body with its
+/// output captured. Returns a component result whose `returnValue` is the captured text (after `previous`
+/// when appending), or the body's own early-exit result, which discards the output as in BoxLang.
+pub fn save_content(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let [body, trim, append, previous] = args else {
+        return Err("savecontent requires a body, trim, append and the previous value".into());
+    };
+    let context = vm.execution_context()?;
+    let chunk = vm.current_chunk().ok_or("Component body context unavailable")?;
+    vm.begin_output_capture();
+    let result = vm.call_function_by_value(body, vec![context], chunk);
+    // The captured text is dropped when the body fails, as BoxLang does.
+    let output = vm.end_output_capture().unwrap_or_default();
+    let result = result?;
+    if let Some(id) = result.as_gc_id() {
+        if vm.native_object_data(result, "matchbox.component.body_result").is_some()
+            && vm.native_object_call_method(id, "isEarlyExit", &[])?.as_bool()
+        {
+            return Ok(result);
+        }
+    }
+    let mut text = if trim.as_bool() { output.trim().to_string() } else { output };
+    if append.as_bool() && !previous.is_null() {
+        text = format!("{}{}", vm.to_string(*previous), text);
+    }
+    let text = BxValue::new_ptr(vm.string_new(text));
+    Ok(crate::vm::component_runtime::body_result_with_value(vm, 0, text))
+}
+
+/// `<bx:_name />`, compiled as `__mb_customtag( tag, attributes, body, caller )`. Runs the tag template in
+/// `start` mode, then (the body always exists, empty for a self-closing tag) the body with its output captured
+/// into `thisComponent.generatedContent`, then the template again in `end` mode. The generated content is written
+/// after the end run's own output has been captured, as in BoxLang.
+pub fn custom_tag(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let [tag, attributes, body, caller] = args else {
+        return Err("A custom tag requires the tag, its attributes, a body and the caller".into());
+    };
+    let Some(attributes_id) = attributes.as_gc_id().filter(|_| vm.is_struct_value(*attributes)) else {
+        return Err("Custom tag attributes must be a struct".into());
+    };
+    // attributeCollection supplies attributes; the ones written on the tag win.
+    let merged = vm.struct_new();
+    let collection = vm.struct_get(attributes_id, "attributeCollection");
+    if let Some(collection_id) = collection.as_gc_id().filter(|_| vm.is_struct_value(collection)) {
+        for key in vm.struct_key_array(collection_id) {
+            let value = vm.struct_get(collection_id, &key);
+            vm.struct_set(merged, &key, value);
+        }
+    }
+    for key in vm.struct_key_array(attributes_id) {
+        if !key.eq_ignore_ascii_case("attributeCollection") {
+            let value = vm.struct_get(attributes_id, &key);
+            vm.struct_set(merged, &key, value);
+        }
+    }
+    let attributes = BxValue::new_ptr(merged);
+
+    let this_component = vm.struct_new();
+    let text = |vm: &mut dyn BxVM, value: &str| BxValue::new_ptr(vm.string_new(value.to_string()));
+    let mode = text(vm, "start");
+    vm.struct_set(this_component, "executionMode", mode);
+    vm.struct_set(this_component, "hasEndTag", BxValue::new_bool(!body.is_null()));
+    let empty = text(vm, "");
+    vm.struct_set(this_component, "generatedContent", empty);
+    let this_value = BxValue::new_ptr(this_component);
+    let chunk = vm.current_chunk().ok_or("Component body context unavailable")?;
+
+    vm.call_function_by_value(tag, vec![attributes, *caller, this_value], chunk.clone())?;
+
+    if !body.is_null() {
+        let inactive = text(vm, "inactive");
+        vm.struct_set(this_component, "executionMode", inactive);
+        let context = vm.execution_context()?;
+        vm.begin_output_capture();
+        let result = vm.call_function_by_value(body, vec![context], chunk.clone());
+        let output = vm.end_output_capture().unwrap_or_default();
+        let result = result?;
+        if let Some(id) = result.as_gc_id() {
+            if vm.native_object_data(result, "matchbox.component.body_result").is_some()
+                && vm.native_object_call_method(id, "isEarlyExit", &[])?.as_bool()
+            {
+                vm.write_output(&output);
+                return Ok(result);
+            }
+        }
+        let generated = text(vm, &output);
+        vm.struct_set(this_component, "generatedContent", generated);
+        let end = text(vm, "end");
+        vm.struct_set(this_component, "executionMode", end);
+        vm.begin_output_capture();
+        let end_result = vm.call_function_by_value(tag, vec![attributes, *caller, this_value], chunk);
+        let end_output = vm.end_output_capture().unwrap_or_default();
+        // The generated content is written even when the end run fails, then the end run's own output.
+        let generated = vm.struct_get(this_component, "generatedContent");
+        let generated = vm.to_string(generated);
+        vm.write_output(&generated);
+        vm.write_output(&end_output);
+        end_result?;
+    }
+    Ok(crate::vm::component_runtime::body_result_with_value(vm, 0, BxValue::new_null()))
+}
+
 /// `super.method( args )`, compiled as `__supercall( this, definingClass, method, args... )`.
 pub fn super_call(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 3 {

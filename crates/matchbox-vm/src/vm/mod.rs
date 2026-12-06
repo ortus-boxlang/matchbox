@@ -11,7 +11,7 @@ mod events;
 mod interceptors;
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 pub(crate) mod components;
-mod component_runtime;
+pub(crate) mod component_runtime;
 mod request_scope;
 mod struct_scope;
 mod bx_meta;

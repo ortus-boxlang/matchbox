@@ -346,27 +346,25 @@ impl<'a> TemplateParser<'a> {
     fn parse_if_tag(&mut self) -> Result<Option<Statement>> {
         let line = self.peek_line();
         // Collect condition expression
-        let mut cond_text = String::new();
+        // The condition is the raw source between the tag name and the closing `>`, so operators
+        // the template lexer splits (`==`, `eq`, `is`) and string quotes survive untouched.
+        let mut cond_start: Option<usize> = None;
+        let mut cond_end = 0usize;
         loop {
             match self.peek_kind() {
                 Some(TokenKind::ComponentClose) => { self.pos += 1; break; }
                 Some(TokenKind::ComponentSelfClose) => { self.pos += 1; return Ok(None); }
-                Some(TokenKind::Identifier) | Some(TokenKind::Number) | Some(TokenKind::String)
-                | Some(TokenKind::Equal) | Some(TokenKind::Plus) | Some(TokenKind::Minus)
-                | Some(TokenKind::Star) | Some(TokenKind::Slash) | Some(TokenKind::Dot)
-                | Some(TokenKind::Less) | Some(TokenKind::Greater) | Some(TokenKind::Ampersand)
-                | Some(TokenKind::EqualEqual) | Some(TokenKind::BangEqual)
-                | Some(TokenKind::LessEqual) | Some(TokenKind::GreaterEqual)
-                | Some(TokenKind::AmpAmp) | Some(TokenKind::PipePipe)
-                | Some(TokenKind::LeftParen) | Some(TokenKind::RightParen)
-                | Some(TokenKind::Bang) => {
-                    let lex = self.advance_lexeme().unwrap_or_default();
-                    if !cond_text.is_empty() { cond_text.push(' '); }
-                    cond_text.push_str(&lex);
+                Some(_) => {
+                    if let Some(token) = self.tokens.get(self.pos) {
+                        cond_start.get_or_insert(token.span.start);
+                        cond_end = token.span.end;
+                    }
+                    self.pos += 1;
                 }
-                _ => { self.pos += 1; }
+                None => break,
             }
         }
+        let cond_text = cond_start.map(|start| self.source[start..cond_end].to_string()).unwrap_or_default();
 
         // Parse condition
         let condition = if !cond_text.trim().is_empty() {

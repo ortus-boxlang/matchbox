@@ -1,0 +1,13 @@
+<bx:script>
+mode = thisComponent.executionMode;
+names = [];
+for ( key in attributes ) { names.append( key ); }
+names.sort( "textnocase" );
+echo( "[" & mode & ":" & thisComponent.hasEndTag & ":" & names.toList( "," ) & "]" );
+caller.fromTag = "set by tag";
+tagLocal = "tag local";
+if ( mode == "end" ) {
+    echo( "<" & thisComponent.generatedContent & ">" );
+    thisComponent.generatedContent = "";
+}
+</bx:script>

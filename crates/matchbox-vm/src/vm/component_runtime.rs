@@ -57,7 +57,12 @@ pub(super) fn default_body_result(vm: &mut dyn BxVM) -> BxValue {
     }))))
 }
 
-fn body_result(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+/// A component result of `kind` carrying `value`, for built-in components that return data to their caller.
+pub(crate) fn body_result_with_value(vm: &mut dyn BxVM, kind: u8, value: BxValue) -> BxValue {
+    BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(BodyResult { kind, value }))))
+}
+
+pub(crate) fn body_result(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() != 2 || !(args[0].is_number() || args[0].is_int()) {
         return Err("Body result requires a result type and value".into());
     }

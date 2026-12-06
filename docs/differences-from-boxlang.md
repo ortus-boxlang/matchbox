@@ -91,7 +91,7 @@ These BoxLang language features exist in the JVM runtime but are not yet availab
 | `include` / `import` multi-file | ⚠️ Partial | `import` works for classes; `include` not fully supported |
 | Switch / match statements | ❌ | Use `if/else if` chains |
 | `cfhttp` / HTTP component syntax | ❌ | Use the native [`http()` BIF](http.md) instead |
-| Template / tag syntax (`.bxm`) | ⚠️ Partial | `bx:set`, `bx:output`, `bx:if`, `bx:loop`, `bx:switch`, `bx:try`, `bx:function` and `bx:include` work, and `matchbox-server` hosts `.bxm` apps. `bx:savecontent` and custom `<bx:_name />` components are not available yet |
+| Template / tag syntax (`.bxm`) | ⚠️ Partial | `bx:set`, `bx:output`, `bx:if`, `bx:loop`, `bx:switch`, `bx:try`, `bx:function` and `bx:include` work, and `matchbox-server` hosts `.bxm` apps. `bx:savecontent` works (`variable`, `trim`, `append`, and `return` inside it). A computed `variable` name is a key of the `variables` scope, and `break` or `continue` inside it that target a loop outside it are not supported. Custom tags (`<bx:_name />`) work like the JVM: `attributes`, `caller` and `thisComponent` (`thisTag` does not exist in BoxLang either), start and end modes, and `generatedContent`. `customComponentsDirectory`, `<bx:module>` and the `exit` component are not supported yet |
 | Query of Queries | ❌ | No database layer |
 | Component (`cfc`) files | ❌ | Use `.bxs` class files |
 | ORM / Hibernate | ❌ | No persistence layer |

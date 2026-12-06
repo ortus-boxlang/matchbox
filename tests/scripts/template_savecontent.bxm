@@ -1,0 +1,66 @@
+<bx:script>
+function expect( actual, expected, label ) {
+    if ( actual != expected ) { throw( "failed: " & label & " expected [" & expected & "] got [" & actual & "]" ); }
+}
+function render( name ) {
+    bx:savecontent variable="html" trim=true {
+        echo( "  Hello " & name & "  " );
+    }
+    return html;
+}
+</bx:script>
+<bx:savecontent variable="page">Hello <bx:output>#1 + 1#</bx:output>!</bx:savecontent>
+<bx:script>
+expect( page, "Hello 2!", "captures template output" );
+</bx:script>
+
+<bx:savecontent variable="trimmed" trim="true">
+    spaced
+</bx:savecontent>
+<bx:script>
+expect( trimmed, "spaced", "trim removes surrounding whitespace" );
+expect( render( "Ada" ), "Hello Ada", "works inside a function with a local variable" );
+</bx:script>
+
+<bx:set log = "a">
+<bx:savecontent variable="log" append="true">b</bx:savecontent>
+<bx:savecontent variable="log" append="true">c</bx:savecontent>
+<bx:script>
+expect( log, "abc", "append adds to the previous value" );
+</bx:script>
+
+<bx:savecontent variable="outer">[<bx:savecontent variable="inner">in</bx:savecontent><bx:output>#inner#</bx:output>]</bx:savecontent>
+<bx:script>
+expect( outer, "[in]", "savecontent can nest" );
+
+// output is not leaked when the capture ends in an error
+caught = false;
+try {
+    bx:savecontent variable="lost" { echo( "x" ); throw( "boom" ); }
+} catch ( any e ) { caught = true; }
+expect( caught, true, "errors propagate out of savecontent" );
+
+// any variable path works
+data = {};
+bx:savecontent variable="data.page" { echo( "in struct" ); }
+expect( data.page, "in struct", "savecontent into a struct key" );
+bx:savecontent variable="variables.scoped" { echo( "scoped" ); }
+expect( scoped, "scoped", "variables. prefix" );
+
+// a computed name
+name = "computed";
+bx:savecontent variable="#name#" { echo( "dynamic" ); }
+expect( computed, "dynamic", "variable name computed at run time" );
+
+// return inside the body discards the output, leaves the variable alone, and returns from the function
+function early() {
+    kept = "before";
+    bx:savecontent variable="kept" {
+        echo( "lost" );
+        return "early";
+    }
+    return "late";
+}
+expect( early(), "early", "return inside savecontent returns from the function" );
+println( "savecontent ok" );
+</bx:script>
