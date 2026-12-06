@@ -111,7 +111,7 @@ impl BxNativeObject for BxQueryColumn {
         let column = BxValue::new_ptr(vm.string_new(self.column.clone()));
         match name.to_lowercase().as_str() {
             "getcell" if args.len() == 1 => {
-                vm.native_object_call_method(self.query_id, "getcell", &[column, args[0]])
+                vm.native_object_call_method(self.query_id, "cell", &[column, args[0]])
             }
             "setcell" if args.len() == 2 => {
                 vm.native_object_call_method(self.query_id, "setcell", &[column, args[1], args[0]])
@@ -200,6 +200,22 @@ impl BxNativeObject for BxQuery {
                 let row = args.first().map_or(1.0, |row| row.as_number()) as usize;
                 self.current_row = row.max(1);
                 Ok(BxValue::new_null())
+            }
+            "cell" => {
+                // Internal: `q.col` and `q.col[ n ]`. BoxLang gives an empty string for a row the query
+                // does not have (an empty query, or `q.col[ 9 ]`), where `getCell` throws.
+                let col_name = vm.to_string(args[0]);
+                let col_idx = self
+                    .col_index(&col_name)
+                    .ok_or_else(|| format!("Column '{}' not found", col_name))?;
+                let row_num = args.get(1).map_or(self.current_row, |row| row.as_number() as usize);
+                match row_num.checked_sub(1).and_then(|row| self.data[col_idx].get(row)) {
+                    Some(value) => {
+                        let value = value.clone();
+                        Ok(sql_to_bx(vm, &value))
+                    }
+                    None => Ok(BxValue::new_ptr(vm.string_new(String::new()))),
+                }
             }
             "columnref" => {
                 if args.is_empty() {

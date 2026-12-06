@@ -585,6 +585,8 @@ pub struct VM {
     pub gc_suspended: bool,
     native_exception_depth: usize,
     native_callback_exception: Option<(String, Rc<gc::RootedValue>)>,
+    /// The `for ( row in query )` loops that are running, innermost last; see [`QueryLoop`].
+    query_loops: Vec<QueryLoop>,
     function_events: HashMap<usize, BxValue>,
     automatic_event_depth: usize,
     thread_futures: HashSet<usize>,
@@ -609,6 +611,32 @@ pub struct VM {
 
 #[cfg(all(target_arch = "wasm32", feature = "js"))]
 const JS_INTEROP_MAX_DEPTH: usize = 32;
+
+/// A `for ( row in query )` loop that is running. While it runs the query's current row follows the
+/// loop; when it is left, by running out, `break`, `return` or an exception, the row it found is put back.
+#[cfg(not(target_arch = "wasm32"))]
+struct QueryLoop {
+    /// Fiber the loop runs on.
+    fiber: usize,
+    /// Absolute stack index of the slot that holds the query.
+    collection_slot: usize,
+    /// Heap id of the query.
+    query: usize,
+    /// The query's current row when the loop began, 1-based.
+    saved_row: BxValue,
+}
+
+/// What a read of a query column through the VM returns.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum ColumnRead {
+    /// The cell of the current row (`q.col`).
+    Cell,
+    /// A reference to the column, the base of `q.col[ n ]`.
+    Reference,
+    /// The whole column as an array (`arrayLen( q["col"] )`).
+    Array,
+}
 
 impl VM {
     fn datetime_value(&self, val: BxValue) -> Option<DateTime<Utc>> {
@@ -2746,6 +2774,7 @@ impl VM {
             gc_suspended: false,
             native_exception_depth: 0,
             native_callback_exception: None,
+            query_loops: Vec::new(),
             function_events: HashMap::new(),
             automatic_event_depth: 0,
             thread_futures: HashSet::new(),
@@ -3078,21 +3107,55 @@ impl VM {
         }
     }
 
-    /// Reads column `name` of the query at heap id `id`: the cell of the current row, or a column
-    /// reference when `want_ref` is set (the base of `q.col[ n ]`). An unknown column gives null.
-    ///
-    /// # Errors
-    /// Fails when the query has no row to read, as BoxLang does.
+    /// Reads column `name` of the query at heap id `id` as `read` asks: the cell of the current row, a
+    /// reference to the column (the base of `q.col[ n ]`), or the whole column as an array. An unknown
+    /// column gives null.
     #[cfg(not(target_arch = "wasm32"))]
-    fn query_column_value(&mut self, id: usize, name: &str, want_ref: bool) -> Result<BxValue, String> {
+    fn query_column_value(&mut self, id: usize, name: &str, read: ColumnRead) -> Result<BxValue, String> {
         let column = BxValue::new_ptr(self.string_new(name.to_string()));
         let exists = BxVM::native_object_call_method(self, id, "columnexists", &[column])?;
         if !exists.as_bool() {
             return Ok(BxValue::new_null());
         }
-        let method = if want_ref { "columnref" } else { "getcell" };
+        let method = match read {
+            ColumnRead::Cell => "cell",
+            ColumnRead::Reference => "columnref",
+            ColumnRead::Array => "columndata",
+        };
         BxVM::native_object_call_method(self, id, method, &[column])
     }
+
+    /// Ends the query loops of `fiber_idx` whose query slot is at or above stack index `stack_len`, innermost
+    /// first, and puts each query back on the row it was on before its loop began. Called wherever the stack
+    /// is cut back: a `return`, a caught exception, a frame lost to an exception.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn unwind_query_loops(&mut self, fiber_idx: usize, stack_len: usize) {
+        while let Some(entry) = self.query_loops.last() {
+            if entry.fiber != fiber_idx || entry.collection_slot < stack_len {
+                break;
+            }
+            let entry = self.query_loops.pop().unwrap();
+            let _ = BxVM::native_object_call_method(self, entry.query, "setcurrentrow", &[entry.saved_row]);
+        }
+    }
+
+    /// Registers a `for` loop over `collection` (at absolute stack index `slot`) when it is a query.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn begin_query_loop(&mut self, fiber_idx: usize, slot: usize, collection: BxValue) {
+        let Some(id) = collection.as_gc_id() else { return };
+        if !matches!(self.heap.get_opt(id), Some(GcObject::NativeObject(_)))
+            || BxVM::native_object_query_columns(self, id).is_none()
+        {
+            return;
+        }
+        if let Ok(saved_row) = BxVM::native_object_call_method(self, id, "currentrow", &[]) {
+            self.query_loops.push(QueryLoop { fiber: fiber_idx, collection_slot: slot, query: id, saved_row });
+        }
+    }
+
+    /// Wasm has no queries, so there are no query loops to end.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn unwind_query_loops(&mut self, _fiber_idx: usize, _stack_len: usize) {}
 
     /// One step of `for ( row in query )`: the row struct and the 1-based row number.
     #[cfg(target_arch = "wasm32")]
@@ -3121,9 +3184,6 @@ impl VM {
             .as_number() as usize;
         let row_number = BxValue::new_number((cursor + 1) as f64);
         if cursor >= count {
-            // The loop is over: the query goes back to its first row.
-            BxVM::native_object_call_method(self, id, "setcurrentrow", &[BxValue::new_number(1.0)])
-                .map_err(anyhow::Error::msg)?;
             return Ok(Some((true, None, None)));
         }
         BxVM::native_object_call_method(self, id, "setcurrentrow", &[row_number])
@@ -6099,7 +6159,7 @@ impl VM {
                     let value = self.literal_struct(&kv_pairs);
                     self.fibers[fiber_idx].stack.push(value);
                 }
-                op::INDEX | op::SAFE_INDEX | op::INDEX_REF => {
+                op::INDEX | op::SAFE_INDEX | op::INDEX_REF | op::INDEX_COLUMN => {
                     let index_val = self.fibers[fiber_idx].stack.pop().unwrap();
                     let base_val = self.fibers[fiber_idx].stack.pop().unwrap();
                     if self.class_reference_target(base_val).is_some() {
@@ -6195,7 +6255,11 @@ impl VM {
                             GcObject::NativeObject(obj) if obj.borrow().query_columns().is_some() => {
                                 // `q[ "col" ]`: the current row's cell, or the column for `q[ "col" ][ n ]`.
                                 let name = self.to_string(index_val);
-                                match self.query_column_value(id, &name, opcode == op::INDEX_REF) {
+                                match self.query_column_value(id, &name, match opcode {
+                                    op::INDEX_REF => ColumnRead::Reference,
+                                    op::INDEX_COLUMN => ColumnRead::Array,
+                                    _ => ColumnRead::Cell,
+                                }) {
                                     Ok(value) => self.fibers[fiber_idx].stack.push(value),
                                     Err(error) => vm_throw!("{}", error),
                                 }
@@ -6558,7 +6622,7 @@ impl VM {
                                     property
                                 } else if is_query {
                                     #[cfg(not(target_arch = "wasm32"))]
-                                    match self.query_column_value(id, &name, want_ref) {
+                                    match self.query_column_value(id, &name, if want_ref { ColumnRead::Reference } else { ColumnRead::Cell }) {
                                         Ok(value) => value,
                                         Err(error) => vm_throw!("{}", error),
                                     }
@@ -7475,6 +7539,14 @@ impl VM {
                 }
 
                 // --- Control Flow / Misc ---
+                op::ITER_END => {
+                    // The loop is left (it ran out or `break`): the query goes back to the row it was on.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let collection_slot = stack_base + op0 as usize;
+                        self.unwind_query_loops(fiber_idx, collection_slot);
+                    }
+                }
                 op::ITER_NEXT => {
                     let collection_slot = op0;
                     let word1 = next_word!();
@@ -7506,6 +7578,10 @@ impl VM {
                             )
                         };
 
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if cursor_val == 0 {
+                            self.begin_query_loop(fiber_idx, collection_idx, collection);
+                        }
                         if let Some(step) = self.query_iteration_step(collection, cursor_val)? {
                             step
                         } else if let Some(id) = collection.as_gc_id() {
@@ -8151,6 +8227,9 @@ impl VM {
         };
         let fiber = &mut self.fibers[fiber_idx];
         let frame = fiber.frames.pop().unwrap();
+        let frame_base = frame.stack_base;
+        self.unwind_query_loops(fiber_idx, frame_base);
+        let fiber = &mut self.fibers[fiber_idx];
         if fiber.frames.is_empty() {
             return Ok(Some(result));
         }
@@ -8230,6 +8309,8 @@ impl VM {
             }
 
             let event_error = self.fail_function_events(fiber_idx, val).err();
+            let lost_base = self.fibers[fiber_idx].frames[frame_idx].stack_base;
+            self.unwind_query_loops(fiber_idx, lost_base);
             self.fibers[fiber_idx].frames.pop();
             if let Some(error) = event_error {
                 return self.throw_error(fiber_idx, &error);

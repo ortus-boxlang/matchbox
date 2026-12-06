@@ -1907,7 +1907,7 @@ impl JitState {
                 op::SET_LOCAL | op::SET_LOCAL_POP => arg < 32 && writable & (1 << arg) != 0,
                 op::INC_LOCAL => calls.is_some() && arg < 32 && writable & (1 << arg) != 0,
                 op::LOOP => writable != 0 && (arg as usize) == ip + 1,
-                op::INDEX | op::INDEX_REF => true,
+                op::INDEX | op::INDEX_REF | op::INDEX_COLUMN => true,
                 // Compiling an untaken read must not upgrade key presentation.
                 op::MEMBER | op::MEMBER_REF => matches!(consts.get(arg as usize), Some(crate::types::Constant::String(name)) if { let mut name=name.clone(); let text=name.as_flat_str(); text==text.to_lowercase() }),
                 op::GET_PRIVATE => callees.contains(&ip),
@@ -1974,7 +1974,7 @@ impl JitState {
                 | op::GREATER
                 | op::GREATER_EQUAL
                 | op::INDEX
-                | op::INDEX_REF => 1,
+                | op::INDEX_REF | op::INDEX_COLUMN => 1,
                 op::CALL => (word >> 8) as i32,
                 op::NOT | op::MEMBER | op::MEMBER_REF => 0,
                 _ => return None, // calls across branches/stores stay interpreted
@@ -2076,7 +2076,7 @@ impl JitState {
                         break;
                     }
                     op::GET_LOCAL | op::GET_PRIVATE | op::CONSTANT | op::DUP => depth += 1,
-                    op::INDEX | op::INDEX_REF => depth -= 1,
+                    op::INDEX | op::INDEX_REF | op::INDEX_COLUMN => depth -= 1,
                     op::STRUCT => depth += 1 - 2 * op02 as i32,
                     op::SET_LOCAL_POP | op::POP => depth -= 1,
                     op::CALL => {
@@ -2129,7 +2129,7 @@ impl JitState {
         self.func_counter += 1;
         self.ctx.func.signature = sig;
 
-        let readers = if code.iter().any(|word| matches!((word & 0xFF) as u8, op::INDEX | op::INDEX_REF | op::MEMBER | op::MEMBER_REF)) {
+        let readers = if code.iter().any(|word| matches!((word & 0xFF) as u8, op::INDEX | op::INDEX_REF | op::INDEX_COLUMN | op::MEMBER | op::MEMBER_REF)) {
             let mut sig = self.module.make_signature();
             sig.params.extend([
                 AbiParam::new(ptr_type),
@@ -2372,9 +2372,9 @@ impl JitState {
                             vstack.push(builder.ins().stack_load(I64, spill_slots[0], 0));
                         }
                     }
-                    op::INDEX | op::INDEX_REF | op::MEMBER | op::MEMBER_REF => {
+                    op::INDEX | op::INDEX_REF | op::INDEX_COLUMN | op::MEMBER | op::MEMBER_REF => {
                         let out = builder.ins().stack_addr(ptr_type, spill_slots[0], 0);
-                        let call = if matches!(opcode, op::INDEX | op::INDEX_REF) {
+                        let call = if matches!(opcode, op::INDEX | op::INDEX_REF | op::INDEX_COLUMN) {
                             let index = vstack.pop().unwrap();
                             let value = vstack.pop().unwrap();
                             builder
