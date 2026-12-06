@@ -188,7 +188,7 @@ An unavailable store gives a clear error that names the platform.
 | C5 | Rooted and portable value modes | Server shares one cache across workers (done) |
 | C6 | FileSystemStore, JDBCStore, platform errors | Store corpus passes on native (FileSystemStore done; JDBCStore later, see below) |
 | C7 | Reaper and `getAsync` | Expiry and reap timing match within tolerance (done: reaps on use, decision 7) |
-| C8 | Events and `bx:cache` | Event corpus passes |
+| C8 | Events and `bx:cache` | Event corpus passes (done, with application caches) |
 
 ## Decisions made while building
 

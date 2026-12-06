@@ -110,6 +110,7 @@ mod jni {
 }
 mod binary;
 pub mod cache;
+pub(crate) mod cache_component;
 pub(crate) mod cli;
 mod conversion;
 mod crypto;

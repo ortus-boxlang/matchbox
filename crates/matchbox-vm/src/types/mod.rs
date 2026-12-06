@@ -290,6 +290,9 @@ pub trait BxVM {
     fn unregister_interceptor(&mut self, _target: BxValue) -> Result<(), String> { Err("Interception unavailable".into()) }
     fn new_interceptor(&mut self, _class: &str, _properties: BxValue, _name: &str, _record: Option<BxValue>) -> Result<BxValue, String> { Err("Interception unavailable".into()) }
     fn announce(&mut self, _name: &str, _data: BxValue) -> Result<(), String> { Err("Interception unavailable".into()) }
+    /// True when `message` is the error of an exception that is already being raised, such as one thrown
+    /// by a callback the native function called. Such an error must be returned as it is.
+    fn has_pending_exception(&self, _message: &str) -> bool { false }
     /// True when something listens for the event, so a caller can skip building its data.
     fn has_interceptors(&self, _name: &str) -> bool { false }
 

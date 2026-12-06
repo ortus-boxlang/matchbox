@@ -1,0 +1,32 @@
+[body1][body1][body1]
+body ran = 1
+entries = 1
+body timeout in seconds = 86400
+keyed keyed 
+keyed entries = 2
+keyed keys end with the key = true|true
+keyed keys differ = true
+idle
+idleTime is the timeout when there is no timespan = 43200
+put and get = v1
+put timeout = 86400
+put idle = 0
+put with a body = from the body
+stripWhitespace = [padded]
+after delete = false
+flush a key = [a2, body, ws]
+flush all = 0
+cacheName = in custom
+not in default = false
+name inside a function = fv
+missing key on get = Application: Attempt is empty
+get without a name = Application: A variable name is required when specifying the cache action [get]
+get without a key = Application: An explict key attribute is required for the cache action [get]
+put without a key = Application: An explict key attribute is required for the cache action [put]
+delete without a key = Application: The cache method [delete] was specified but no key was provided for deletion
+servercache = Application: The specified cache action [servercache] is is not valid in the current runtime
+bad action = BoxValidationException: Input [action] for component [Cache] must be one of the following values:
+unknown cache = Application: Cache [nothere] does not exist.
+directory cache = on disk
+directory holds the file = d1.cache
+directory flushed = 0
