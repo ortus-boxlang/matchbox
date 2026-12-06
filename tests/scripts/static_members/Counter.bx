@@ -1,0 +1,11 @@
+class {
+    static {
+        static.counter = 5;
+        static.names = [ "a", "b" ];
+        static.built = static.names.len();
+    }
+    static function bump() { static.counter++; return static.counter; }
+    function readStatic() { return static.counter; }
+    function readVars() { return variables.counter ?: "no-vars"; }
+    function bumpInstance() { static.counter++; return static.counter; }
+}

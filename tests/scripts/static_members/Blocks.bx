@@ -1,0 +1,12 @@
+class {
+    static {
+        static.log = [];
+        static.log.append( "block1" );
+    }
+    static bare = "b";
+    static {
+        static.log.append( "block2" );
+    }
+    function init() { static.log.append( "init" ); return this; }
+    static function logged() { return static.log.toList( "," ); }
+}

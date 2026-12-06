@@ -1,0 +1,4 @@
+class {
+    static counter = 0;
+    static function value() { return static.counter; }
+}

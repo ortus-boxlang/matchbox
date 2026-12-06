@@ -2325,6 +2325,12 @@ impl Compiler {
                 self.stack_value_ready = false;
                 Ok(())
             }
+            ExpressionKind::Identifier(name) if name == "__mb_receiver" => {
+                // The class or instance a method runs on; `static` reads its class's static scope.
+                let idx = self.chunk.add_constant(Constant::String(BoxString::new("this")));
+                self.chunk.emit1(op::GET_PRIVATE, idx as u32, expr.line);
+                Ok(())
+            }
             ExpressionKind::Identifier(name) => {
                 let lower_name = name.to_lowercase();
                 let is_js_import = self
