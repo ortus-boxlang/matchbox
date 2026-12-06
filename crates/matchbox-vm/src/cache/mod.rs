@@ -11,6 +11,8 @@ pub mod entry;
 pub mod events;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod fs_store;
+#[cfg(all(feature = "bif-datasource", not(any(target_arch = "wasm32", target_os = "espidf"))))]
+pub mod jdbc_store;
 pub mod filter;
 pub mod key;
 pub mod persist;

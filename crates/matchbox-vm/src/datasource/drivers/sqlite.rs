@@ -45,9 +45,7 @@ fn sqlite_value_from_ref(value: ValueRef<'_>) -> Result<SqlValue, String> {
         ValueRef::Integer(value) => Ok(SqlValue::Int(value)),
         ValueRef::Real(value) => Ok(SqlValue::Float(value)),
         ValueRef::Text(value) => Ok(SqlValue::Text(String::from_utf8_lossy(value).into_owned())),
-        ValueRef::Blob(_) => {
-            Err("SQLite query returned a BLOB/blob value, which is not supported".to_string())
-        }
+        ValueRef::Blob(value) => Ok(SqlValue::Bytes(value.to_vec())),
     }
 }
 

@@ -8,6 +8,8 @@ use super::persist::Persist;
 use super::policy::EvictionPolicy;
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 use super::fs_store::FileSystemStore;
+#[cfg(all(feature = "bif-datasource", not(any(target_arch = "wasm32", target_os = "espidf"))))]
+use super::jdbc_store::{DEFAULT_TABLE as JDBC_DEFAULT_TABLE, JdbcStore};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
@@ -246,6 +248,9 @@ pub enum AnyStore<V> {
     /// One file per entry, [`FileSystemStore`].
     #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
     FileSystem(FileSystemStore<V>),
+    /// One row per entry in a datasource, [`JdbcStore`].
+    #[cfg(all(feature = "bif-datasource", not(any(target_arch = "wasm32", target_os = "espidf"))))]
+    Jdbc(JdbcStore<V>),
 }
 
 /// Calls the same method on whichever store the enum holds.
@@ -256,6 +261,8 @@ macro_rules! on_store {
             AnyStore::BlackHole($s) => $call,
             #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
             AnyStore::FileSystem($s) => $call,
+            #[cfg(all(feature = "bif-datasource", not(any(target_arch = "wasm32", target_os = "espidf"))))]
+            AnyStore::Jdbc($s) => $call,
         }
     };
 }
@@ -310,7 +317,7 @@ impl<V: Clone + Persist> ObjectStore<V> for AnyStore<V> {
 /// # Errors
 ///
 /// Returns BoxLang's `Unable to load the custom object store: <name>` for names it does not know,
-/// which includes `JDBCStore` until it exists. `FileSystemStore` fails when `directory` is missing
+/// `FileSystemStore` fails when `directory` is missing
 /// or cannot be created, and is not available in WebAssembly or on ESP32.
 pub fn build_store<V: Clone + Persist>(name: &str, config: &CacheConfig) -> Result<AnyStore<V>, String> {
     match name.to_ascii_lowercase().as_str() {
@@ -320,10 +327,29 @@ pub fn build_store<V: Clone + Persist>(name: &str, config: &CacheConfig) -> Resu
         "blackholestore" => Ok(AnyStore::BlackHole(BlackHoleStore)),
         #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
         "filesystemstore" => Ok(AnyStore::FileSystem(FileSystemStore::new(StoreSettings::from_config(config), config.str("directory"))?)),
+        #[cfg(all(feature = "bif-datasource", not(any(target_arch = "wasm32", target_os = "espidf"))))]
+        "jdbcstore" => build_jdbc_store(config),
+        #[cfg(not(all(feature = "bif-datasource", not(any(target_arch = "wasm32", target_os = "espidf")))))]
+        "jdbcstore" => Err("JDBCStore needs a datasource, which this build of MatchBox does not have (WebAssembly, ESP32 and builds without bif-datasource).".to_string()),
         #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
         "filesystemstore" => Err("FileSystemStore is not available in WebAssembly or on ESP32, which have no file system to keep a cache in.".to_string()),
         _ => Err(format!("Unable to load the custom object store: {name}")),
     }
+}
+
+/// Builds the `JDBCStore` from the `datasource`, `table` and `autoCreate` properties.
+///
+/// # Errors
+///
+/// Fails with BoxLang's messages when `datasource` is missing or not registered, and when the
+/// table cannot be used or created.
+#[cfg(all(feature = "bif-datasource", not(any(target_arch = "wasm32", target_os = "espidf"))))]
+fn build_jdbc_store<V: Clone + Persist>(config: &CacheConfig) -> Result<AnyStore<V>, String> {
+    let name = config.str("datasource").filter(|n| !n.is_empty()).ok_or("JDBCStore requires a 'datasource' configuration property")?;
+    let driver = crate::datasource::registry::get(name).ok_or_else(|| format!("JDBCStore datasource '{name}' not found."))?;
+    let table = config.str("table").unwrap_or(JDBC_DEFAULT_TABLE);
+    let auto_create = config.str("autoCreate").is_none_or(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "no" | "0"));
+    Ok(AnyStore::Jdbc(JdbcStore::new(StoreSettings::from_config(config), driver, table, auto_create)?))
 }
 
 #[cfg(test)]
