@@ -1,0 +1,7 @@
+x = nullValue();
+assert( "[" & x & "]" == "[]" );
+assert( "[#x#]" == "[]" );
+assert( toString( x ) == "" );
+assert( len( "a" & x ) == 1 );
+s = { a: nullValue() };
+assert( "[" & s.a & "]" == "[]" );
