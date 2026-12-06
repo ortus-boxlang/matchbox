@@ -1723,7 +1723,27 @@ impl Compiler {
                 }
 
                 let mut class_has_init = false;
-                if resolved_path.contains('.') {
+                // A simple name that is not defined in this chunk resolves to a class file next to
+                // the calling class, as BoxLang does.
+                let sibling_file = if !resolved_path.contains('.')
+                    && !resolved_path.is_empty()
+                    && self.find_class_constant(&resolved_path)?.is_none()
+                    && !self.class_has_init_map.contains_key(&resolved_path.to_lowercase())
+                {
+                    self.source_dir.as_ref().and_then(|dir| {
+                        ["bxs", "bx"]
+                            .iter()
+                            .map(|ext| dir.join(&resolved_path).with_extension(ext))
+                            .find(|candidate| candidate.exists())
+                    })
+                } else {
+                    None
+                };
+                let is_self = sibling_file.as_ref().is_some_and(|file| {
+                    let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                    canonical(file) == canonical(Path::new(&self.chunk.filename))
+                });
+                if resolved_path.contains('.') || (sibling_file.is_some() && !is_self) {
                     let class_val = self.load_class_from_path(&resolved_path)?;
                     if let Constant::Class(ref cls) = class_val {
                         if cls.modifiers.is_abstract {
@@ -1748,6 +1768,13 @@ impl Compiler {
                         let name_idx = self
                             .chunk
                             .add_constant(Constant::String(BoxString::new(parent_name.as_str())));
+                        self.chunk.emit1(op::DEFINE_GLOBAL, name_idx, expr.line);
+                    }
+                    // Define the class by name too, so the class can instantiate itself by its short name.
+                    if let Constant::Class(ref cls) = class_val {
+                        let class_idx = self.chunk.add_constant(class_val.clone());
+                        self.chunk.emit1(op::CONSTANT, class_idx, expr.line);
+                        let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(cls.name.as_str())));
                         self.chunk.emit1(op::DEFINE_GLOBAL, name_idx, expr.line);
                     }
                     let class_idx = self.chunk.add_constant(class_val);

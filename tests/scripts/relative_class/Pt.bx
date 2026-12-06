@@ -1,0 +1,6 @@
+class {
+    function init( x ) { variables.x = x; return this; }
+    function x() { return variables.x; }
+    function plus( n ) { return new Pt( variables.x + n ); }
+    function other( n ) { return new Sibling( n ); }
+}

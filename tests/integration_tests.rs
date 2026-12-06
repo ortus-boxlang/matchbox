@@ -80,6 +80,7 @@ script_test!(change_listeners, "change_listeners.bxs");
 script_test!(change_listeners_arrays, "change_listeners_arrays.bxs");
 script_test!(change_listeners_class, "change_listeners_class.bxs");
 script_test!(bx_meta, "bx_meta.bxs");
+script_test!(relative_class_resolution, "relative_class_resolution.bxs");
 script_test!(template_savecontent, "template_savecontent.bxm");
 script_test!(template_customtag, "template_customtag.bxm");
 script_test!(template_modifier_attributes, "template_modifier_attributes.bxm");

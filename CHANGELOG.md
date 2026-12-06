@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A class resolves a short name in `new Name()` relative to its own folder (a sibling class, or itself), as BoxLang does. Before, it failed with "Can only instantiate classes."
+
 - `<bx:if>`/`<bx:elseif>` conditions are now read as written, so `==`, `eq`, `is` and quoted strings in them are no longer mangled
 - `echo()` wrote a trailing newline because the compiler treated it as `println()`. It now writes the text only, like BoxLang's `echo()` and `writeOutput()`
 
