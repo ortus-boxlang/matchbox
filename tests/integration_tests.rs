@@ -83,6 +83,7 @@ script_test!(bx_meta, "bx_meta.bxs");
 script_test!(template_savecontent, "template_savecontent.bxm");
 script_test!(template_customtag, "template_customtag.bxm");
 script_test!(template_modifier_attributes, "template_modifier_attributes.bxm");
+script_test!(keyword_method_names, "keyword_method_names.bxs");
 script_test!(bifs, "bifs.bxs");
 script_test!(deserialize_toml, "deserialize_toml.bxs");
 script_test!(deserialize_yaml, "deserialize_yaml.bxs");

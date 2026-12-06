@@ -1,0 +1,15 @@
+class Probe {
+    function contains( value ) { return "contains:" & value; }
+    function is( value ) { return "is:" & value; }
+    function eq( value ) { return "eq:" & value; }
+    function right() { return "right"; }
+}
+function expect( actual, expected, label ) {
+    if ( actual != expected ) { throw( "failed: " & label & " expected [" & expected & "] got [" & actual & "]" ); }
+}
+p = new Probe();
+expect( p.contains( 1 ), "contains:1", "contains" );
+expect( p.is( 2 ), "is:2", "is" );
+expect( p.eq( 3 ), "eq:3", "eq" );
+expect( p.right(), "right", "right" );
+println( "keyword method names ok" );
