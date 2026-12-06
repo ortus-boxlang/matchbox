@@ -83,6 +83,7 @@ script_test!(bx_meta, "bx_meta.bxs");
 script_test!(relative_class_resolution, "relative_class_resolution.bxs");
 script_test!(static_class_calls, "static_class_calls.bxs");
 script_test!(static_members, "static_members.bxs");
+script_test!(string_len_unicode, "string_len_unicode.bxs");
 script_test!(template_savecontent, "template_savecontent.bxm");
 script_test!(template_customtag, "template_customtag.bxm");
 script_test!(template_modifier_attributes, "template_modifier_attributes.bxm");

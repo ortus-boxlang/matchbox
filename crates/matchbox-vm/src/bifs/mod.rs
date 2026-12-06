@@ -3070,7 +3070,8 @@ fn len(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args[0].is_null() {
         return Ok(BxValue::new_number(0.0));
     }
-    if args[0].is_number() || args[0].is_int() {
+    if args[0].is_number() || args[0].is_int() || vm.is_string_value(args[0]) {
+        // Characters, not bytes: `len( "世" )` is 1, as in BoxLang (which counts UTF-16 units).
         return Ok(BxValue::new_number(vm.to_string(args[0]).chars().count() as f64));
     }
     if let Some(id) = args[0].as_gc_id() {
