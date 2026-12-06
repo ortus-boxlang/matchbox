@@ -313,7 +313,7 @@ impl BxNativeObject for BxQuery {
                 }
                 Ok(BxValue::new_ptr(arr_id))
             }
-            "toarrayofstructs" => {
+            "toarrayofstructs" | "toarray" => {
                 let arr_id = vm.array_new();
                 for row_idx in 0..self.record_count {
                     let struct_id = vm.struct_new();

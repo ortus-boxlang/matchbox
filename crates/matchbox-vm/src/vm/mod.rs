@@ -6622,9 +6622,21 @@ impl VM {
                                     property
                                 } else if is_query {
                                     #[cfg(not(target_arch = "wasm32"))]
-                                    match self.query_column_value(id, &name, if want_ref { ColumnRead::Reference } else { ColumnRead::Cell }) {
-                                        Ok(value) => value,
-                                        Err(error) => vm_throw!("{}", error),
+                                    {
+                                        // BoxLang answers these before it looks for a column of that name.
+                                        let special = match name.as_str() {
+                                            "columnlist" => Some("columnlist"),
+                                            "columnarray" | "columnnames" => Some("columnarray"),
+                                            _ => None,
+                                        };
+                                        let read = match special {
+                                            Some(method) => BxVM::native_object_call_method(self, id, method, &[]),
+                                            None => self.query_column_value(id, &name, if want_ref { ColumnRead::Reference } else { ColumnRead::Cell }),
+                                        };
+                                        match read {
+                                            Ok(value) => value,
+                                            Err(error) => vm_throw!("{}", error),
+                                        }
                                     }
                                     #[cfg(target_arch = "wasm32")]
                                     BxValue::new_null()

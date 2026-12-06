@@ -1,0 +1,16 @@
+from structs = 2,id,name
+q.name = Ann
+q.name[2] = Bob
+from arrays = 3,Cy
+from one struct = 1,9
+empty = 0
+empty q.id = 
+after queryAddRow = 1,5,Eve
+rows are structs = true
+row keys = id,name
+row value = Bob
+qoq as array = 2Bob,1Ann
+q.toArray = array
+queryRowData = Ann
+queryColumnArray = id,name
+deserialize = 1

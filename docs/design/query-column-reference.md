@@ -94,3 +94,19 @@ MatchBox already has the options and `transformer` (`bifs/datasource.rs`). It ha
 2. Audit `queryExecute` on SQLite with one script run on BoxLang 1.21 and MatchBox: every `returnType`, `columnKey`, `maxRows`, `result`, `cache*`, `transformer` (closure, class, registered name), `this.queryOptions`, and the listeners with the data each receives. List the differences in this file.
 3. Fix the differences, with tests in `tests/scripts`.
 4. CHANGELOG entry and the matchbox-docs page, with the audit table.
+
+### Audit result (query of queries, BoxLang 1.21)
+
+Five oracle cases in `tests/query_oracle` (run with `cargo test --features qoq --test query_oracle_tests`) now match BoxLang. BoxLang core has no JDBC driver, so the cases use `dbtype: "query"`; the options, return types, transformers and events are shared with the JDBC path, but SQLite or any other database was not compared.
+
+Fixed:
+
+- `queryExecute( ..., { dbtype: "query" } )` ignored `returnType`, `columnKey`, `transformer`, `result`, `maxRows` and the cache options. It now takes the same path as a datasource query.
+- `maxRows: 0` means no limit.
+- `returnType: "struct"` with an unknown `columnKey` says `element cannot be mapped to a null key`, and only when there is a row.
+- An unknown transformer name says `Query transformer 'x' not found in this.queryTransformers.`
+- The events `onQueryBuild` (a listener may rewrite `sql`), `preQueryExecute`, `postQueryExecute` and `onQueryExecuteError` are announced with BoxLang's data keys, in BoxLang's order.
+- A failed statement is an `Application` exception, an unbindable parameter a `database` exception.
+- `q.columnList`, `q.columnArray` and `q.columnNames` read the query's properties, and `q.toArray()` exists.
+
+Not fixed, listed in `tests/query_oracle/README.md`: `SELECT *` and `IN ( ... )` in the query of queries, `jsonSerialize( query )` format, the QoQ `recordCount` and quoted `sql` of `result`, the JVM-only keys of `result`, upper case `result.columnList`, and the content of `context`, `pendingQuery` and `executedQuery` in event data.

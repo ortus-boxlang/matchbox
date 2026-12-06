@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cache parity oracle: BoxLang 1.21 (snapshot until it is released) is the reference, MatchBox must print the same.
+"""Parity oracle (the cache by default, any other with ORACLE_DIR): BoxLang 1.21 (snapshot until it is released) is the reference, MatchBox must print the same.
 
 Each file in `cases/` is a `.bxs` script that prints deterministic lines. `record` runs every
 case on JVM BoxLang (twice, to reject non deterministic output) and stores the output in
@@ -22,8 +22,9 @@ import subprocess
 import sys
 import urllib.request
 
-ROOT = pathlib.Path(__file__).resolve().parent
-REPO = ROOT.parent.parent
+REPO = pathlib.Path(__file__).resolve().parent.parent.parent
+# ORACLE_DIR (relative to the repository) points the script at another oracle, e.g. tests/query_oracle.
+ROOT = REPO / os.environ["ORACLE_DIR"] if "ORACLE_DIR" in os.environ else pathlib.Path(__file__).resolve().parent
 CASES = ROOT / "cases"
 CONFIG = ROOT / "config"  # the working directory of every run: matchbox.toml and boxlang.json declare the datasources
 APP_CASES = ROOT / "app"  # cases that run inside an application: the folder has an Application.bx

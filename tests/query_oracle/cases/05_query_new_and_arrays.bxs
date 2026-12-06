@@ -1,0 +1,27 @@
+// Building a query from an array of structs or arrays, and reading it back as arrays of structs.
+function p( label, value ) { println( label & " = " & value ); }
+q = queryNew( "id,name", "integer,varchar", [ { id: 1, name: "Ann" }, { id: 2, name: "Bob" } ] );
+p( "from structs", q.recordCount & "," & q.columnList );
+p( "q.name", q.name );
+p( "q.name[2]", q.name[ 2 ] );
+q2 = queryNew( "id,name", "integer,varchar", [ [ 1, "Ann" ], [ 2, "Bob" ], [ 3, "Cy" ] ] );
+p( "from arrays", q2.recordCount & "," & q2.name[ 3 ] );
+q3 = queryNew( "id,name", "integer,varchar", { id: 9, name: "Zed" } );
+p( "from one struct", q3.recordCount & "," & q3.id );
+q4 = queryNew( "id,name" );
+p( "empty", q4.recordCount );
+p( "empty q.id", q4.id );
+queryAddRow( q4, { id: 5, name: "Eve" } );
+p( "after queryAddRow", q4.recordCount & "," & q4.id & "," & q4.name );
+
+arr = [];
+for ( row in q ) { arr.append( row ); }
+p( "rows are structs", isStruct( arr[ 1 ] ) );
+p( "row keys", arr[ 1 ].keyList().listSort( "text" ) );
+p( "row value", arr[ 2 ].name );
+asArray = queryExecute( "SELECT id, name FROM q ORDER BY id DESC", [], { dbtype: "query", returnType: "array" } );
+p( "qoq as array", asArray.map( function( r ) { return r.id & r.name; } ).toList() );
+p( "q.toArray", isArray( q.toArray() ) ? "array" : "other" );
+p( "queryRowData", queryRowData( q, 1 ).name );
+p( "queryColumnArray", queryColumnArray( q ).toList() );
+p( "deserialize", queryNew( "a", "integer", [ { a: 1 }, { a: 2 } ] ).a );

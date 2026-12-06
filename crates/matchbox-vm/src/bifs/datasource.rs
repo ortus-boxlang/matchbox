@@ -152,10 +152,43 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
             "queryExecute() expects at least 1 argument: (sql [, params [, options]])".to_string(),
         );
     }
-    let raw_sql = vm.to_string(args[0]);
+    let mut raw_sql = vm.to_string(args[0]);
+    if vm.has_interceptors("onQueryBuild") {
+        let sql_value = BxValue::new_ptr(vm.string_new(raw_sql.clone()));
+        let bindings = match args.get(1).copied().filter(|value| !value.is_null()) {
+            Some(bindings) => bindings,
+            None => BxValue::new_ptr(vm.array_new()),
+        };
+        let options = match args.get(2).copied().filter(|value| !value.is_null()) {
+            Some(options) => options,
+            None => BxValue::new_ptr(vm.struct_new()),
+        };
+        let (context, pending) = (empty_event_object(vm), empty_event_object(vm));
+        let fields = [
+            ("sql", sql_value),
+            ("bindings", bindings),
+            ("options", options),
+            ("context", context),
+            ("pendingQuery", pending),
+        ];
+        // A listener may rewrite the SQL.
+        if let Some(data) = announce_query_event(vm, "onQueryBuild", &fields)? {
+            let rewritten = vm.struct_get(data, "sql");
+            if !rewritten.is_null() {
+                raw_sql = vm.to_string(rewritten);
+            }
+        }
+    }
 
     let (sql, params) = if args.len() > 1 && !args[1].is_null() {
-        expand_query_parameters(vm, &raw_sql, args[1])?
+        // BoxLang reports a parameter that cannot be bound as a `database` exception.
+        match expand_query_parameters(vm, &raw_sql, args[1]) {
+            Ok(expanded) => expanded,
+            Err(error) => {
+                let _ = vm.raise_typed_exception("database", &error, "");
+                return Err(error);
+            }
+        }
     } else {
         (raw_sql, vec![])
     };
@@ -218,7 +251,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                 .iter()
                 .map(|key| vm.struct_get(opts_id, key))
                 .find(|value| value.is_number())
-                .map(|value| value.as_number().max(0.0) as usize);
+                .filter(|value| value.as_number() > 0.0) // 0 and below mean no limit, as in BoxLang
+                .map(|value| value.as_number() as usize);
             let cache_enabled = vm.struct_get(opts_id, "cache").as_bool();
             let cache_key = {
                 let value = vm.struct_get(opts_id, "cacheKey");
@@ -303,22 +337,11 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         )
     };
 
-    if db_type == "query" {
-        #[cfg(feature = "qoq")]
-        {
-            let qoq_params = qoq::BindParams {
-                positional: params.iter().map(|param| param.value.clone()).collect(),
-                ..qoq::BindParams::default()
-            };
-            return query_execute_qoq(vm, &sql, &return_type, &qoq_params);
-        }
-        #[cfg(not(feature = "qoq"))]
-        {
-            return Err("Query of queries requires the `qoq` build feature".to_string());
-        }
-    }
-
-    let driver = registry::get(&datasource_name).ok_or_else(|| {
+    let is_qoq = db_type == "query";
+    let driver = if is_qoq {
+        None
+    } else {
+        Some(registry::get(&datasource_name).ok_or_else(|| {
         if datasource_name.eq_ignore_ascii_case("default") {
             "No default datasource is registered. Use datasourceRegister() first.".to_string()
         } else {
@@ -327,7 +350,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                 datasource_name
             )
         }
-    })?;
+    })?)
+    };
 
     let configured_cache_key = cache_key.clone();
     let cache_key =
@@ -342,6 +366,23 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         }
     }
     let mut cached = false;
+    let started = Instant::now();
+    if vm.has_interceptors("preQueryExecute") {
+        let sql_value = BxValue::new_ptr(vm.string_new(sql.clone()));
+        let bindings = bindings_array(vm, &params);
+        let dbtype = BxValue::new_ptr(vm.string_new(db_type.clone()));
+        let (context, pending) = (empty_event_object(vm), empty_event_object(vm));
+        let fields = [
+            ("sql", sql_value),
+            ("bindings", bindings),
+            ("cached", BxValue::new_bool(false)),
+            ("dbtype", dbtype),
+            ("context", context),
+            ("pendingQuery", pending),
+        ];
+        announce_query_event(vm, "preQueryExecute", &fields)?;
+    }
+    let executed = (|| -> Result<crate::datasource::traits::QueryResult, String> {
     let result = if cache_enabled && !cache_expired {
         let cache = QUERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         let mut cache = cache
@@ -358,12 +399,50 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                 .map(|(query, _)| query.clone())
                 .unwrap()
         } else {
-            let result = driver.execute(&sql, &params)?;
+            let result = run_statement(vm, driver.as_ref(), &sql, &params)?;
             cache.insert(cache_key.clone(), (result.clone(), Instant::now()));
             result
         }
     } else {
-        driver.execute(&sql, &params)?
+        run_statement(vm, driver.as_ref(), &sql, &params)?
+    };
+    Ok(result)
+    })();
+    let result = match executed {
+        Ok(result) => result,
+        Err(error) => {
+            if vm.has_interceptors("onQueryExecuteError") {
+                let exception = vm.struct_new();
+                for (key, value) in [("message", error.clone()), ("type", "Application".to_string()), ("detail", String::new())] {
+                    let value = BxValue::new_ptr(vm.string_new(value));
+                    vm.struct_set(exception, key, value);
+                }
+                let (context, pending) = (empty_event_object(vm), empty_event_object(vm));
+                let fields = [
+                    ("exception", BxValue::new_ptr(exception)),
+                    ("executionTime", BxValue::new_number(started.elapsed().as_secs_f64() * 1000.0)),
+                    ("context", context),
+                    ("pendingQuery", pending),
+                ];
+                announce_query_event(vm, "onQueryExecuteError", &fields)?;
+            }
+            // BoxLang throws a failed statement as an `Application` exception.
+            let _ = vm.raise_typed_exception("Application", &error, "");
+            return Err(error);
+        }
+    };
+    let post_data = if vm.has_interceptors("postQueryExecute") {
+        let mut copy = BxQuery::from_result(result.clone());
+        if let Some(max_rows) = max_rows {
+            let row_count = copy.record_count.min(max_rows);
+            for column in &mut copy.data {
+                column.truncate(row_count);
+            }
+            copy.record_count = row_count;
+        }
+        Some(vm.native_object_new(Rc::new(RefCell::new(copy))))
+    } else {
+        None
     };
     let mut query = BxQuery::from_result(result);
     if query.columns.is_empty() {
@@ -381,7 +460,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         }
         query.record_count = row_count;
     }
-    let metadata = if result_name.is_some() || transformer.is_some() {
+    let metadata = if result_name.is_some() || transformer.is_some() || post_data.is_some() {
         let metadata = query_result_metadata(
             vm,
             &sql,
@@ -397,6 +476,23 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         if let Some(result_name) = result_name {
             vm.insert_global(result_name, BxValue::new_ptr(metadata));
         }
+        if let Some(data) = post_data {
+            let rendered_sql = vm.struct_get(metadata, "sql");
+            let bindings = bindings_array(vm, &params);
+            let (context, pending, executed_query) =
+                (empty_event_object(vm), empty_event_object(vm), empty_event_object(vm));
+            let fields = [
+                ("sql", rendered_sql),
+                ("bindings", bindings),
+                ("context", context),
+                ("data", BxValue::new_ptr(data)),
+                ("executedQuery", executed_query),
+                ("executionTime", BxValue::new_number(started.elapsed().as_secs_f64() * 1000.0)),
+                ("pendingQuery", pending),
+                ("result", BxValue::new_ptr(metadata)),
+            ];
+            announce_query_event(vm, "postQueryExecute", &fields)?;
+        }
         Some(metadata)
     } else {
         None
@@ -405,7 +501,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     if let Some(transformer) = transformer {
         if vm.is_string_value(transformer) {
             return Err(format!(
-                "Query transformer '{}' not found",
+                "Query transformer '{}' not found in this.queryTransformers.",
                 vm.to_string(transformer)
             ));
         }
@@ -440,35 +536,46 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     }
 }
 
-#[cfg(all(
-    feature = "bif-datasource",
-    feature = "qoq",
-    not(target_arch = "wasm32")
-))]
-fn query_execute_qoq(
-    vm: &mut dyn BxVM,
+/// Runs one statement: on `driver`, or as a query of queries when there is no driver (`dbtype: "query"`).
+///
+/// # Errors
+/// Fails with the driver's error, or with the query of queries error (also when the build has no `qoq` feature).
+#[cfg(feature = "bif-datasource")]
+fn run_statement(
+    vm: &dyn BxVM,
+    driver: Option<&std::sync::Arc<dyn crate::datasource::traits::DbDriver>>,
     sql: &str,
-    return_type: &str,
-    params: &qoq::BindParams,
-) -> Result<BxValue, String> {
-    let query = parse_cached_qoq(sql)?;
-    let query =
-        qoq::bind_params(&query, params).map_err(|e| qoq_error_to_string("QoQ bind error", e))?;
-    let result = {
-        let vm_ref: &dyn BxVM = &*vm;
-        qoq::execute_with_source_resolver(&query, move |path| resolve_qoq_source(vm_ref, path))
-            .map_err(|e| qoq_error_to_string("QoQ execution error", e))?
-    };
-    let query = BxQuery::from_result(result);
-
-    match return_type {
-        "array" => query_result_to_array(vm, query),
-        "struct" => query_result_to_struct(vm, query, None),
-        _ => {
-            let id = vm.native_object_new(Rc::new(RefCell::new(query)));
-            Ok(BxValue::new_ptr(id))
-        }
+    params: &[QueryParam],
+) -> Result<crate::datasource::traits::QueryResult, String> {
+    match driver {
+        Some(driver) => driver.execute(sql, params),
+        None => execute_qoq(vm, sql, params),
     }
+}
+
+/// Runs `sql` as a query of queries; the tables are queries found by name in the running program.
+///
+/// # Errors
+/// Fails when the SQL does not parse, binds or executes, or a table is not a query.
+#[cfg(all(feature = "bif-datasource", feature = "qoq", not(target_arch = "wasm32")))]
+fn execute_qoq(vm: &dyn BxVM, sql: &str, params: &[QueryParam]) -> Result<crate::datasource::traits::QueryResult, String> {
+    let query = parse_cached_qoq(sql)?;
+    let bind = qoq::BindParams {
+        positional: params.iter().map(|param| param.value.clone()).collect(),
+        ..qoq::BindParams::default()
+    };
+    let query = qoq::bind_params(&query, &bind).map_err(|e| qoq_error_to_string("QoQ bind error", e))?;
+    qoq::execute_with_source_resolver(&query, move |path| resolve_qoq_source(vm, path))
+        .map_err(|e| qoq_error_to_string("QoQ execution error", e))
+}
+
+/// Without the `qoq` feature a query of queries cannot run.
+///
+/// # Errors
+/// Always fails and names the missing feature.
+#[cfg(all(feature = "bif-datasource", any(not(feature = "qoq"), target_arch = "wasm32")))]
+fn execute_qoq(_vm: &dyn BxVM, _sql: &str, _params: &[QueryParam]) -> Result<crate::datasource::traits::QueryResult, String> {
+    Err("Query of queries requires the `qoq` build feature".to_string())
 }
 
 #[cfg(all(
@@ -602,17 +709,46 @@ fn qoq_error_to_string(prefix: &str, e: qoq::ExecutionError) -> String {
     }
 }
 
-#[cfg(all(
-    feature = "bif-datasource",
-    not(feature = "qoq"),
-    not(target_arch = "wasm32")
-))]
-fn query_execute_qoq(
-    _vm: &mut dyn BxVM,
-    _sql: &str,
-    _return_type: &str,
-) -> Result<BxValue, String> {
-    Err("Query of queries requires the `qoq` build feature".to_string())
+
+
+/// Announces the query event `state` with `fields` when a listener is registered for it, and returns the
+/// event data so a listener's changes can be read back. Without a listener nothing is built or announced.
+///
+/// # Errors
+/// Fails with the listener's error.
+#[cfg(feature = "bif-datasource")]
+fn announce_query_event(
+    vm: &mut dyn BxVM,
+    state: &str,
+    fields: &[(&str, BxValue)],
+) -> Result<Option<usize>, String> {
+    if !vm.has_interceptors(state) {
+        return Ok(None);
+    }
+    let data = vm.struct_new();
+    for (key, value) in fields {
+        vm.struct_set(data, key, *value);
+    }
+    vm.announce(state, BxValue::new_ptr(data))?;
+    Ok(Some(data))
+}
+
+/// An empty struct, the stand-in for the JVM objects (`context`, `pendingQuery`, `executedQuery`) that BoxLang
+/// puts in the data of a query event.
+#[cfg(feature = "bif-datasource")]
+fn empty_event_object(vm: &mut dyn BxVM) -> BxValue {
+    BxValue::new_ptr(vm.struct_new())
+}
+
+/// The bound values of `params` as an array, the `bindings` of a `preQueryExecute` or `postQueryExecute` event.
+#[cfg(feature = "bif-datasource")]
+fn bindings_array(vm: &mut dyn BxVM, params: &[QueryParam]) -> BxValue {
+    let array = vm.array_new();
+    for param in params {
+        let value = sql_to_bx(vm, &param.value);
+        vm.array_push(array, value);
+    }
+    BxValue::new_ptr(array)
 }
 
 // ─── queryNew ────────────────────────────────────────────────────────────────
@@ -1531,9 +1667,14 @@ fn query_result_to_struct(
     let key_index = query
         .columns
         .iter()
-        .position(|column| column.name.eq_ignore_ascii_case(column_key))
-        .ok_or_else(|| format!("Column '{}' not found", column_key))?;
+        .position(|column| column.name.eq_ignore_ascii_case(column_key));
     let outer_id = vm.struct_new();
+    // BoxLang only notices an unknown key column when it reads the first row, and says so in Java's words.
+    let key_index = match key_index {
+        Some(index) => index,
+        None if query.record_count == 0 => return Ok(BxValue::new_ptr(outer_id)),
+        None => return Err("element cannot be mapped to a null key".to_string()),
+    };
     for row_idx in 0..query.record_count {
         let key_value = query
             .data

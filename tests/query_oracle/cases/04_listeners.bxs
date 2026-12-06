@@ -1,0 +1,31 @@
+// The interceptor events queryExecute announces: onQueryBuild, preQueryExecute, postQueryExecute, onQueryExecuteError.
+function p( label, value ) { println( label & " = " & value ); }
+function sortedKeys( s ) { return s.keyList().listSort( "text" ); }
+people = queryNew( "id,name", "integer,varchar", [ { id: 1, name: "Ann" }, { id: 2, name: "Bob" } ] );
+log = [];
+
+boxRegisterInterceptor( function( data ) {
+	log.append( "build" );
+	p( "build keys", sortedKeys( data ) );
+	p( "build sql", data.sql );
+}, [ "onQueryBuild" ] );
+boxRegisterInterceptor( function( data ) {
+	log.append( "pre" );
+	p( "pre keys", sortedKeys( data ) );
+	p( "pre sql", data.sql );
+}, [ "preQueryExecute" ] );
+boxRegisterInterceptor( function( data ) {
+	log.append( "post" );
+	p( "post keys", sortedKeys( data ) );
+	p( "post has result", structKeyExists( data, "result" ) );
+}, [ "postQueryExecute" ] );
+boxRegisterInterceptor( function( data ) {
+	log.append( "error" );
+	p( "error keys", sortedKeys( data ) );
+}, [ "onQueryExecuteError" ] );
+
+q = queryExecute( "SELECT id, name FROM people WHERE id = ?", [ 1 ], { dbtype: "query" } );
+p( "order", log.toList() );
+log.clear();
+try { queryExecute( "SELECT id FROM nowhere", [], { dbtype: "query" } ); } catch( any e ) { p( "caught", e.type ); }
+p( "order after error", log.toList() );
