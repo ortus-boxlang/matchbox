@@ -1627,6 +1627,9 @@ impl BxVM for VM {
     fn unregister_interceptor(&mut self, target: BxValue) -> Result<(), String> { VM::unregister_interceptor(self, target) }
     #[cfg(not(target_os = "espidf"))]
     fn new_interceptor(&mut self, class: &str, properties: BxValue, name: &str, record: Option<BxValue>) -> Result<BxValue, String> { crate::module_services::new_interceptor(self, class, properties, name, record).map_err(|error| error.to_string()) }
+    fn register_interceptor_function(&mut self, target: BxValue, states: Vec<String>) -> Result<(), String> { VM::register_interceptor_function(self, target, states) }
+    fn has_interceptors(&self, name: &str) -> bool { self.has_interception_state(name) }
+    fn has_pending_exception(&self, message: &str) -> bool { self.native_callback_exception.as_ref().is_some_and(|(pending, _)| pending == message) }
     fn announce(&mut self, name: &str, data: BxValue) -> Result<(), String> { VM::announce(self, name, data) }
 
     fn global_function_names(&self) -> Vec<String> {
@@ -2792,6 +2795,9 @@ impl VM {
 
         // Initialize 'server' scope
         vm.init_server_scope();
+
+        // The component calls the compiler emits (`bx:cache`, module components) need their runtime.
+        vm.register_component_runtime().expect("the component runtime registers on a new VM");
 
         vm
     }

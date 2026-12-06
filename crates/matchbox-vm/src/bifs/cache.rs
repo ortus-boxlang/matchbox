@@ -7,7 +7,7 @@
 
 use crate::cache::portable::{MAX_DEPTH, not_portable, too_deep};
 use crate::cache::{
-    CacheEntry, CacheHandle, CacheService, ConfigValue, KeyFilter, Locked, Persist, PortableValue, SetOutcome,
+    CacheEntry, CacheEvent, CacheHandle, CacheService, ConfigValue, KeyFilter, Locked, Persist, PortableValue, SetOutcome,
 };
 use crate::types::{BxNativeObject, BxVM, BxValue, NativeBif};
 use crate::vm::gc::RootedValue;
@@ -37,7 +37,7 @@ pub fn share_caches_between_vms() {
 
 /// True when the caches are shared by all VMs. Also on when `MATCHBOX_CACHE_SHARED` is set, which
 /// exists so the oracle scripts can run against the shared mode.
-fn shared() -> bool {
+pub(super) fn shared() -> bool {
     SHARED.load(Ordering::SeqCst) || std::env::var_os("MATCHBOX_CACHE_SHARED").is_some()
 }
 
@@ -51,7 +51,7 @@ thread_local! {
 static SHARED_SERVICE: OnceLock<Arc<Mutex<CacheService<PortableValue>>>> = OnceLock::new();
 
 /// How a cache holds a value and how it moves in and out of a VM.
-trait CacheValue: Clone + Persist + 'static {
+pub(super) trait CacheValue: Clone + Persist + 'static {
     /// Takes a VM value into the cache. `copy` asks for plain data even where the cache could keep
     /// the object itself, which a store that writes entries down needs. Fails when the value cannot be held.
     fn from_vm(vm: &mut dyn BxVM, value: BxValue, copy: bool) -> Result<Self, String>;
@@ -63,7 +63,7 @@ trait CacheValue: Clone + Persist + 'static {
 
 /// What a cache holds in reference mode: the object itself, or a copy for a store that writes entries down.
 #[derive(Clone)]
-enum Held {
+pub(super) enum Held {
     /// A rooted handle to the very object that was stored.
     Ref(Rc<RootedValue>),
     /// An owned copy of plain data.
@@ -224,7 +224,7 @@ fn free_memory_probe() -> Option<fn() -> f64> {
 }
 
 /// The current time, read in one place so the glue stays easy to follow.
-fn now() -> DateTime<Utc> {
+pub(super) fn now() -> DateTime<Utc> {
     Utc::now()
 }
 
@@ -233,12 +233,12 @@ fn now() -> DateTime<Utc> {
 // ----------------------------------------------------------------------------
 
 /// Wraps a native object and returns the value that points at it.
-fn object(vm: &mut dyn BxVM, obj: impl BxNativeObject + 'static) -> BxValue {
+pub(super) fn object(vm: &mut dyn BxVM, obj: impl BxNativeObject + 'static) -> BxValue {
     BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(obj))))
 }
 
 /// A BoxLang string value.
-fn string(vm: &mut dyn BxVM, s: impl Into<String>) -> BxValue {
+pub(super) fn string(vm: &mut dyn BxVM, s: impl Into<String>) -> BxValue {
     BxValue::new_ptr(vm.string_new(s.into()))
 }
 
@@ -272,13 +272,13 @@ fn struct_of(vm: &mut dyn BxVM, pairs: Vec<(&str, BxValue)>) -> BxValue {
 }
 
 /// A new empty struct as a cache value, the default entry metadata.
-fn empty_metadata<V: CacheValue>(vm: &mut dyn BxVM, copy: bool) -> Result<V, String> {
+pub(super) fn empty_metadata<V: CacheValue>(vm: &mut dyn BxVM, copy: bool) -> Result<V, String> {
     let id = vm.struct_new();
     V::from_vm(vm, BxValue::new_ptr(id), copy)
 }
 
 /// A cache key from an argument. A null key is an error.
-fn key_arg(vm: &dyn BxVM, value: BxValue) -> Result<String, String> {
+pub(super) fn key_arg(vm: &dyn BxVM, value: BxValue) -> Result<String, String> {
     if value.is_null() {
         return Err("Cache key cannot be null".to_string());
     }
@@ -286,7 +286,7 @@ fn key_arg(vm: &dyn BxVM, value: BxValue) -> Result<String, String> {
 }
 
 /// A timeout argument in seconds: `None` when missing, null or blank, otherwise a whole number.
-fn long_arg(vm: &dyn BxVM, value: Option<&BxValue>) -> Result<Option<i64>, String> {
+pub(super) fn long_arg(vm: &dyn BxVM, value: Option<&BxValue>) -> Result<Option<i64>, String> {
     let Some(value) = value.filter(|v| !v.is_null()) else { return Ok(None) };
     let text = vm.to_string(*value);
     if vm.is_string_value(*value) && text.trim().is_empty() {
@@ -319,8 +319,14 @@ fn keys_arg(vm: &dyn BxVM, args: &[BxValue]) -> Result<Vec<String>, String> {
     args.iter().map(|a| key_arg(vm, *a)).collect()
 }
 
+/// Makes an error of the cache code an application error, as BoxLang's are. An error that is
+/// already a BoxLang exception, thrown by a callback, keeps its own type and message.
+pub(super) fn application_error(vm: &mut dyn BxVM, message: String) -> String {
+    if vm.has_pending_exception(&message) { message } else { typed_error(vm, "Application", message) }
+}
+
 /// Throws a typed BoxLang exception and returns the message to propagate.
-fn typed_error(vm: &mut dyn BxVM, kind: &str, message: String) -> String {
+pub(super) fn typed_error(vm: &mut dyn BxVM, kind: &str, message: String) -> String {
     let _ = vm.raise_typed_exception(kind, &message, "");
     message
 }
@@ -416,7 +422,7 @@ impl BxNativeObject for AttemptObject {
                 if present {
                     self.read(vm)
                 } else {
-                    Err(typed_error(vm, "NoElementException", "Attempt is empty".to_string()))
+                    Err(typed_error(vm, "Application", "Attempt is empty".to_string()))
                 }
             }
             "orelse" | "getordefault" => {
@@ -560,6 +566,7 @@ impl<V: CacheValue> BxNativeObject for StatsObject<V> {
 
     fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, _args: &[BxValue]) -> Result<BxValue, String> {
         let _ = self.cache.locked().reap_if_due(now());
+        announce_cache_events(vm, &self.cache)?;
         let c = self.cache.locked();
         let s = c.stats();
         Ok(match name.to_ascii_lowercase().as_str() {
@@ -619,6 +626,101 @@ impl<V> std::fmt::Debug for ServiceObject<V> {
     }
 }
 
+/// The entry an event carries, with the methods of BoxLang's `BoxCacheEntry`.
+struct EntryObject<V> {
+    /// A snapshot of the entry when the event was recorded.
+    entry: CacheEntry<V>,
+}
+
+impl<V> std::fmt::Debug for EntryObject<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CacheEntry")
+    }
+}
+
+impl<V: CacheValue> BxNativeObject for EntryObject<V> {
+    fn get_property(&self, _name: &str) -> BxValue {
+        BxValue::new_null()
+    }
+
+    fn set_property(&mut self, _name: &str, _value: BxValue) {}
+
+    fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, _args: &[BxValue]) -> Result<BxValue, String> {
+        let e = &self.entry;
+        match name.to_ascii_lowercase().as_str() {
+            "cachename" => Ok(object(vm, KeyObject { name: e.cache_name.clone() })),
+            "key" => Ok(object(vm, KeyObject { name: e.key.clone() })),
+            "hits" => Ok(int(e.hits)),
+            "timeout" => Ok(int(e.timeout)),
+            "lastaccesstimeout" => Ok(int(e.last_access_timeout)),
+            "created" => Ok(date(vm, e.created)),
+            "lastaccessed" => Ok(date(vm, e.last_accessed)),
+            "iseternal" => Ok(BxValue::new_bool(e.is_eternal())),
+            "value" => attempt(vm, Some(e.value.clone())),
+            "rawvalue" => e.value.to_vm(vm),
+            "metadata" => e.metadata.to_vm(vm),
+            "tostruct" => entry_struct(vm, e),
+            "getmemento" => {
+                let memento = entry_struct(vm, e)?;
+                let value = e.value.to_vm(vm)?;
+                memento.as_gc_id().map(|id| vm.struct_set(id, "value", value));
+                Ok(memento)
+            }
+            _ => Err(format!("Cache entry method '{name}' not found")),
+        }
+    }
+}
+
+/// Announces one event to the listeners of this VM. Does nothing when nobody listens.
+fn announce_event<V: CacheValue>(vm: &mut dyn BxVM, cache: &CacheHandle<V>, event: CacheEvent<V>) -> Result<(), String> {
+    let name = event.name();
+    if !vm.has_interceptors(name) {
+        return Ok(());
+    }
+    let cache_value = object(vm, CacheObject::<V> { cache: cache.clone() });
+    let mut pairs: Vec<(&str, BxValue)> = vec![("cache", cache_value)];
+    match event {
+        CacheEvent::Inserted { key, entry } => {
+            pairs.push(("key", object(vm, KeyObject { name: key })));
+            pairs.push(("entry", object(vm, EntryObject { entry })));
+        }
+        CacheEvent::Updated { key, old_value, entry } => {
+            pairs.push(("key", object(vm, KeyObject { name: key })));
+            pairs.push(("oldEntry", attempt(vm, old_value)?));
+            pairs.push(("newEntry", object(vm, EntryObject { entry })));
+        }
+        CacheEvent::BeforeRemoved { key } => pairs.push(("key", string(vm, key))),
+        CacheEvent::AfterRemoved { key, cleared } => {
+            pairs.push(("key", string(vm, key)));
+            pairs.push(("cleared", BxValue::new_bool(cleared)));
+        }
+        CacheEvent::ClearedAll { filter } => {
+            if let Some(filter) = filter {
+                pairs.push(("filter", object(vm, FilterObject { filter })));
+            }
+        }
+    }
+    let data = struct_of(vm, pairs);
+    vm.announce(name, data)
+}
+
+/// Announces the events a cache recorded since the last time.
+pub(super) fn announce_cache_events<V: CacheValue>(vm: &mut dyn BxVM, cache: &CacheHandle<V>) -> Result<(), String> {
+    let events = cache.locked().take_events();
+    events.into_iter().try_for_each(|event| announce_event(vm, cache, event))
+}
+
+/// Announces the events of every cache of the service, for the ones that were recorded by a timed reap.
+pub(super) fn announce_all_events<V: CacheValue>(vm: &mut dyn BxVM) -> Result<(), String> {
+    let pending = V::service().locked().take_events();
+    for (cache, events) in pending {
+        for event in events {
+            announce_event(vm, &cache, event)?;
+        }
+    }
+    Ok(())
+}
+
 /// The struct form of an entry, `getCachedObjectMetadata`'s result.
 fn entry_struct<V: CacheValue>(vm: &mut dyn BxVM, entry: &CacheEntry<V>) -> Result<BxValue, String> {
     let created = date(vm, entry.created);
@@ -650,6 +752,35 @@ fn map_of<T>(vm: &mut dyn BxVM, items: Vec<(String, T)>, mut value: impl FnMut(&
         vm.struct_set(id, &key, v);
     }
     Ok(BxValue::new_ptr(id))
+}
+
+/// `getOrSet`: returns the cached value, or builds it with `make` and stores it.
+///
+/// Like BoxLang the key is read twice on a miss, and a stored null counts as a miss. No lock is
+/// held while `make` runs, so it may use the same cache.
+pub(super) fn get_or_set_value<V: CacheValue>(
+    vm: &mut dyn BxVM,
+    cache: &CacheHandle<V>,
+    key: &str,
+    metadata: V,
+    timeout: Option<i64>,
+    last_access: Option<i64>,
+    make: impl FnOnce(&mut dyn BxVM) -> Result<BxValue, String>,
+) -> Result<BxValue, String> {
+    for _ in 0..2 {
+        let found = cache.locked().get(key, now())?;
+        if let Some(found) = found {
+            let value = found.to_vm(vm)?;
+            if !value.is_null() {
+                return Ok(value);
+            }
+        }
+    }
+    let made = make(vm)?;
+    let copy = cache.locked().holds_copies();
+    let value = V::from_vm(vm, made, copy)?;
+    cache.locked().set(key, value, metadata, timeout, last_access, now())?;
+    Ok(made)
 }
 
 impl<V: CacheValue> CacheObject<V> {
@@ -685,7 +816,19 @@ impl<V: CacheValue> BxNativeObject for CacheObject<V> {
 
     fn set_property(&mut self, _name: &str, _value: BxValue) {}
 
-    fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
+    fn call_method(&mut self, vm: &mut dyn BxVM, id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
+        let result = self.dispatch(vm, id, name, args).map_err(|e| application_error(vm, e));
+        // Whatever the call did, the listeners hear about it, in order.
+        let announced = announce_cache_events(vm, &self.cache);
+        let value = result?;
+        announced?;
+        Ok(value)
+    }
+}
+
+impl<V: CacheValue> CacheObject<V> {
+    /// Runs one method of the cache object.
+    fn dispatch(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
         let cache = self.cache.clone();
         // The timed reap of this cache, if it is due. See `BoxCacheProvider::reap_if_due`.
         let _ = cache.locked().reap_if_due(now());
@@ -770,7 +913,7 @@ impl<V: CacheValue> BxNativeObject for CacheObject<V> {
                 let key = key_arg(vm, *args.first().ok_or("lookup() requires a key")?)?;
                 Ok(BxValue::new_bool(run(&cache, &key)))
             }
-            "set" | "setquiet" => {
+            "set" => {
                 let first = *args.first().ok_or("set() requires a key")?;
                 if vm.is_struct_value(first) {
                     let id = first.as_gc_id().ok_or("set() requires a struct")?;
@@ -796,33 +939,21 @@ impl<V: CacheValue> BxNativeObject for CacheObject<V> {
                     None => empty_metadata(vm, copy)?,
                 };
                 let chunk = vm.current_chunk().ok_or("No chunk context available")?;
-                // Like BoxLang the key is read twice on a miss, and a stored null counts as a miss.
-                for _ in 0..2 {
-                    let found = cache.locked().get(&key, now())?;
-                    if let Some(found) = found {
-                        let value = found.to_vm(vm)?;
-                        if !value.is_null() {
-                            return Ok(value);
-                        }
-                    }
-                }
-                let made = vm.call_function_by_value(&supplier, Vec::new(), chunk)?;
-                let value = V::from_vm(vm, made, copy)?;
-                cache.locked().set(&key, value, metadata, timeout, last_access, now())?;
-                Ok(made)
+                get_or_set_value(vm, &cache, &key, metadata, timeout, last_access, |vm| vm.call_function_by_value(&supplier, Vec::new(), chunk))
             }
             "clear" | "clearquiet" => {
+                let quiet = method == "clearquiet";
                 let many = args.len() > 1 || args.first().is_some_and(|a| vm.is_array_value(*a));
                 if many {
                     let mut found = Vec::new();
                     for k in keys_arg(vm, args)? {
-                        let hit = cache.locked().clear(&k)?;
+                        let hit = if quiet { cache.locked().clear_quiet(&k)? } else { cache.locked().clear(&k)? };
                         found.push((k, hit));
                     }
                     return map_of(vm, found, |_, hit| Ok(BxValue::new_bool(hit)));
                 }
                 let key = key_arg(vm, *args.first().ok_or("clear() requires a key")?)?;
-                Ok(BxValue::new_bool(cache.locked().clear(&key)?))
+                Ok(BxValue::new_bool(if quiet { cache.locked().clear_quiet(&key)? } else { cache.locked().clear(&key)? }))
             }
             "clearall" => Ok(BxValue::new_bool(cache.locked().clear_all(first_filter.as_ref())?)),
             "clearbyprefix" => {
@@ -894,10 +1025,28 @@ impl<V: CacheValue> BxNativeObject for CacheObject<V> {
 }
 
 /// The BoxValidationException BoxLang raises when a cache is missing.
-fn missing_cache<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> String {
+pub(super) fn missing_cache<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> String {
     let available = V::service().locked().registered_caches().join(", ");
     let message = format!("Input [cacheName] for component [cache] Cache {name} does not exist. Available caches are: [{available}]");
     typed_error(vm, "BoxValidationException", message)
+}
+
+/// Finds a cache by name for the program running now: the application's own cache of that name
+/// first, then the global one. Fails with the cache service's own message.
+pub(super) fn find_cache<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result<CacheHandle<V>, String> {
+    V::service().locked().reap_due_caches(now());
+    announce_all_events::<V>(vm)?;
+    let service = V::service();
+    let service = service.locked();
+    match application_name(vm) {
+        Some(app) if service.has_cache(&format!("{app}:{name}")) => service.get_cache(&format!("{app}:{name}")),
+        _ => service.get_cache(name),
+    }
+}
+
+/// Like [`find_cache`], failing with the validation error `cache()` throws.
+pub(super) fn resolve_cache<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result<CacheHandle<V>, String> {
+    find_cache::<V>(vm, name).map_err(|_| missing_cache::<V>(vm, name))
 }
 
 /// `cache( cacheName )` for one kind of cached value.
@@ -906,12 +1055,8 @@ fn cache_of<V: CacheValue>(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
         Some(v) if !v.is_null() => vm.to_string(*v),
         _ => crate::cache::DEFAULT_CACHE.to_string(),
     };
-    V::service().locked().reap_due_caches(now());
-    let found = V::service().locked().get_cache(&name);
-    match found {
-        Ok(handle) => Ok(object(vm, CacheObject::<V> { cache: handle })),
-        Err(_) => Err(missing_cache::<V>(vm, &name)),
-    }
+    let handle = resolve_cache::<V>(vm, &name)?;
+    Ok(object(vm, CacheObject::<V> { cache: handle }))
 }
 
 /// `cache( cacheName )`.
@@ -960,9 +1105,49 @@ impl<V: CacheValue> BxNativeObject for ServiceObject<V> {
 
     fn set_property(&mut self, _name: &str, _value: BxValue) {}
 
-    fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
+    fn call_method(&mut self, vm: &mut dyn BxVM, id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
+        V::service().locked().reap_due_caches(now());
+        announce_all_events::<V>(vm)?;
+        let result = self.dispatch(vm, id, name, args).map_err(|e| application_error(vm, e));
+        let announced = announce_all_events::<V>(vm);
+        let value = result?;
+        announced?;
+        Ok(value)
+    }
+}
+
+impl<V: CacheValue> ServiceObject<V> {
+    /// Announces a service event with the data BoxLang sends: the service and a cache or a cache name.
+    fn announce(vm: &mut dyn BxVM, event: &str, cache: Option<&CacheHandle<V>>, cache_name: Option<&str>) -> Result<(), String> {
+        if !vm.has_interceptors(event) {
+            return Ok(());
+        }
+        let mut pairs = vec![("cacheService", object(vm, ServiceObject::<V>(PhantomData)))];
+        if let Some(cache) = cache {
+            pairs.push(("cache", object(vm, CacheObject::<V> { cache: cache.clone() })));
+        }
+        if let Some(name) = cache_name {
+            pairs.push(("cacheName", object(vm, KeyObject { name: name.to_string() })));
+        }
+        let data = struct_of(vm, pairs);
+        vm.announce(event, data)
+    }
+
+    /// Shuts a cache down and unregisters it, announcing each step. Nothing happens for an unknown name.
+    fn shutdown_named(vm: &mut dyn BxVM, cache_name: &str) -> Result<(), String> {
         let svc = V::service();
-        svc.locked().reap_due_caches(now());
+        let Ok(cache) = svc.locked().get_cache(cache_name) else { return Ok(()) };
+        Self::announce(vm, "beforeCacheShutdown", Some(&cache), None)?;
+        cache.locked().shutdown();
+        Self::announce(vm, "afterCacheShutdown", Some(&cache), None)?;
+        Self::announce(vm, "beforeCacheRemoval", Some(&cache), None)?;
+        svc.locked().shutdown_cache(cache_name);
+        Self::announce(vm, "afterCacheRemoval", None, Some(cache_name))
+    }
+
+    /// Runs one method of the service object.
+    fn dispatch(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
+        let svc = V::service();
         let text = |vm: &dyn BxVM, i: usize| args.get(i).map(|a| vm.to_string(*a)).unwrap_or_default();
         match name.to_ascii_lowercase().as_str() {
             "hascache" => Ok(BxValue::new_bool(svc.locked().has_cache(&text(vm, 0)))),
@@ -986,11 +1171,15 @@ impl<V: CacheValue> BxNativeObject for ServiceObject<V> {
             "createcache" | "createcacheifabsent" => {
                 let props = properties_arg(vm, args.get(2))?;
                 let (cache_name, provider) = (text(vm, 0), text(vm, 1));
+                let existed = svc.locked().has_cache(&cache_name);
                 let created = if name.eq_ignore_ascii_case("createcache") {
                     svc.locked().create_cache(&cache_name, &provider, &props, now())
                 } else {
                     svc.locked().create_cache_if_absent(&cache_name, &provider, &props, now())
                 }?;
+                if !existed {
+                    Self::announce(vm, "afterCacheRegistration", Some(&created), None)?;
+                }
                 Ok(object(vm, CacheObject::<V> { cache: created }))
             }
             "createdefaultcache" => {
@@ -998,7 +1187,8 @@ impl<V: CacheValue> BxNativeObject for ServiceObject<V> {
                 Ok(object(vm, CacheObject::<V> { cache: created }))
             }
             "shutdowncache" => {
-                svc.locked().shutdown_cache(&text(vm, 0));
+                let cache_name = text(vm, 0);
+                Self::shutdown_named(vm, &cache_name)?;
                 Ok(BxValue::new_null())
             }
             "clearallcaches" => {
@@ -1018,6 +1208,96 @@ impl<V: CacheValue> BxNativeObject for ServiceObject<V> {
     }
 }
 
+// ----------------------------------------------------------------------------
+// Application caches
+// ----------------------------------------------------------------------------
+
+/// VM global that holds the name of the application the program runs in.
+const APPLICATION_NAME: &str = "__mb_application_name";
+
+/// The name of the application this VM runs, when it runs in one.
+pub(super) fn application_name(vm: &dyn BxVM) -> Option<String> {
+    let value = vm.get_global_value(APPLICATION_NAME)?;
+    (!value.is_null()).then(|| vm.to_string(value))
+}
+
+/// Reads the `caches` an application declares: names and their `provider` and `properties`.
+fn declared_caches(vm: &dyn BxVM, caches: Option<BxValue>) -> Result<Vec<(String, String, Vec<(String, String)>)>, String> {
+    let Some(caches) = caches.filter(|c| !c.is_null()) else { return Ok(Vec::new()) };
+    let id = caches.as_gc_id().filter(|_| vm.is_struct_value(caches)).ok_or("The application's caches setting must be a struct")?;
+    let mut declared = Vec::new();
+    for name in vm.struct_key_array(id) {
+        let definition = vm.struct_get(id, &name);
+        let def_id = definition.as_gc_id().filter(|_| vm.is_struct_value(definition)).ok_or_else(|| format!("The definition of the cache [{name}] must be a struct"))?;
+        let provider = Some(vm.struct_get(def_id, "provider")).filter(|p| !p.is_null()).map_or("BoxCacheProvider".to_string(), |p| vm.to_string(p));
+        let properties = properties_arg(vm, Some(&vm.struct_get(def_id, "properties")))?;
+        declared.push((name, provider, properties));
+    }
+    Ok(declared)
+}
+
+/// Creates the caches an application declares, named `<application>:<cache>`, and makes `cache()`
+/// look there first. A cache that already exists is kept.
+fn application_start_of<V: CacheValue>(vm: &mut dyn BxVM, app: &str, caches: Option<BxValue>) -> Result<(), String> {
+    for (name, provider, properties) in declared_caches(vm, caches)? {
+        let full = format!("{app}:{name}");
+        let existed = V::service().locked().has_cache(&full);
+        let created = V::service().locked().create_cache_if_absent(&full, &provider, &properties, now())?;
+        if !existed {
+            ServiceObject::<V>::announce(vm, "afterCacheRegistration", Some(&created), None)?;
+        }
+    }
+    announce_all_events::<V>(vm)
+}
+
+/// Shuts down the caches an application declared.
+fn application_end_of<V: CacheValue>(vm: &mut dyn BxVM, app: &str, caches: Option<BxValue>) -> Result<(), String> {
+    for (name, _, _) in declared_caches(vm, caches)? {
+        ServiceObject::<V>::shutdown_named(vm, &format!("{app}:{name}"))?;
+    }
+    announce_all_events::<V>(vm)
+}
+
+/// Tells the cache that this VM runs in the application `name`, without creating anything. A host
+/// that keeps globals per request calls this at the start of each request.
+pub fn set_application_name(vm: &mut dyn BxVM, name: &str) {
+    let value = string(vm, name);
+    vm.insert_global(APPLICATION_NAME.to_string(), value);
+}
+
+/// Tells the cache that this VM runs in the application `name`, and creates its declared caches.
+///
+/// # Errors
+///
+/// Fails when the `caches` setting is not a struct of struct definitions, or a cache cannot be created.
+pub fn application_start(vm: &mut dyn BxVM, name: &str, caches: Option<BxValue>) -> Result<(), String> {
+    set_application_name(vm, name);
+    if shared() { application_start_of::<PortableValue>(vm, name, caches) } else { application_start_of::<Held>(vm, name, caches) }
+}
+
+/// Shuts down the caches the application `name` declared.
+///
+/// # Errors
+///
+/// The errors of shutting a cache down.
+pub fn application_end(vm: &mut dyn BxVM, name: &str, caches: Option<BxValue>) -> Result<(), String> {
+    if shared() { application_end_of::<PortableValue>(vm, name, caches) } else { application_end_of::<Held>(vm, name, caches) }
+}
+
+/// `__bxCacheApplicationStart( name, caches )`, called by the application wrapper of a program.
+fn application_start_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().map(|a| vm.to_string(*a)).unwrap_or_default();
+    application_start(vm, &name, args.get(1).copied())?;
+    Ok(BxValue::new_null())
+}
+
+/// `__bxCacheApplicationEnd( name, caches )`.
+fn application_end_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().map(|a| vm.to_string(*a)).unwrap_or_default();
+    application_end(vm, &name, args.get(1).copied())?;
+    Ok(BxValue::new_null())
+}
+
 /// `cacheService()`.
 fn cache_service(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     Ok(if shared() {
@@ -1034,4 +1314,6 @@ pub fn register_cache_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("cacheNames".to_string(), NativeBif { func: cache_names, params: params![] });
     bifs.insert("cacheProviders".to_string(), NativeBif { func: cache_providers, params: params![] });
     bifs.insert("cacheService".to_string(), NativeBif { func: cache_service, params: params![] });
+    bifs.insert("__bxcacheapplicationstart".to_string(), NativeBif::positional(application_start_bif));
+    bifs.insert("__bxcacheapplicationend".to_string(), NativeBif::positional(application_end_bif));
 }

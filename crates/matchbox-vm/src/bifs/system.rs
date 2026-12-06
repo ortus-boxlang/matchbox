@@ -357,6 +357,26 @@ pub fn box_announce(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     Ok(BxValue::new_bool(true))
 }
 
+/// `boxRegisterInterceptor( interceptor, states = [] )`: a class instance handles the events named like its
+/// methods, a function or closure handles the listed `states`.
+pub fn box_register_interceptor(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let interceptor = args.first().copied().filter(|value| !value.is_null()).ok_or("boxRegisterInterceptor() requires an interceptor")?;
+    let states: Vec<String> = match args.get(1).copied().filter(|value| !value.is_null()) {
+        None => Vec::new(),
+        Some(value) if vm.is_array_value(value) => {
+            let id = value.as_gc_id().ok_or("states must be a list")?;
+            (0..vm.array_len(id)).map(|i| vm.to_string(vm.array_get(id, i))).collect()
+        }
+        Some(value) => vm.to_string(value).split(',').map(|state| state.trim().to_string()).filter(|state| !state.is_empty()).collect(),
+    };
+    if vm.value_matches_type_name(interceptor, "class") {
+        vm.register_interceptor(interceptor)?;
+    } else {
+        vm.register_interceptor_function(interceptor, states)?;
+    }
+    Ok(BxValue::new_bool(true))
+}
+
 pub fn box_ast(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() > 6 { return Err("boxAST() accepts source, filepath, returnType, sourceType, recover, includeTokens".into()); }
     let text_arg = |index: usize, default: &str| args.get(index).filter(|value| !value.is_null()).map(|value| vm.to_string(*value)).unwrap_or_else(|| default.into());

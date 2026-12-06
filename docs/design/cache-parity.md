@@ -20,7 +20,7 @@ The object returned by `cache()` (the provider) has:
 | Group | Methods |
 | --- | --- |
 | Read | `get( key )` (returns an `Attempt`), `get( keys )`, `get( filter )`, `getQuiet`, `getAsync`, `lookup`, `lookupQuiet` |
-| Write | `set( key, value, timeout, lastAccessTimeout, metadata )` and its shorter forms, `set( struct )`, `setQuiet`, `getOrSet( key, supplier, timeout, lastAccessTimeout, metadata )` |
+| Write | `set( key, value, timeout, lastAccessTimeout, metadata )` and its shorter forms, `set( struct )`, `getOrSet( key, supplier, timeout, lastAccessTimeout, metadata )` |
 | Remove | `clear( key )`, `clear( keys )`, `clearQuiet`, `clearAll()`, `clearAll( filter )`, `clearByPrefix` |
 | Inspect | `getKeys()`, `getKeys( filter )`, `getSize()`, `getStats()`, `clearStats()`, `getStoreMetadataReport()`, `getStoreMetadataKeyMap()`, `getCachedObjectMetadata( key )`, `getName()`, `getType()`, `getConfig()`, `isEnabled()` |
 | Lifecycle | `reap()`, `shutdown()` |
@@ -188,7 +188,7 @@ An unavailable store gives a clear error that names the platform.
 | C5 | Rooted and portable value modes | Server shares one cache across workers (done) |
 | C6 | FileSystemStore, JDBCStore, platform errors | Store corpus passes on native (FileSystemStore done; JDBCStore later, see below) |
 | C7 | Reaper and `getAsync` | Expiry and reap timing match within tolerance (done: reaps on use, decision 7) |
-| C8 | Events and `bx:cache` | Event corpus passes |
+| C8 | Events and `bx:cache` | Event corpus passes (done, with application caches) |
 
 ## Decisions made while building
 

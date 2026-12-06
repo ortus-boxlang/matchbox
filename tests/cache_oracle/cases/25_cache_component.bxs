@@ -1,0 +1,74 @@
+// The bx:cache component: caching a body, put, get, delete, flush and the errors of each.
+function p( label, value ) { writeOutput( label & " = " & value & char( 10 ) ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+cache().clearAll();
+runs = 0;
+for ( i = 1; i <= 3; i++ ) {
+	bx:cache timespan="1" {
+		runs++;
+		writeOutput( "[body" & runs & "]" );
+	}
+}
+writeOutput( char( 10 ) );
+p( "body ran", runs );
+p( "entries", cache().getSize() );
+k = cache().getKeys()[ 1 ];
+p( "body timeout in seconds", cache().getCachedObjectMetadata( k ).timeout );
+cache().clearAll();
+bx:cache key="named" timespan="1" { writeOutput( "keyed " ); }
+bx:cache key="named" timespan="1" { writeOutput( "keyed " ); }
+writeOutput( char( 10 ) );
+keys = cache().getKeys().sort( "text" );
+p( "keyed entries", keys.len() );
+p( "keyed keys end with the key", keys.map( ( x ) => x.endsWith( "_named" ) ).toList( "|" ) );
+p( "keyed keys differ", keys[ 1 ] != keys[ 2 ] );
+bx:cache idleTime="0.5" key="idle" { writeOutput( "idle" ); }
+writeOutput( char( 10 ) );
+p( "idleTime is the timeout when there is no timespan", cache().getCachedObjectMetadata( cache().getKeys().filter( ( x ) => x.endsWith( "_idle" ) )[ 1 ] ).timeout );
+cache().clearAll();
+bx:cache action="put" key="pk" value="v1" timespan="1";
+bx:cache action="get" key="pk" name="got";
+p( "put and get", got );
+p( "put timeout", cache().getCachedObjectMetadata( "pk" ).timeout );
+p( "put idle", cache().getCachedObjectMetadata( "pk" ).lastAccessTimeout );
+bx:cache action="put" key="body" { writeOutput( "from the body" ); }
+bx:cache action="get" key="body" name="gotBody";
+p( "put with a body", gotBody );
+bx:cache action="put" key="ws" value="  padded  ";
+bx:cache action="get" key="ws" name="stripped" stripWhitespace="true";
+p( "stripWhitespace", "[" & stripped & "]" );
+bx:cache action="delete" key="pk";
+p( "after delete", cache().lookup( "pk" ) );
+bx:cache action="put" key="a1" value="1";
+bx:cache action="put" key="a2" value="2";
+bx:cache action="flush" key="a1";
+p( "flush a key", ts( cache().getKeys().sort( "text" ) ) );
+bx:cache action="flush";
+p( "flush all", cache().getSize() );
+custom = cacheService().createCache( "component25", "BoxCacheProvider", {} );
+bx:cache action="put" key="c1" value="in custom" cacheName="component25";
+p( "cacheName", custom.get( "c1" ).get() );
+p( "not in default", cache().lookup( "c1" ) );
+function inFunction() {
+	bx:cache action="put" key="fk" value="fv" cacheName="component25";
+	bx:cache action="get" key="fk" name="fromFunction" cacheName="component25";
+	return fromFunction;
+}
+p( "name inside a function", inFunction() );
+function fails( label, fn ) { try { fn(); p( label, "no error" ); } catch ( any e ) { p( label, e.type & ": " & reReplace( reReplace( e.message, "values:.*$", "values:" ), " ?(Valid|Available) caches are:.*$", "" ) ); } }
+fails( "missing key on get", () => { bx:cache action="get" key="missing" name="x"; } );
+fails( "get without a name", () => { bx:cache action="get" key="k"; } );
+fails( "get without a key", () => { bx:cache action="get" name="x"; } );
+fails( "put without a key", () => { bx:cache action="put" value="v"; } );
+fails( "delete without a key", () => { bx:cache action="delete"; } );
+fails( "servercache", () => { bx:cache action="servercache"; } );
+fails( "bad action", () => { bx:cache action="nonsense"; } );
+fails( "unknown cache", () => { bx:cache action="put" key="k" value="v" cacheName="nothere"; } );
+dir = getTempDirectory() & "/component25_" & createUUID();
+bx:cache action="put" key="d1" value="on disk" directory=dir;
+bx:cache action="get" key="d1" name="fromDisk" directory=dir;
+p( "directory cache", fromDisk );
+p( "directory holds the file", directoryList( dir, false, "name" ).toList( "," ) );
+bx:cache action="flush" directory=dir;
+p( "directory flushed", directoryList( dir, false, "name" ).len() );
+directoryDelete( dir, true );

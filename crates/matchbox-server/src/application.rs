@@ -136,6 +136,14 @@ impl ApplicationRuntime {
         }
     }
 }
+/// The name an application declares with `this.name`, when it has one.
+fn application_name(vm: &mut VM, listener: BxValue) -> Option<String> {
+    vm.instance_property(listener, "name")
+        .filter(|value| !value.is_null())
+        .map(|value| vm.to_string(value))
+        .filter(|name| !name.trim().is_empty())
+}
+
 fn end_application(vm: &mut VM, app: ApplicationState) {
     crate::sessions::expire(vm, &app.scope, &app.sessions, true);
     let Some(listener) = app.listener else {
@@ -151,7 +159,13 @@ fn end_application(vm: &mut VM, app: ApplicationState) {
                 .read_retained_value(&listener)
                 .map_err(anyhow::Error::msg)?;
             vm.insert_global("application".into(), scope);
-            hook(vm, listener, "onApplicationEnd", vec![scope])?;
+            let ended = hook(vm, listener, "onApplicationEnd", vec![scope]);
+            // The application's caches go with it, whether or not its handler worked.
+            if let Some(name) = application_name(vm, listener) {
+                let caches = vm.instance_property(listener, "caches");
+                matchbox_vm::bifs::cache::application_end(vm, &name, caches).map_err(anyhow::Error::msg)?;
+            }
+            ended?;
             vm.end_output_capture();
             Ok(())
         })
@@ -403,6 +417,20 @@ fn render_request(
     let app_scope = app.scope.clone();
     let end_listener = app.listener.clone();
     let execution = (|| -> Result<()> {
+        // The caches the application declares are created with it and found by `cache()` in its requests.
+        if let Some(listener) = listener
+            && let Some(name) = application_name(vm, listener)
+        {
+            if first {
+                let caches = vm.instance_property(listener, "caches");
+                if let Err(error) = matchbox_vm::bifs::cache::application_start(vm, &name, caches) {
+                    applications.remove(&key);
+                    return Err(anyhow::Error::msg(error));
+                }
+            } else {
+                matchbox_vm::bifs::cache::set_application_name(vm, &name);
+            }
+        }
         if first
             && let Some(listener) = listener
             && let Err(error) = hook(vm, listener, "onApplicationStart", vec![])

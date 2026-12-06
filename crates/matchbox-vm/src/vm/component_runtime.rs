@@ -99,6 +99,13 @@ impl VM {
                         );
                     }
                     let name = vm.to_string(args[0]);
+                    // `bx:cache` is built in, unless a module registers a component of that name.
+                    if name.eq_ignore_ascii_case("cache")
+                        && !vm.component_names().iter().any(|registered| registered.eq_ignore_ascii_case("cache"))
+                    {
+                        crate::bifs::cache_component::run(vm, args[1], args[2])?;
+                        return Ok(default_body_result(vm));
+                    }
                     vm.invoke_component(&name, args[1], args[2])
                 }),
             },

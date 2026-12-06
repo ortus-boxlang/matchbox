@@ -17,6 +17,21 @@ fn engine(source: &str) -> Arc<WebrootEngine<EmbeddedAssetStore>> {
     ))
 }
 
+/// A webroot with an `Application.bx` and an index page.
+fn app_engine(application: &str, index: &str) -> Arc<WebrootEngine<EmbeddedAssetStore>> {
+    Arc::new(WebrootEngine::with_runtime(
+        EmbeddedAssetStore::new(
+            [
+                ("Application.bx".to_string(), application.as_bytes().to_vec()),
+                ("index.bxs".to_string(), index.as_bytes().to_vec()),
+            ]
+            .into(),
+        ),
+        WebrootConfig::default(),
+        WebrootRuntime::default(),
+    ))
+}
+
 fn body(engine: &WebrootEngine<EmbeddedAssetStore>) -> String {
     String::from_utf8(engine.handle(request("/index.bxs")).unwrap().body).unwrap()
 }
@@ -59,4 +74,23 @@ fn many_threads_write_and_read_the_same_cache() {
     let mut seen: Vec<String> = workers.into_iter().map(|w| w.join().unwrap()).collect();
     seen.sort();
     assert_eq!(seen, ["0", "1", "2", "3", "4", "5", "6", "7"]);
+}
+
+#[test]
+fn an_application_finds_its_own_declared_caches() {
+    matchbox_vm::bifs::cache::share_caches_between_vms();
+    let page = "writeOutput( cache().getName() & '|' & cache().getConfig().properties.maxObjects );";
+    let named = app_engine(
+        "class { this.name = 'cachesrv'; this.caches = { default: { properties: { maxObjects: 9 } } }; }",
+        page,
+    );
+    let plain = app_engine("class { this.name = 'cachesrvother'; }", page);
+    let unnamed = engine(page);
+    // The first request creates the application's caches, the next ones find them.
+    assert_eq!(body(&named), "cachesrv:default|9");
+    assert_eq!(body(&named), "cachesrv:default|9");
+    // Another application, and a program with none, get the global default cache.
+    assert_eq!(body(&plain), "default|1000");
+    assert_eq!(body(&unnamed), "default|1000");
+    assert_eq!(body(&named), "cachesrv:default|9");
 }

@@ -1,6 +1,7 @@
 //! The registry of named caches.
 
 use super::config::CacheConfig;
+use super::events::CacheEvent;
 use super::key::CacheKey;
 use super::persist::Persist;
 use super::provider::BoxCacheProvider;
@@ -182,6 +183,17 @@ impl<V: Clone + Persist> CacheService<V> {
             first = first.and(result);
         }
         first
+    }
+
+    /// Takes the events of every cache, with the cache they belong to, for caches that have any.
+    pub fn take_events(&self) -> Vec<(CacheHandle<V>, Vec<CacheEvent<V>>)> {
+        self.caches
+            .iter()
+            .filter_map(|(_, cache)| {
+                let events = cache.locked().take_events();
+                (!events.is_empty()).then(|| (cache.clone(), events))
+            })
+            .collect()
     }
 
     /// Reaps every cache that is due. Errors are not reported, as a timer thread would only log them.

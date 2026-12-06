@@ -1,0 +1,15 @@
+cache() is the application's default = cacheoracleapp:default
+its maxObjects = 7
+cache( 'default' ) = cacheoracleapp:default
+extra = cacheoracleapp:extra
+extra defaultTimeout = 99
+extra store = BlackHoleStore
+a global cache still resolves = bxSessions
+the service default is the global one = default
+the service has the application caches = true
+global default is separate = 1000
+stored in the application cache = true
+not in the global one = false
+application cache names = [cacheoracleapp:default, cacheoracleapp:extra]
+missing = Input [cacheName] for component [cache] Cache nothere does not exist.
+caches at application end: true/true
