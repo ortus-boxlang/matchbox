@@ -247,6 +247,10 @@ pub enum ExpressionKind {
         base: Box<Expression>,
         index: Box<Expression>,
     },
+    /// The class named on the left of `::`, as a dotted path (`Color`, `core.Color`).
+    ClassRef {
+        path: String,
+    },
     MemberAccess {
         base: Box<Expression>,
         member: String,

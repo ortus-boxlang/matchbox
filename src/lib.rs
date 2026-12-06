@@ -501,7 +501,7 @@ fn collect_esp32_unsupported_features_in_expr(
         ExpressionKind::Prefix { target, .. } => {
             collect_esp32_unsupported_features_in_target(target, findings, embedded_web_enabled);
         }
-        ExpressionKind::Identifier(_) => {}
+        ExpressionKind::Identifier(_) | ExpressionKind::ClassRef { .. } => {}
         ExpressionKind::Spread(expr) => {
             collect_esp32_unsupported_features_in_expr(expr, findings, embedded_web_enabled);
         }
