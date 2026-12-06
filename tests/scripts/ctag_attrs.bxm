@@ -1,0 +1,8 @@
+<bx:script>
+if ( thisComponent.executionMode == "start" ) {
+    keys = [];
+    for ( k in attributes ) { keys.append( k & "=" & attributes[ k ] ); }
+    keys.sort( "textnocase" );
+    caller.seen = keys.toList( "|" );
+}
+</bx:script>

@@ -1,0 +1,5 @@
+<bx:_ctag_attrs @click.prevent="go" :class="cls" .prop="p" x-on:click="y" data-x="1" />
+<bx:script>
+expected = ".prop=p|:class=cls|@click.prevent=go|data-x=1|x-on:click=y";
+if ( seen != expected ) { throw( "failed: expected [" & expected & "] got [" & seen & "]" ); }
+</bx:script>
