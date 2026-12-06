@@ -1,0 +1,11 @@
+// Class::function() on a class file, through an import, an alias and a dotted path, as in BoxLang.
+import static_class.Color;
+import static_class.Color as Paint;
+
+assert Color::named( "red" ).name() == "red";
+assert Paint::names()[ 2 ] == "blue";
+assert static_class.Color::named( "blue" ).name() == "blue";
+
+caught = "";
+try { Color::named( "plaid" ); } catch ( any e ) { caught = e.type; }
+assert caught == "InvalidColor";

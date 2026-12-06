@@ -449,6 +449,7 @@ impl<'a> Export<'a> {
     fn expression_data(&self, expr: &Expression) -> Value {
         let (kind, fields) = match &expr.kind {
             ExpressionKind::Identifier(name) => ("BoxIdentifier", json!({"name":name})),
+            ExpressionKind::ClassRef { path } => ("BoxIdentifier", json!({"name":path})),
             ExpressionKind::Literal(literal) => return self.literal(literal, expr.span),
             ExpressionKind::Assignment { target, value } => (
                 "BoxAssignment",

@@ -1686,6 +1686,12 @@ impl<'a> Parser<'a> {
                 }
                 Some(TokenKind::Dot | TokenKind::ColonColon | TokenKind::QuestionDot) => {
                     let safe = self.peek_is(TokenKind::QuestionDot);
+                    if self.peek_is(TokenKind::ColonColon) {
+                        // `a.b.C::member`: the left side names a class.
+                        if let Some(path) = Self::dotted_path(&expr) {
+                            expr = Expression::new(ExpressionKind::ClassRef { path }, line);
+                        }
+                    }
                     self.pos += 1;
                     let member = if self.peek_lexeme().is_some_and(|name| {
                         name.chars().next().is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '$')
@@ -1709,6 +1715,17 @@ impl<'a> Parser<'a> {
         }
 
         Ok(expr)
+    }
+
+    /// `a.b.C` written as identifiers and member accesses, as a dotted path.
+    fn dotted_path(expr: &Expression) -> Option<String> {
+        match &expr.kind {
+            ExpressionKind::Identifier(name) => Some(name.clone()),
+            ExpressionKind::MemberAccess { base, member } => {
+                Self::dotted_path(base).map(|path| format!("{path}.{member}"))
+            }
+            _ => None,
+        }
     }
 
     fn parse_primary(&mut self) -> Result<Expression> {

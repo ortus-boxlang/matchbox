@@ -1625,6 +1625,64 @@ impl Compiler {
     fn compile_expression(&mut self, expr: &Expression) -> Result<()> {
         self.current_line = expr.line;
         match &expr.kind {
+            ExpressionKind::ClassRef { path } => {
+                let mut resolved = self.imports.get(&path.to_lowercase()).cloned().unwrap_or(path.clone());
+                if resolved.to_ascii_lowercase().starts_with("bx:") {
+                    resolved = resolved[3..].to_owned();
+                }
+                let lower = resolved.to_ascii_lowercase();
+                if lower.starts_with("java:") {
+                    self.compile_class_reference(&resolved, expr.line);
+                    return Ok(());
+                }
+                if lower.starts_with("js:") || lower.starts_with("rust:") {
+                    bail!("Static access `::` is not supported on {resolved}");
+                }
+                if self.is_runtime_module_class(&resolved) {
+                    bail!("Static access `::` is not yet supported on module class {resolved}");
+                }
+                // A class defined in this program is a global; otherwise load its file, as `new` does.
+                let defined = !resolved.contains('.')
+                    && (self.find_class_constant(&resolved)?.is_some()
+                        || self.class_has_init_map.contains_key(&lower)
+                        || self.class_chain_has_init(&resolved, 0));
+                let sibling_file = if defined { None } else { self.find_source_file(&resolved).ok() };
+                // The class being compiled refers to itself by the name it has at run time.
+                let is_self = sibling_file.as_ref().is_some_and(|file| self.is_current_file(file));
+                if is_self {
+                    let own = self.class_name.clone().unwrap_or(resolved.clone());
+                    let idx = self.chunk.add_constant(Constant::String(BoxString::new(own.as_str())));
+                    self.chunk.emit1(op::GET_GLOBAL, idx, expr.line);
+                    return Ok(());
+                }
+                if defined || sibling_file.is_none() {
+                    // Not a class file: fall back to a variable or global of that name.
+                    let mut parts = resolved.split('.');
+                    let head = parts.next().unwrap_or_default();
+                    self.compile_expression(&Expression::new(ExpressionKind::Identifier(head.to_string()), expr.line))?;
+                    for member in parts {
+                        let idx = self.chunk.add_constant(Constant::String(BoxString::new(member)));
+                        self.chunk.emit1(op::MEMBER, idx, expr.line);
+                    }
+                    return Ok(());
+                }
+                let class_val = self.load_class_from_path(&resolved)?;
+                for (parent_name, parent_val) in std::mem::take(&mut self.pending_parent_defs) {
+                    let parent_idx = self.chunk.add_constant(parent_val);
+                    self.chunk.emit1(op::CONSTANT, parent_idx, expr.line);
+                    let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(parent_name.as_str())));
+                    self.chunk.emit1(op::DEFINE_GLOBAL, name_idx, expr.line);
+                }
+                if let Constant::Class(ref cls) = class_val {
+                    let class_idx = self.chunk.add_constant(class_val.clone());
+                    self.chunk.emit1(op::CONSTANT, class_idx, expr.line);
+                    let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(cls.name.as_str())));
+                    self.chunk.emit1(op::DEFINE_GLOBAL, name_idx, expr.line);
+                }
+                let class_idx = self.chunk.add_constant(class_val);
+                self.chunk.emit1(op::CONSTANT, class_idx, expr.line);
+                Ok(())
+            }
             ExpressionKind::New { class_path, args } => {
                 let lower_path = class_path.to_lowercase();
                 let mut resolved_path = self
@@ -1739,10 +1797,9 @@ impl Compiler {
                 } else {
                     None
                 };
-                let is_self = sibling_file.as_ref().is_some_and(|file| {
-                    let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                    canonical(file) == canonical(Path::new(&self.chunk.filename))
-                });
+                let is_self = sibling_file.as_ref().is_some_and(|file| self.is_current_file(file))
+                    || (resolved_path.contains('.')
+                        && self.find_source_file(&resolved_path).ok().is_some_and(|file| self.is_current_file(&file)));
                 if is_self {
                     // A module class is renamed on load, so name the class being compiled.
                     if let Some(own_name) = self.class_name.clone() {
@@ -3526,6 +3583,12 @@ impl Compiler {
 
     /// Finds the file for a dotted class path. The path is made absolute here, at compile time, so a
     /// native binary reports the same template path (`getCurrentTemplatePath()`) wherever it is run.
+    /// Is this the file being compiled? A class that names itself must not load itself again.
+    fn is_current_file(&self, file: &Path) -> bool {
+        let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        canonical(file) == canonical(Path::new(&self.chunk.filename))
+    }
+
     fn resolve_source_file(&self, dotted_path: &str) -> Result<PathBuf> {
         let found = self.find_source_file(dotted_path)?;
         Ok(std::path::absolute(&found).unwrap_or(found))

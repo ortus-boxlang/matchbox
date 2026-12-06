@@ -1,0 +1,11 @@
+class {
+    static function names() { return [ "red", "blue" ]; }
+    static function named( name ) {
+        if ( !arrayFindNoCase( Color::names(), name ) ) {
+            throw( type = "InvalidColor", message = "Unknown color [#name#]" );
+        }
+        return new Color( name );
+    }
+    function init( name ) { variables.name = name; return this; }
+    function name() { return variables.name; }
+}
