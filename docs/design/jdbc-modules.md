@@ -16,6 +16,28 @@ Goal: `objectStore: "JDBCStore"` works in MatchBox like in BoxLang, and every Or
 - Datasources are read from `matchbox.toml` (`[datasources.name] driver = "..."`) by `register_datasources_from_config`. An unknown driver name is skipped with a warning.
 - Dual modules (`bx-toml`, `bx-yaml`, `bx-image`) ship a native plugin under `native/`. The plugin SDK has no way to register a database driver.
 
+## What a database module is, and what MatchBox does instead
+
+Rust has no JDBC. JDBC is Java's driver interface, and the real work is done by the vendor's jar (`mysql-connector-j`, `ojdbc`, ...), which speaks the database's network protocol. A BoxLang database module (`bx-mysql` and the others) is small: one Java class that extends `GenericJDBCDriver` and tells the runtime four things.
+
+| What the Java class says | MySQL | MariaDB | PostgreSQL | SQLite | SQL Server | Oracle |
+| --- | --- | --- | --- | --- | --- | --- |
+| Driver name | `Mysql` | `Mariadb` | `PostgreSQL` | `SQLite` | `MSSQL` | `Oracle` |
+| Default port | 3306 | 3306 | 5430 (a typo, see below) | none | 1433 | 1521 |
+| Required settings | `database` | `database` | `database` | `database` | `database` | `serviceName` or `SID` |
+| Extra settings | `protocol` (`loadbalance`, `replication`) | `protocol` (`failover`, `loadbalance`, `replication`, `sequential`) | none | `memory:name` is shared in-memory | `instanceName` | `protocol` (`thin`, `oci`, `kprb`) |
+| Tuning it adds | prepared statement cache, batch rewrite | generated keys, prepared statement cache | none | none | `trustServerCertificate=true` | none |
+| Other quirks | none | none | PG objects read as text | backslashes become `/` | `@name=?` for procedure parameters, generated keys as a result set | `ROWID` read as text |
+
+The class builds a JDBC URL from those settings (`jdbc:mysql://host:3306/db?...`) and hands it to the vendor jar. The MatchBox backend of a module does the same job with no URL and no jar:
+
+- **The module's own settings are read the same way**, with the same defaults and the same errors (`The database property is required for the MySQL JDBC Driver`), so one `boxlang.json` or `matchbox.toml` datasource works on both runtimes.
+- **The connection is made by a Rust client for the database's protocol**, behind the `DbDriver` trait: `mysql` (MySQL and MariaDB speak the same protocol), `tiberius` (SQL Server), `oracle` (Oracle, through the Oracle client libraries), and the built-in `postgres` and `rusqlite`.
+- **JDBC-only settings that have no meaning without a driver jar fail with a clear message** instead of being ignored: for example MySQL `protocol=loadbalance` or Oracle `protocol=kprb`.
+- **The result is the same:** a `QueryResult` with the same column types, so `queryExecute` and `JDBCStore` behave the same.
+
+Not everything maps. Client-side load balancing and replication (`protocol` on MySQL and MariaDB) and Kerberos on Oracle are driver features, not protocol features, and the Rust clients do not have them. Those modules document the difference.
+
 ## J1: a datasource capability in the plugin SDK
 
 New additive capability `matchbox.datasource.v1` (ABI major stays 1). The plugin hands the host a driver table; the host calls it, which is the other direction from the other capabilities, so values cross as text and bytes only, never as BoxLang values.
@@ -76,7 +98,25 @@ Tested against SQLite in the oracle (a `JDBCStore` case that runs on both engine
 
 ## J3: the module backends
 
-One pull request per repository, each adding `native/` to the module the way `bx-toml` does: `bx-sqlite`, `bx-postgresql` (register the built-in drivers), `bx-mysql` and `bx-mariadb` (one MySQL protocol crate, two names), `bx-mssql` (`tiberius`), `bx-oracle` (`oracle`).
+One pull request per repository. A dual module adds the layout `bx-toml` has: `native/Cargo.toml` and sources, `native/package.bxs` that builds or takes a prebuilt library per target, a `matchboxTargets` task in `build.gradle`, `native/` tests, the `tests.yml` workflow that pins the MatchBox revision, and a readme section.
+
+| Module | MatchBox backend | Native code to add |
+| --- | --- | --- |
+| `bx-mysql` | `mysql` crate | driver, URL-free option building, tuning defaults mapped to the client's options |
+| `bx-mariadb` | the same crate, name `Mariadb` | driver with MariaDB's protocol list and defaults |
+| `bx-mssql` | `tiberius` | driver, `instanceName`, `trustServerCertificate`, `@name` procedure parameters |
+| `bx-oracle` | `oracle` (needs the Oracle client libraries) | driver, `serviceName` or `SID`, `ROWID` as text |
+| `bx-postgresql` | built in `postgres` driver | the module's settings and defaults applied, and its readme says MatchBox runs it natively |
+| `bx-sqlite` | built in `rusqlite` driver | `memory:name` shared databases and path normalization applied, readme the same |
+
+`bx-derby` and `bx-hypersql` are skipped.
+
+Two problems seen in the modules themselves, to be fixed in the same pull requests:
+
+- `bx-postgresql` sets `DEFAULT_PORT = "5430"`; PostgreSQL's default port is 5432.
+- `bx-mariadb` has a stale comment about Derby copied from another driver.
+
+A module backend needs the SDK capability of J1, so each module pull request pins the MatchBox revision that carries it, as `bx-toml` does with `MATCHBOX_REV`.
 
 ## Order
 
