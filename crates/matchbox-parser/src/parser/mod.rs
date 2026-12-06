@@ -164,11 +164,12 @@ struct Parser<'a> {
     filename: Option<&'a str>,
     issues: Option<Vec<ParseError>>,
     unclosed_blocks: usize,
+    static_blocks: usize,
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a str, tokens: &'a [SyntaxToken], filename: Option<&'a str>) -> Self {
-        Self { source, tokens, pos: 0, filename, issues: None, unclosed_blocks: 0 }
+        Self { source, tokens, pos: 0, filename, issues: None, unclosed_blocks: 0, static_blocks: 0 }
     }
 
     fn kind(&self, offset: usize) -> Option<TokenKind> {
@@ -438,6 +439,14 @@ impl<'a> Parser<'a> {
             self.pos += 1; // :
             let body = self.parse_statement()?;
             return Ok(Statement::new(StatementKind::Labeled { label, body: vec![body] }, line));
+        }
+        if self.peek_is(TokenKind::Static) {
+            if self.kind(1) == Some(TokenKind::LeftBrace) {
+                return self.parse_static_block(line);
+            }
+            if self.kind(1) == Some(TokenKind::Identifier) && self.kind(2) == Some(TokenKind::Equal) {
+                return self.parse_static_assignment(line);
+            }
         }
         match self.peek_kind() {
             Some(TokenKind::Import) => self.parse_import(line),
@@ -1686,10 +1695,12 @@ impl<'a> Parser<'a> {
                 }
                 Some(TokenKind::Dot | TokenKind::ColonColon | TokenKind::QuestionDot) => {
                     let safe = self.peek_is(TokenKind::QuestionDot);
+                    let mut class_access = false;
                     if self.peek_is(TokenKind::ColonColon) {
                         // `a.b.C::member`: the left side names a class.
                         if let Some(path) = Self::dotted_path(&expr) {
                             expr = Expression::new(ExpressionKind::ClassRef { path }, line);
+                            class_access = true;
                         }
                     }
                     self.pos += 1;
@@ -1698,6 +1709,10 @@ impl<'a> Parser<'a> {
                             && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
                     }) { self.advance_lexeme().unwrap() }
                     else { self.expect_get(TokenKind::Identifier)? };
+                    // `Class::name` without a call reads the class's static scope; `Class::name()` calls a static function.
+                    if class_access && !self.peek_is(TokenKind::LeftParen) {
+                        expr = Self::static_scope(expr, line);
+                    }
                     let kind = if safe { ExpressionKind::SafeMemberAccess { base: Box::new(expr), member } }
                         else { ExpressionKind::MemberAccess { base: Box::new(expr), member } };
                     expr = Expression::new(kind, line);
@@ -1715,6 +1730,56 @@ impl<'a> Parser<'a> {
         }
 
         Ok(expr)
+    }
+
+    /// `__mb_static( receiver )`: the static scope of a class, from a class or one of its instances.
+    fn static_scope(receiver: Expression, line: u32) -> Expression {
+        Expression::new(
+            ExpressionKind::FunctionCall {
+                base: Box::new(Expression::new(ExpressionKind::Identifier("__mb_static".into()), line)),
+                args: vec![Argument { name: None, value: receiver }],
+            },
+            line,
+        )
+    }
+
+    /// `static { ... }`: runs once when the class's static scope is first used. It becomes a hidden
+    /// static function, so blocks run in the order they were written.
+    fn parse_static_block(&mut self, line: u32) -> Result<Statement> {
+        self.pos += 2; // static {
+        let body = self.parse_block()?;
+        let name = format!("__static_init_{:03}", self.static_blocks);
+        self.static_blocks += 1;
+        let modifiers = crate::ast::FunctionModifiers { is_static: true, ..Default::default() };
+        Ok(Statement::new(
+            StatementKind::FunctionDecl {
+                name,
+                attributes: Vec::new(),
+                modifiers,
+                return_type: None,
+                params: Vec::new(),
+                body: FunctionBody::Block(body),
+            },
+            line,
+        ))
+    }
+
+    /// `static name = value;` is shorthand for `static.name = value;`.
+    fn parse_static_assignment(&mut self, line: u32) -> Result<Statement> {
+        self.pos += 1; // static
+        let member = self.advance_lexeme().unwrap_or_default();
+        self.pos += 1; // =
+        let value = self.parse_expression()?;
+        if self.peek_is(TokenKind::Semicolon) { self.pos += 1; }
+        let receiver = Expression::new(ExpressionKind::Identifier("__mb_receiver".into()), line);
+        let target = AssignmentTarget::Member { base: Box::new(Self::static_scope(receiver, line)), member };
+        Ok(Statement::new(
+            StatementKind::Expression(Expression::new(
+                ExpressionKind::Assignment { target, value: Box::new(value) },
+                line,
+            )),
+            line,
+        ))
     }
 
     /// `a.b.C` written as identifiers and member accesses, as a dotted path.
@@ -1754,6 +1819,11 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Null) => {
                 self.pos += 1;
                 Ok(Expression::new(ExpressionKind::Literal(Literal::Null), line))
+            }
+            Some(TokenKind::Static) if self.kind(1) == Some(TokenKind::Dot) => {
+                self.pos += 1; // static
+                let receiver = Expression::new(ExpressionKind::Identifier("__mb_receiver".into()), line);
+                Ok(Self::static_scope(receiver, line))
             }
             Some(TokenKind::ColonColon) => {
                 self.pos += 1; // ::

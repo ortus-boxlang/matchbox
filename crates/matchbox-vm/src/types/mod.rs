@@ -269,6 +269,8 @@ pub trait BxVM {
     /// the Application class).
     fn construct_class_without_init(&mut self, _class: BxValue) -> Result<BxValue, String> { Err("Class construction unavailable".into()) }
     fn construct_native_class(&mut self, class_name: &str, args: &[BxValue]) -> Result<BxValue, String>;
+    /// The static scope of a class, from the class or one of its instances.
+    fn static_scope(&mut self, _receiver: BxValue) -> Result<BxValue, String> { Err("Static scope unavailable".into()) }
     fn construct_box_class(&mut self, _class_name: &str, _args: Vec<BxValue>, _names: Option<Vec<String>>) -> Result<BxValue, String> {
         Err("BoxLang class construction unavailable".into())
     }

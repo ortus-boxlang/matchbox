@@ -1,0 +1,42 @@
+// static blocks, the static scope and Class::name access, as in BoxLang.
+import static_members.Counter;
+import static_members.Blocks;
+import static_members.Bare;
+
+// the static block runs before first use and fills the scope
+assert Counter::counter == 5;
+assert Counter::built == 2;
+assert Counter::names[ 2 ] == "b";
+
+// static functions and instances share one scope per class
+assert Counter::bump() == 6;
+a = new Counter(); b = new Counter();
+assert a.bumpInstance() == 7;
+assert b.bumpInstance() == 8;
+assert Counter::counter == 8;
+assert a.readStatic() == 8;
+// the static scope is not the instance's variables scope
+assert a.readVars() == "no-vars";
+
+// assignment, update and nested assignment through Class::name
+Counter::counter = 10;
+assert a.readStatic() == 10;
+Counter::counter++;
+assert Counter::counter == 11;
+Counter::names[ 1 ] = "z";
+assert Counter::names[ 1 ] == "z";
+Counter::added = "new";
+assert Counter::added == "new";
+assert isNull( Counter::missing );
+
+// several blocks run in order, once, before the constructor
+assert Blocks::logged() == "block1,block2";
+new Blocks(); new Blocks();
+assert Blocks::logged() == "block1,block2,init,init";
+
+// static name = value is static.name = value, run by the constructor like BoxLang
+new Bare();
+assert Bare::counter == 0;
+Bare::counter = 5;
+new Bare();
+assert Bare::counter == 0;

@@ -5,6 +5,7 @@ pub mod intern;
 mod members;
 mod calls;
 mod classes;
+mod statics;
 mod scopes;
 mod contexts;
 mod events;
@@ -1772,6 +1773,10 @@ impl BxVM for VM {
         }
     }
 
+    fn static_scope(&mut self, receiver: BxValue) -> Result<BxValue, String> {
+        self.class_static_scope(receiver).map_err(|error| error.to_string())
+    }
+
     fn construct_box_class(&mut self, class_name: &str, args: Vec<BxValue>, names: Option<Vec<String>>) -> Result<BxValue, String> {
         let class = self.resolve_class_reference(class_name).map_err(|error| error.to_string())?;
         if self.class_reference_target(class).is_some() {
@@ -2788,6 +2793,8 @@ impl VM {
 
         // Initialize 'server' scope
         vm.init_server_scope();
+
+        vm.register_static_runtime().expect("static scope callback registration");
 
         vm
     }
