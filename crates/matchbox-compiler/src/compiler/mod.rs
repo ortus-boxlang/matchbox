@@ -1743,6 +1743,12 @@ impl Compiler {
                     let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
                     canonical(file) == canonical(Path::new(&self.chunk.filename))
                 });
+                if is_self {
+                    // A module class is renamed on load, so name the class being compiled.
+                    if let Some(own_name) = self.class_name.clone() {
+                        resolved_path = own_name;
+                    }
+                }
                 if resolved_path.contains('.') || (sibling_file.is_some() && !is_self) {
                     let class_val = self.load_class_from_path(&resolved_path)?;
                     if let Constant::Class(ref cls) = class_val {
