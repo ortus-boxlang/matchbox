@@ -15,6 +15,8 @@ pub struct BxQuery {
     /// Column-major storage: `data[col_idx][row_idx]`
     pub data: Vec<Vec<SqlValue>>,
     pub record_count: usize,
+    /// The row that a bare column read (`q.col`) and a column write (`q.col = v`) address, 1-based.
+    /// It is 1 at rest and follows the row while a `for ( row in q )` loop runs.
     pub current_row: usize,
 }
 
@@ -25,7 +27,7 @@ impl BxQuery {
             columns,
             data: vec![Vec::new(); num_cols],
             record_count: 0,
-            current_row: 0,
+            current_row: 1,
         }
     }
 
@@ -44,15 +46,79 @@ impl BxQuery {
             columns: result.columns,
             data,
             record_count,
-            current_row: 0,
+            current_row: 1,
         }
     }
 
+    /// Returns the index of the column called `name` (case-insensitive), if the query has one.
     fn col_index(&self, name: &str) -> Option<usize> {
         let lower = name.to_lowercase();
         self.columns
             .iter()
             .position(|c| c.name.to_lowercase() == lower)
+    }
+}
+
+/// A reference to one column of a query, the value behind `q.col` when it is the base of `q.col[ n ]`.
+///
+/// Only the VM creates it, for the bracket forms that need the column itself (`q.col[ 2 ]` and
+/// `q.col[ 2 ] = v`). Every other `q.col` reads the cell of the current row, so the reference
+/// never reaches user code as a stored value. `[ n ]` reads and writes row `n` (1-based).
+pub struct BxQueryColumn {
+    /// Heap id of the owning query object.
+    query_id: usize,
+    /// Name of the column, as the query spells it.
+    column: String,
+}
+
+impl BxQueryColumn {
+    /// Creates a reference to `column` of the query held at heap id `query_id`.
+    pub fn new(query_id: usize, column: String) -> Self {
+        BxQueryColumn { query_id, column }
+    }
+}
+
+impl fmt::Debug for BxQueryColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<query column {}>", self.column)
+    }
+}
+
+impl BxNativeObject for BxQueryColumn {
+    fn get_property(&self, _name: &str) -> BxValue {
+        BxValue::new_null()
+    }
+
+    fn set_property(&mut self, _name: &str, _value: BxValue) {}
+
+    /// Marks the object as a query column for the VM's index handling.
+    fn native_data(&self, kind: &str) -> Option<*mut std::ffi::c_void> {
+        (kind == "matchbox.query_column").then(|| self as *const Self as *mut std::ffi::c_void)
+    }
+
+    /// `getCell( row )` and `setCell( row, value )` address one row of the column; `columnData()`
+    /// returns the whole column as an array.
+    ///
+    /// # Errors
+    /// Fails when the method is unknown or the row is out of range.
+    fn call_method(
+        &mut self,
+        vm: &mut dyn BxVM,
+        _id: usize,
+        name: &str,
+        args: &[BxValue],
+    ) -> Result<BxValue, String> {
+        let column = BxValue::new_ptr(vm.string_new(self.column.clone()));
+        match name.to_lowercase().as_str() {
+            "getcell" if args.len() == 1 => {
+                vm.native_object_call_method(self.query_id, "getcell", &[column, args[0]])
+            }
+            "setcell" if args.len() == 2 => {
+                vm.native_object_call_method(self.query_id, "setcell", &[column, args[1], args[0]])
+            }
+            "columndata" => vm.native_object_call_method(self.query_id, "columndata", &[column]),
+            _ => Err(format!("Unknown query column method: {}", name)),
+        }
     }
 }
 
@@ -128,6 +194,23 @@ impl BxNativeObject for BxQuery {
                     vm.array_push(arr_id, bx);
                 }
                 Ok(BxValue::new_ptr(arr_id))
+            }
+            "setcurrentrow" => {
+                // Internal: the VM moves the row while a `for` loop walks the query.
+                let row = args.first().map_or(1.0, |row| row.as_number()) as usize;
+                self.current_row = row.max(1);
+                Ok(BxValue::new_null())
+            }
+            "columnref" => {
+                if args.is_empty() {
+                    return Err("columnRef() requires a column name argument".to_string());
+                }
+                let col_name = vm.to_string(args[0]);
+                let col_idx = self
+                    .col_index(&col_name)
+                    .ok_or_else(|| format!("Column '{}' not found", col_name))?;
+                let column = BxQueryColumn::new(_id, self.columns[col_idx].name.clone());
+                Ok(BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(column)))))
             }
             "getrow" => {
                 if args.is_empty() {
@@ -323,7 +406,7 @@ impl BxNativeObject for BxQuery {
                     columns: self.columns.clone(),
                     data: Vec::with_capacity(self.columns.len()),
                     record_count: 0,
-                    current_row: 0,
+                    current_row: 1,
                 };
                 for col_data in &self.data {
                     let sliced: Vec<SqlValue> =

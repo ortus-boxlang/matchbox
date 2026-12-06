@@ -2434,7 +2434,7 @@ impl Compiler {
                         self.chunk.emit1(op::SET_MEMBER, name_idx as u32, expr.line);
                     }
                     crate::ast::AssignmentTarget::Index { base, index } => {
-                        self.compile_expression(base)?;
+                        self.compile_index_base(base)?;
                         self.compile_expression(index)?;
                         self.compile_expression(value)?;
                         self.chunk.emit0(op::SET_INDEX, expr.line);
@@ -2678,7 +2678,7 @@ impl Compiler {
                 Ok(())
             }
             ExpressionKind::ArrayAccess { base, index } => {
-                self.compile_expression(base)?;
+                self.compile_index_base(base)?;
                 self.compile_expression(index)?;
                 self.chunk.emit0(op::INDEX, expr.line);
                 Ok(())
@@ -2805,9 +2805,37 @@ impl Compiler {
         }
     }
 
+    /// Compiles the base of an index access, `base[ index ]`.
+    ///
+    /// `q.col[ n ]` and `q[ "col" ][ n ]` need the column of a query, where a plain `q.col` reads
+    /// the current row's cell. The base is therefore compiled with `MEMBER_REF` / `INDEX_REF`,
+    /// which behave exactly like `MEMBER` / `INDEX` on everything that is not a query. Only a
+    /// dotted member and a string literal key qualify, so `grid[ i ][ j ]` stays on the plain ops.
+    fn compile_index_base(&mut self, base: &Expression) -> Result<()> {
+        match &base.kind {
+            ExpressionKind::MemberAccess { base: inner, member } => {
+                self.compile_expression(inner)?;
+                let name_idx = self
+                    .chunk
+                    .add_constant(Constant::String(BoxString::new(member.as_str())));
+                self.chunk.emit1(op::MEMBER_REF, name_idx, base.line);
+                Ok(())
+            }
+            ExpressionKind::ArrayAccess { base: inner, index }
+                if matches!(&index.kind, ExpressionKind::Literal(Literal::String(_))) =>
+            {
+                self.compile_expression(inner)?;
+                self.compile_expression(index)?;
+                self.chunk.emit0(op::INDEX_REF, base.line);
+                Ok(())
+            }
+            _ => self.compile_expression(base),
+        }
+    }
+
     /// Keep both lvalue operands for SET_INDEX; neither expression is re-evaluated.
     fn compile_index_update(&mut self, base: &Expression, index: &Expression, operator: &str, postfix: bool, line: u32) -> Result<()> {
-        self.compile_expression(base)?;
+        self.compile_index_base(base)?;
         self.compile_expression(index)?;
         self.chunk.emit0(op::OVER, line);
         self.chunk.emit0(op::OVER, line);
@@ -3321,7 +3349,7 @@ impl Compiler {
                         self.chunk.emit0(op::POP, expr.line as u32);
                     }
                     crate::ast::AssignmentTarget::Index { base, index } => {
-                        self.compile_expression(base)?;
+                        self.compile_index_base(base)?;
                         self.compile_expression(index)?;
                         self.compile_expression(value)?;
                         self.chunk.emit0(op::SET_INDEX, expr.line);

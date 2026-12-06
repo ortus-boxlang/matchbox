@@ -111,6 +111,12 @@ pub mod op {
     /// Copies the top value beneath it and the specified number of operands below it.
     pub const DUP_TOP_UNDER: u8 = 97;
     pub const RETHROW: u8 = 98;
+    /// Like [`MEMBER`], but on a query returns a reference to the column instead of the current row's cell.
+    /// Emitted for the base of `q.col[ n ]`.
+    pub const MEMBER_REF: u8 = 99;
+    /// Like [`INDEX`], but on a query returns a reference to the column instead of the current row's cell.
+    /// Emitted for the base of `q[ "col" ][ n ]`.
+    pub const INDEX_REF: u8 = 100;
 }
 
 pub fn opcode_name(op: u8) -> &'static str {
@@ -214,6 +220,8 @@ pub fn opcode_name(op: u8) -> &'static str {
         op::DEFINE_FINAL_STATIC => "DEFINE_FINAL_STATIC",
         op::DUP_TOP_UNDER => "DUP_TOP_UNDER",
         op::RETHROW => "RETHROW",
+        op::MEMBER_REF => "MEMBER_REF",
+        op::INDEX_REF => "INDEX_REF",
         _ => "UNKNOWN",
     }
 }

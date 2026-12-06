@@ -291,7 +291,7 @@ impl super::super::VM {
             };
             callees.insert(index, (kind, arity));
         }
-        if code.iter().any(|word| (*word & 0xff) as u8 == op::MEMBER) {
+        if code.iter().any(|word| matches!((*word & 0xff) as u8, op::MEMBER | op::MEMBER_REF)) {
             return None;
         }
         if !callees.values().any(|(kind, _)| *kind == 16)

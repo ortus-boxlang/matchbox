@@ -3078,6 +3078,22 @@ impl VM {
         }
     }
 
+    /// Reads column `name` of the query at heap id `id`: the cell of the current row, or a column
+    /// reference when `want_ref` is set (the base of `q.col[ n ]`). An unknown column gives null.
+    ///
+    /// # Errors
+    /// Fails when the query has no row to read, as BoxLang does.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn query_column_value(&mut self, id: usize, name: &str, want_ref: bool) -> Result<BxValue, String> {
+        let column = BxValue::new_ptr(self.string_new(name.to_string()));
+        let exists = BxVM::native_object_call_method(self, id, "columnexists", &[column])?;
+        if !exists.as_bool() {
+            return Ok(BxValue::new_null());
+        }
+        let method = if want_ref { "columnref" } else { "getcell" };
+        BxVM::native_object_call_method(self, id, method, &[column])
+    }
+
     /// One step of `for ( row in query )`: the row struct and the 1-based row number.
     #[cfg(target_arch = "wasm32")]
     fn query_iteration_step(
@@ -3103,9 +3119,15 @@ impl VM {
         let count = BxVM::native_object_call_method(self, id, "recordcount", &[])
             .map_err(anyhow::Error::msg)?
             .as_number() as usize;
+        let row_number = BxValue::new_number((cursor + 1) as f64);
         if cursor >= count {
+            // The loop is over: the query goes back to its first row.
+            BxVM::native_object_call_method(self, id, "setcurrentrow", &[BxValue::new_number(1.0)])
+                .map_err(anyhow::Error::msg)?;
             return Ok(Some((true, None, None)));
         }
+        BxVM::native_object_call_method(self, id, "setcurrentrow", &[row_number])
+            .map_err(anyhow::Error::msg)?;
         let row = BxVM::native_object_call_method(
             self,
             id,
@@ -6077,7 +6099,7 @@ impl VM {
                     let value = self.literal_struct(&kv_pairs);
                     self.fibers[fiber_idx].stack.push(value);
                 }
-                op::INDEX | op::SAFE_INDEX => {
+                op::INDEX | op::SAFE_INDEX | op::INDEX_REF => {
                     let index_val = self.fibers[fiber_idx].stack.pop().unwrap();
                     let base_val = self.fibers[fiber_idx].stack.pop().unwrap();
                     if self.class_reference_target(base_val).is_some() {
@@ -6160,6 +6182,23 @@ impl VM {
                                 let key_str = self.to_string(index_val);
                                 let value = self.struct_get(id, &key_str);
                                 self.fibers[fiber_idx].stack.push(value);
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            GcObject::NativeObject(obj) if obj.borrow().native_data("matchbox.query_column").is_some() => {
+                                // `q.col[ n ]`: row n of the column.
+                                match BxVM::native_object_call_method(self, id, "getcell", &[index_val]) {
+                                    Ok(value) => self.fibers[fiber_idx].stack.push(value),
+                                    Err(error) => vm_throw!("{}", error),
+                                }
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            GcObject::NativeObject(obj) if obj.borrow().query_columns().is_some() => {
+                                // `q[ "col" ]`: the current row's cell, or the column for `q[ "col" ][ n ]`.
+                                let name = self.to_string(index_val);
+                                match self.query_column_value(id, &name, opcode == op::INDEX_REF) {
+                                    Ok(value) => self.fibers[fiber_idx].stack.push(value),
+                                    Err(error) => vm_throw!("{}", error),
+                                }
                             }
                             _ => {
                                 flush_ip!();
@@ -6310,6 +6349,14 @@ impl VM {
                                 }
                                 self.fibers[fiber_idx].stack.push(val);
                             }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            GcObject::NativeObject(object) if object.borrow().native_data("matchbox.query_column").is_some() => {
+                                // `q.col[ n ] = v` writes row n of the column.
+                                match BxVM::native_object_call_method(self, id, "setcell", &[index_val, val]) {
+                                    Ok(_) => self.fibers[fiber_idx].stack.push(val),
+                                    Err(error) => vm_throw!("{}", error),
+                                }
+                            }
                             GcObject::NativeObject(object) => {
                                 if object.borrow().is_readonly() {
                                     flush_ip!(); self.throw_error(fiber_idx, "Native object is read-only")?;
@@ -6333,7 +6380,8 @@ impl VM {
                         continue 'quantum;
                     }
                 }
-                op::MEMBER => {
+                op::MEMBER | op::MEMBER_REF => {
+                    let want_ref = opcode == op::MEMBER_REF;
                     let idx = op0;
                     let base = *self.fibers[fiber_idx].stack.last().unwrap();
                     if let Some(value) = self.cached_member_value(fiber_idx, ip_at_start, base) {
@@ -6509,13 +6557,13 @@ impl VM {
                                 let val = if !property.is_null() {
                                     property
                                 } else if is_query {
-                                    let column_name = self.string_new(name.clone());
-                                    self.native_object_call_method(
-                                        id,
-                                        "columndata",
-                                        &[BxValue::new_ptr(column_name)],
-                                    )
-                                    .unwrap_or_else(|_| BxValue::new_null())
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    match self.query_column_value(id, &name, want_ref) {
+                                        Ok(value) => value,
+                                        Err(error) => vm_throw!("{}", error),
+                                    }
+                                    #[cfg(target_arch = "wasm32")]
+                                    BxValue::new_null()
                                 } else {
                                     obj.borrow().get_property(&name)
                                 };
@@ -6808,6 +6856,17 @@ impl VM {
                             GcObject::NativeObject(obj) => {
                                 let name =
                                     self.interner.resolve(name_id).to_string().to_lowercase();
+                                #[cfg(not(target_arch = "wasm32"))]
+                                if obj.borrow().query_columns().is_some() {
+                                    // `q.col = v` writes the cell of the current row.
+                                    let column = BxValue::new_ptr(self.string_new(name));
+                                    match BxVM::native_object_call_method(self, id, "setcell", &[column, val]) {
+                                        Ok(_) => self.fibers[fiber_idx].stack.push(val),
+                                        Err(error) => vm_throw!("{}", error),
+                                    }
+                                    flush_ip!();
+                                    continue 'quantum;
+                                }
                                 if obj.borrow().is_readonly() {
                                     flush_ip!(); self.throw_error(fiber_idx, "Native object is read-only")?;
                                     frame_changed = true; continue 'quantum;

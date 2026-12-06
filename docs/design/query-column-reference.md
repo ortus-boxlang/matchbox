@@ -42,28 +42,28 @@ Compiler (`matchbox-compiler`), in `ArrayAccess` and `MemberAccess`:
 | --- | --- |
 | `q.a`, `q["a"]` anywhere else | `MEMBER` / `INDEX` as today (the VM now returns the current row cell) |
 | `q.a[ i ]`, `q["a"][ i ]` (base of an `ArrayAccess`, also as an assignment target) | `MEMBER_REF` / `INDEX_REF` (new opcodes), then `INDEX` / `SET_INDEX` |
-| `arrayX( q["a"], ... )`, `jsonSerialize( q["a"] )` (bracket access, first argument) | `INDEX_REF`, then the BIF argument is turned into an array |
 
-Only the base-of-bracket cases pay for a reference. Every other access costs what it costs now.
+Only a dotted member or a string literal key qualifies as the base, so `grid[ i ][ j ]` and `this.items[ i ]` on non-queries behave as before. `MEMBER_REF` and `INDEX_REF` act exactly like `MEMBER` and `INDEX` on anything that is not a query, and the JIT treats them as the same ops, so hot `obj.items[ i ]` loops stay compiled.
+
+Not planned: BoxLang passes `q["a"]` to `array*` and `jsonSerialize` as the whole column (bracket access, first argument). That is a CFML compatibility nicety; use `queryColumnData( q, "a" )`.
 
 VM (`GET MEMBER` / `INDEX` on a query native object):
 
-- `MEMBER`/`INDEX` with a column name returns the cell of `current_row` (0 when no loop is running), as the value `sql_to_bx` gives. An unknown name keeps returning null for `MEMBER` as today.
+- `MEMBER`/`INDEX` with a column name returns the cell of `current_row` (1 when no loop is running), as the value `sql_to_bx` gives. An unknown name keeps returning null for `MEMBER` as today.
 - `MEMBER_REF`/`INDEX_REF` returns a `BxQueryColumn`.
-- `INDEX` with a number on `BxQueryColumn` reads row `n`; `SET_INDEX` writes row `n`. A non-numeric key reads the current-row cell and dereferences it. Out of range throws like BoxLang.
-- A `BxQueryColumn` passed to an array BIF is converted with the `columnData` path.
+- `INDEX` with a number on `BxQueryColumn` reads row `n`; `SET_INDEX` writes row `n`. A row outside the query throws, like BoxLang. BoxLang also lets a non-numeric key on a column dereference the current cell (`q.col[ "key" ]`); that is not planned.
 - `SET_MEMBER` on a query (`q.a = v`) writes the current row cell.
 
-Rows in a loop: `BxQuery.current_row` becomes the 0-based current row, `currentRow` reports `current_row + 1`. `for ( r in q )` sets it on each step and restores the previous value when the loop ends or breaks.
+Rows in a loop: `BxQuery.current_row` is the 1-based current row and is 1 at rest (MatchBox reported 0 before). `for ( r in q )` sets it on each step and puts it back to 1 when the loop runs out.
 
-Not in this change: `bx:loop query` (MatchBox has no query loop yet), `queryNullToEmpty`, `allowAccessToNonExistentRows`, `return` or `throw` inside a `for` over a query leaves `current_row` where it stopped until the query is looped again.
+Not in this change: `bx:loop query` (MatchBox has no query loop yet), `queryNullToEmpty`, `allowAccessToNonExistentRows`, `break`, `return` or `throw` inside a `for` over a query leaves `current_row` on the row where it stopped until the query is looped again (BoxLang puts it back).
 
 ## Tasks
 
 1. Design doc (this file).
 2. `BxQuery`: `current_row` semantics, cell read and write helpers, `BxQueryColumn`.
 3. VM: row-aware `MEMBER`/`INDEX` on queries, `SET_MEMBER`, new `MEMBER_REF`/`INDEX_REF`, `INDEX`/`SET_INDEX` on the reference, `for` over a query sets the row.
-4. Compiler: choose the opcodes by the access parent, array BIF first argument.
+4. Compiler: pick `MEMBER_REF` / `INDEX_REF` for the base of an index access, and let the JIT treat them like `MEMBER` / `INDEX`.
 5. Check script run on BoxLang 1.21 snapshot and MatchBox, same output.
 6. Tests in `tests/scripts`, registered in `tests/integration_tests.rs`. Run the compat suite before and after.
 7. Rustdoc on every touched item, `CHANGELOG.md` Unreleased entry, matchbox-docs `docs/reference/language/query-and-data.md`.

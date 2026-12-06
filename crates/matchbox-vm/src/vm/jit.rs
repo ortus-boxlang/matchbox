@@ -776,7 +776,7 @@ impl JitState {
                 | op::SUBTRACT
                 | op::MULTIPLY
                 | op::DIVIDE => {}
-                op::MEMBER => match &ic_entries[idx] {
+                op::MEMBER | op::MEMBER_REF => match &ic_entries[idx] {
                     Some(crate::vm::chunk::IcEntry::Monomorphic { .. }) => {}
                     Some(crate::vm::chunk::IcEntry::Polymorphic { count, .. }) if *count <= 2 => {}
                     _ => return false,
@@ -1061,7 +1061,7 @@ impl JitState {
                         let res_64 = builder.ins().uextend(I64, res_32);
                         vstack.push(builder.ins().bor_imm(res_64, target_imm));
                     }
-                    op::MEMBER => {
+                    op::MEMBER | op::MEMBER_REF => {
                         let base_val = vstack.pop().unwrap();
                         let out_val_slot = builder.create_sized_stack_slot(
                             cranelift_codegen::ir::StackSlotData::new(
@@ -1766,7 +1766,7 @@ impl JitState {
                     let crate::types::Constant::String(mut name) = program.constants[(word >> 8) as usize].clone() else { unreachable!() };
                     intrinsics |= intrinsic(name.as_flat_str()).unwrap().0;
                 }
-                if opcode == op::MEMBER {
+                if matches!(opcode, op::MEMBER | op::MEMBER_REF) {
                     let constant = (word >> 8) as usize;
                     let crate::types::Constant::String(mut name) =
                         program.constants[constant].clone()
@@ -1907,9 +1907,9 @@ impl JitState {
                 op::SET_LOCAL | op::SET_LOCAL_POP => arg < 32 && writable & (1 << arg) != 0,
                 op::INC_LOCAL => calls.is_some() && arg < 32 && writable & (1 << arg) != 0,
                 op::LOOP => writable != 0 && (arg as usize) == ip + 1,
-                op::INDEX => true,
+                op::INDEX | op::INDEX_REF => true,
                 // Compiling an untaken read must not upgrade key presentation.
-                op::MEMBER => matches!(consts.get(arg as usize), Some(crate::types::Constant::String(name)) if { let mut name=name.clone(); let text=name.as_flat_str(); text==text.to_lowercase() }),
+                op::MEMBER | op::MEMBER_REF => matches!(consts.get(arg as usize), Some(crate::types::Constant::String(name)) if { let mut name=name.clone(); let text=name.as_flat_str(); text==text.to_lowercase() }),
                 op::GET_PRIVATE => callees.contains(&ip),
                 op::CALL => Self::call_origin(code,ip).is_some_and(|origin|callees.contains(&origin)),
                 op::CONSTANT => matches!(
@@ -1973,9 +1973,10 @@ impl JitState {
                 | op::LESS_EQUAL
                 | op::GREATER
                 | op::GREATER_EQUAL
-                | op::INDEX => 1,
+                | op::INDEX
+                | op::INDEX_REF => 1,
                 op::CALL => (word >> 8) as i32,
-                op::NOT | op::MEMBER => 0,
+                op::NOT | op::MEMBER | op::MEMBER_REF => 0,
                 _ => return None, // calls across branches/stores stay interpreted
             };
         }
@@ -2075,7 +2076,7 @@ impl JitState {
                         break;
                     }
                     op::GET_LOCAL | op::GET_PRIVATE | op::CONSTANT | op::DUP => depth += 1,
-                    op::INDEX => depth -= 1,
+                    op::INDEX | op::INDEX_REF => depth -= 1,
                     op::STRUCT => depth += 1 - 2 * op02 as i32,
                     op::SET_LOCAL_POP | op::POP => depth -= 1,
                     op::CALL => {
@@ -2128,7 +2129,7 @@ impl JitState {
         self.func_counter += 1;
         self.ctx.func.signature = sig;
 
-        let readers = if code.iter().any(|word| matches!((word & 0xFF) as u8, op::INDEX | op::MEMBER)) {
+        let readers = if code.iter().any(|word| matches!((word & 0xFF) as u8, op::INDEX | op::INDEX_REF | op::MEMBER | op::MEMBER_REF)) {
             let mut sig = self.module.make_signature();
             sig.params.extend([
                 AbiParam::new(ptr_type),
@@ -2371,9 +2372,9 @@ impl JitState {
                             vstack.push(builder.ins().stack_load(I64, spill_slots[0], 0));
                         }
                     }
-                    op::INDEX | op::MEMBER => {
+                    op::INDEX | op::INDEX_REF | op::MEMBER | op::MEMBER_REF => {
                         let out = builder.ins().stack_addr(ptr_type, spill_slots[0], 0);
-                        let call = if opcode == op::INDEX {
+                        let call = if matches!(opcode, op::INDEX | op::INDEX_REF) {
                             let index = vstack.pop().unwrap();
                             let value = vstack.pop().unwrap();
                             builder
