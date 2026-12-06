@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A function or method can be named after a keyword (`contains`, `is`, `eq`), as in BoxLang. Before, `function contains()` was a parse error
 - `<bx:if>`/`<bx:elseif>` conditions are now read as written, so `==`, `eq`, `is` and quoted strings in them are no longer mangled
 - `echo()` wrote a trailing newline because the compiler treated it as `println()`. It now writes the text only, like BoxLang's `echo()` and `writeOutput()`
 

@@ -790,7 +790,15 @@ impl<'a> Parser<'a> {
         };
 
         self.expect(TokenKind::Function)?;
-        let name = self.expect_get(TokenKind::Identifier)?;
+        // A function may be named after a keyword (`contains`, `is`, `eq`), as in BoxLang
+        let name = if self.peek_lexeme().is_some_and(|name| {
+            name.chars().next().is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '$')
+                && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+        }) {
+            self.advance_lexeme().unwrap()
+        } else {
+            self.expect_get(TokenKind::Identifier)?
+        };
         self.expect(TokenKind::LeftParen)?;
         let params = self.parse_params()?;
         self.expect(TokenKind::RightParen)?;
