@@ -4,7 +4,7 @@ use crate::datasource::traits::{
     DatasourceConfig, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue,
 };
 use rusqlite::{
-    Connection,
+    Connection, OpenFlags,
     types::{Value, ValueRef},
 };
 use std::sync::Mutex; //Keeps code consistant, acts like a lock. //Takes matchbox's types to be converted to SQL
@@ -15,17 +15,45 @@ pub struct SqliteDriver {
 
 //Build the driver: opens the db named in the config and creates a new db in RAM.
 impl SqliteDriver {
+    /// Opens the database named by the datasource, with the settings of the `bx-sqlite` module.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the module's message when `database` is empty, and when the file cannot be opened.
     pub fn new(config: &DatasourceConfig) -> Result<Self, String> {
-        let conn = Connection::open(&config.database).map_err(|e| {
-            format!(
-                "Failed to open SQLite database '{}': {}",
-                config.database, e
-            )
-        })?; //Fail: return specific error to user, instead of exiting suddenly.
+        if config.database.is_empty() {
+            return Err("The database property is required for the SQLite JDBC Driver".to_string());
+        }
+        let target = open_target(&config.database);
+        let conn = Connection::open_with_flags(&target, OpenFlags::default() | OpenFlags::SQLITE_OPEN_URI)
+            .map_err(|e| format!("Failed to open SQLite database '{}': {}", config.database, e))?; //Fail: return specific error to user, instead of exiting suddenly.
         Ok(SqliteDriver {
             conn: Mutex::new(conn),
         }) //Pass: return OK.
     }
+}
+
+/// What to open for a `database` setting, as the `bx-sqlite` module reads it: `:memory:` is a private
+/// in-memory database, `memory:name` a named one that every connection to it shares, `file:` URIs
+/// are left alone, and in a file path backslashes become forward slashes.
+///
+/// # Examples
+///
+/// ```
+/// use matchbox_vm::datasource::drivers::sqlite::open_target;
+/// assert_eq!(open_target("memory:cache;x=1"), "file:cache?mode=memory&cache=shared");
+/// assert_eq!(open_target("memory:"), ":memory:");
+/// assert_eq!(open_target("C:\\data\\app.db"), "C:/data/app.db");
+/// ```
+pub fn open_target(database: &str) -> String {
+    if database == ":memory:" || database.starts_with("file:") {
+        return database.to_string();
+    }
+    if let Some(name) = database.strip_prefix("memory:") {
+        let name = name.split(';').next().unwrap_or_default();
+        return if name.trim().is_empty() { ":memory:".to_string() } else { format!("file:{name}?mode=memory&cache=shared") };
+    }
+    database.replace('\\', "/")
 }
 
 fn sqlite_value_to_value(value: SqlValue) -> Value {

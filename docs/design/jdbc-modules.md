@@ -1,6 +1,6 @@
 # JDBCStore and the database modules
 
-Status: design, hybrid approach agreed. Part of the cache parity work (`docs/design/cache-parity.md`, task C6).
+Status: H1 and H2 built and pushed, H3 and H4 in review. Hybrid approach agreed. Part of the cache parity work (`docs/design/cache-parity.md`, task C6).
 Goal: `objectStore: "JDBCStore"` works in MatchBox like in BoxLang, and MySQL, MariaDB, SQL Server, PostgreSQL and SQLite work natively with the settings of their Ortus modules.
 
 ## Decisions
@@ -37,24 +37,15 @@ The class builds a JDBC URL from those settings (`jdbc:mysql://host:3306/db?...`
 
 Not everything maps. Client-side load balancing and replication (`protocol` on MySQL and MariaDB) and Kerberos on Oracle are driver features, not protocol features, and the Rust clients do not have them. Those modules document the difference.
 
-## H1: `JDBCStore`
+## H1: `JDBCStore` (done)
 
-`cache/jdbc_store.rs`, an `ObjectStore` over an `Arc<dyn DbDriver>`. Properties as BoxLang: `datasource`, `table` (default `boxlang_cache`), `autoCreate` (default true). It holds copies, like `FileSystemStore`, so values go through `Persist` and are stored as bytes. Keys are stored lower case in a unique column, the entry's own spelling next to it. Counters are written back on `get`, like `FileSystemStore` after BL-2848.
+`cache/jdbc_store.rs`, an `ObjectStore` over an `Arc<dyn DbDriver>` taken from the datasource registry. Properties as BoxLang: `datasource`, `table` (default `boxlang_cache`), `autoCreate` (default true). It holds copies, like `FileSystemStore`, so values go through `Persist` and are stored as bytes. The columns are BoxLang's: `objectKey` (lower case, primary key), `objectValue` (bytes: the entry's spelling, cache name, value and metadata), `hits`, `created`, `lastAccessed`, `timeout`, `lastAccessTimeout` (times in epoch milliseconds, so one integer type serves every engine). `get` writes the counters back. A write is an `UPDATE`, then an `INSERT` when no row changed, so no engine needs an upsert dialect; the provider serializes writers in one process. Eviction picks victims with `StoreSettings::victims` over the entries and deletes them by key, so no engine needs its own `LIMIT` syntax. `Dialect` only picks the bytes column type: `BLOB`, `BYTEA`, `LONGBLOB`, `VARBINARY(MAX)`. A table name must be a plain identifier.
 
-A `Dialect` enum, chosen from the driver `name()`, carries what differs per engine:
+Oracle case 26 runs on both engines against their own SQLite file (`tests/cache_oracle/config`). BoxLang's `JDBCStore` is wrong on SQLite in three ways that the case leaves out: it does not create its table (`ensureTable`'s probe does not fail the way it expects), `hits` come from the serialized object and not the column, and eviction uses `FETCH FIRST`. Those are BoxLang bugs to file; MatchBox does them right.
 
-| Need | SQLite | PostgreSQL | MySQL, MariaDB | SQL Server |
-| --- | --- | --- | --- | --- |
-| create table if missing | `IF NOT EXISTS` | `IF NOT EXISTS` | `IF NOT EXISTS` | `IF OBJECT_ID` check |
-| upsert | `ON CONFLICT DO UPDATE` | `ON CONFLICT DO UPDATE` | `ON DUPLICATE KEY UPDATE` | `MERGE` |
-| bytes column | `BLOB` | `BYTEA` | `LONGBLOB` | `VARBINARY(MAX)` |
-| evict `n` rows in policy order | `DELETE ... IN (SELECT ... ORDER BY ... LIMIT n)` | same | derived table | `DELETE TOP (n)` through a CTE |
+## H2: built-in MySQL, MariaDB and SQL Server drivers (done)
 
-Tested in the oracle with a `JDBCStore` case on both engines, each against its own SQLite database. Other dialects get unit tests of the SQL text, and live tests where a database is available.
-
-## H2: built-in MySQL, MariaDB and SQL Server drivers
-
-Files: `datasource/drivers/mysql.rs` (names `mysql` and `mariadb`) and `datasource/drivers/mssql.rs`. Both implement `DbDriver`, are wired into `datasourceRegister` and `register_datasources_from_config`, and map to `QueryColumnType` like the PostgreSQL driver. The error for an unknown driver lists all names.
+Files: `datasource/drivers/mysql.rs` (names `mysql` and `mariadb`) and `datasource/drivers/mssql.rs`. Both implement `DbDriver`, and `datasource::drivers::create` picks a driver for `datasourceRegister`, `matchbox.toml` and `this.datasources` (one place, not three), and map to `QueryColumnType` like the PostgreSQL driver. The error for an unknown driver lists all names.
 
 Settings and defaults mirror the Java module classes:
 
@@ -66,7 +57,7 @@ Settings and defaults mirror the Java module classes:
 | extras | tuning defaults mapped to client options (statement cache 250, batch rewrite) | same | `instanceName`, `trustServerCertificate` default true |
 | unsupported | `protocol=loadbalance` or `replication` fails with a clear message | `failover`, `loadbalance`, `replication`, `sequential` the same | none |
 
-Messages match the modules (`The database property is required for the MySQL JDBC Driver`). SQL Server `@name=?` procedure parameters and generated keys as a result set are checked against the module and added if the protocol allows. Blocking clients only: `tiberius` is async, so the driver owns a small current-thread runtime per pool and blocks on it. Live tests need a database, so they are gated on an environment variable and run in CI with service containers.
+Messages match the modules (`The database property is required for the MySQL JDBC Driver`). SQL Server `@name=?` procedure parameters and generated keys as a result set are checked against the module and added if the protocol allows. Blocking clients only: `tiberius` is async, so the driver owns a small current-thread runtime per pool and blocks on it. The `mysql` crate is synchronous. MySQL and MariaDB are tested live (`MATCHBOX_TEST_MYSQL`); SQL Server is covered by unit tests only, because no server was available when it was written. Datasource settings the driver does not know are kept as `DatasourceConfig::properties`.
 
 ## H3: module pull requests
 
@@ -90,5 +81,5 @@ Caching page (JDBCStore), a datasource page with the driver table, `differences-
 
 ## Open questions
 
-- Live test databases for MySQL, MariaDB and SQL Server in CI (service containers) versus local only.
-- Whether `tiberius` TLS needs `native-tls` or `rustls`; pick the one the workspace already uses.
+- SQL Server needs a live test (CI service container) before it is trusted. `rustls` is used for TLS, with `trustServerCertificate` on by default as in the module.
+- Eviction loads every entry. A table with many rows would need the `ORDER BY ... LIMIT` form per dialect.

@@ -60,6 +60,12 @@ BoxLang reaps from a timer thread. MatchBox reaps on use: `reap_if_due` runs at 
 
 `FileSystemStore` (`cache/fs_store.rs`) keeps one file per entry and needs a value that can be written down. The glue holds `Held::Copy(PortableValue)` for such a cache (`holds_copies()`), `Held::Ref` for the others, and `Persist` turns a value into bytes (postcard). Store methods that touch the disk return `Result`, and a damaged file reads as a miss. BoxLang's own recorded behavior includes its quirks, so fix a BoxLang bug first (two such fixes were needed here: `BL-2848`, the access counters were never written back).
 
+`JDBCStore` (`cache/jdbc_store.rs`) is the same idea over any `DbDriver`: one row per entry (`objectKey` lower case, `objectValue` bytes, `hits`, `created`, `lastAccessed`, `timeout`, `lastAccessTimeout`, times in milliseconds), `get` writes the counters back, `Dialect` picks the bytes column type per driver. It is only compiled with `bif-datasource`.
+
+## Datasources in the oracle
+
+Every case runs with the working directory `tests/cache_oracle/config`. Its `matchbox.toml` and `boxlang.json` both declare `jdbcoracle` (SQLite, each runtime its own file), so one script runs on both. BoxLang's `JDBCStore` only sees global datasources, not `this.datasources`. The recorded BoxLang is run with the `bx-sqlite` module installed in `~/.boxlang/modules/bx-sqlite` (download the zip from `downloads.ortussolutions.com/ortussolutions/boxlang-modules/bx-sqlite/<version>/`). Case 26 leaves out what BoxLang's JDBCStore does wrong on SQLite: it does not create the table (so the case does, with BoxLang's columns and `autoCreate: false`), it does not read `hits` back from the row, and eviction (`FETCH FIRST`) fails there. Live tests against MySQL, MariaDB and SQL Server are outside the oracle: set `MATCHBOX_TEST_MYSQL=host,port,database,user,password` and run `cargo test -p matchbox_vm --features bif-datasource --lib live_`.
+
 ## Out of scope for a quick fix
 
-`JDBCStore` and application caches in the Lambda and ESP32 runners have their own tasks in the design doc.
+Application caches in the Lambda and ESP32 runners have their own task in the design doc.

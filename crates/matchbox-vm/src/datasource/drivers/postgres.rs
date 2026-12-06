@@ -11,7 +11,15 @@ pub struct PostgresDriver {
 }
 
 impl PostgresDriver {
+    /// Opens a pool from the datasource settings, with the checks of the `bx-postgresql` module.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the module's message when `database` is empty, and when the server cannot be reached.
     pub fn new(config: &DatasourceConfig) -> Result<Self, String> {
+        if config.database.is_empty() {
+            return Err("The database property is required for the PostgreSQL JDBC Driver".to_string());
+        }
         let conn_str = format!(
             "host={} port={} dbname={} user={} password={}",
             config.host_or_localhost(), config.port_or(5432), config.database, config.username, config.password
