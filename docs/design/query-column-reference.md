@@ -45,7 +45,7 @@ Compiler (`matchbox-compiler`), in `ArrayAccess` and `MemberAccess`:
 
 Only a dotted member or a string literal key qualifies as the base, so `grid[ i ][ j ]` and `this.items[ i ]` on non-queries behave as before. `MEMBER_REF` and `INDEX_REF` act exactly like `MEMBER` and `INDEX` on anything that is not a query, and the JIT treats them as the same ops, so hot `obj.items[ i ]` loops stay compiled.
 
-Not planned: BoxLang passes `q["a"]` to `array*` and `jsonSerialize` as the whole column (bracket access, first argument). That is a CFML compatibility nicety; use `queryColumnData( q, "a" )`.
+BoxLang passes `q["a"]` to `array*` and `jsonSerialize` as the whole column (bracket access, first argument). Added in the follow-up below (`INDEX_COLUMN`).
 
 VM (`GET MEMBER` / `INDEX` on a query native object):
 
@@ -56,7 +56,7 @@ VM (`GET MEMBER` / `INDEX` on a query native object):
 
 Rows in a loop: `BxQuery.current_row` is the 1-based current row and is 1 at rest (MatchBox reported 0 before). `for ( r in q )` sets it on each step and puts it back to 1 when the loop runs out.
 
-Not in this change: `bx:loop query` (MatchBox has no query loop yet), `queryNullToEmpty`, `allowAccessToNonExistentRows`, `break`, `return` or `throw` inside a `for` over a query leaves `current_row` on the row where it stopped until the query is looped again (BoxLang puts it back).
+Not in this change: `bx:loop query` (MatchBox has no query loop yet), `queryNullToEmpty`, `allowAccessToNonExistentRows`, (`break`, `return` and `throw` inside the loop put the row back as BoxLang does; see the follow-up below.)
 
 ## Tasks
 
