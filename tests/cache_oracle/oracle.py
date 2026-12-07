@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parity oracle (the cache by default, any other with ORACLE_DIR): BoxLang 1.21 (snapshot until it is released) is the reference, MatchBox must print the same.
+"""Parity oracle (the cache by default, any other suite with ORACLE_ROOT): BoxLang 1.21 (snapshot until it is released) is the reference, MatchBox must print the same.
 
 Each file in `cases/` is a `.bxs` script that prints deterministic lines. `record` runs every
 case on JVM BoxLang (twice, to reject non deterministic output) and stores the output in

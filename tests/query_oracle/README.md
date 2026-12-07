@@ -3,7 +3,7 @@
 BoxLang 1.21 is the reference. Every file in `cases/` is a `.bxs` script that prints deterministic lines, `expected/` holds what BoxLang printed, and MatchBox passes a case when it prints exactly the same. It uses the same script as the cache oracle:
 
 ```bash
-export ORACLE_DIR=tests/query_oracle
+export ORACLE_ROOT=tests/query_oracle
 python3 tests/cache_oracle/oracle.py fetch     # download the BoxLang jar once
 python3 tests/cache_oracle/oracle.py record    # rewrite expected/ from BoxLang
 python3 tests/cache_oracle/oracle.py check     # does MatchBox (target/debug/matchbox, built with --features qoq) match?
