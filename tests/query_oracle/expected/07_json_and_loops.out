@@ -1,0 +1,19 @@
+jsonSerialize = [{"name":"Ann","id":1,"score":1.5},{"name":"Bob","id":2,"score":2}]
+jsonSerialize row = {"columns":["name","id","score"],"data":[["Ann",1,1.5],["Bob",2,2]]}
+jsonSerialize column = {"rowCount":2,"columns":["name","id","score"],"data":{"name":["Ann","Bob"],"id":[1,2],"score":[1.5,2]}}
+jsonSerialize struct = [{"name":"Ann","id":1,"score":1.5},{"name":"Bob","id":2,"score":2}]
+q.toJSON = [{"name":"Ann","id":1,"score":1.5},{"name":"Bob","id":2,"score":2}]
+toJSON struct holding query = {"rows":[{"name":"Ann","id":1,"score":1.5},{"name":"Bob","id":2,"score":2}]}
+jsonSerialize empty = []
+jsonSerialize null cell = [{"a":""}]
+jsonDeserialize array = [{a=1,b=x}]
+toString of toArrayOfStructs = [{id=1,name=Ann,score=1.5}|{id=2,name=Bob,score=2}]
+for row,index = [1Ann|2Bob]
+for row.col = [1.5|2]
+queryEach row = [1:Ann:2|2:Bob:2]
+q.each args = [11|22]
+queryMap rows = [ANN|BOB]
+map returns query = true
+for in empty = 0
+modify during loop = Ann,BobX,X
+currentRow in each = [1|1]

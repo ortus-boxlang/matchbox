@@ -1,0 +1,4 @@
+# Cases MatchBox does not pass yet. A case that starts passing must be removed from here.
+01_frequency_dsl
+02_validation_errors
+03_flags_and_state

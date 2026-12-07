@@ -64,7 +64,7 @@ Same harness as the cache: `tests/scheduler_oracle/{cases,expected}` with script
 
 | # | Task | Output |
 | --- | --- | --- |
-| S0 | Oracle harness and the first cases | `tests/scheduler_oracle`, record and check scripts, a `pending.txt` ratchet |
+| S0 | Oracle harness and the first cases (done) | `tests/scheduler_oracle` with three cases, driven by `tests/cache_oracle/oracle.py` through `ORACLE_ROOT`, `cargo test --test scheduler_oracle_tests` with a `pending.txt` ratchet |
 | S1 | Time core | `time.rs`, `chrono-tz` feature, unit tests |
 | S2 | Cron | `cron.rs` port with BoxLang's cron cases |
 | S3 | Task engine | `task.rs`, the whole DSL as data, `next_run`, validations |

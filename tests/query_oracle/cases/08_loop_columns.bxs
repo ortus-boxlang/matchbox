@@ -1,0 +1,36 @@
+// Unscoped names inside a loop over a query resolve to the columns of the current row.
+function t( label, fn ) {
+	try { println( label & " = " & fn() ); } catch( any e ) { println( label & " ERR " & e.type ); }
+}
+q = queryNew( "id,name", "integer,varchar", [ { id: 1, name: "Ann" }, { id: 2, name: "Bob" }, { id: 3, name: "Cy" } ] );
+other = queryNew( "tag", "varchar", [ { tag: "x" }, { tag: "y" } ] );
+out = [];
+for ( row in q ) { out.append( id & name ); }
+println( "bare columns = " & out.toList() );
+out = [];
+for ( row in q ) { out.append( currentRow & "/" & recordCount ); }
+println( "currentRow recordCount = " & out.toList() );
+out = [];
+for ( row in q ) { out.append( columnList ); }
+println( "columnList = " & out.first() );
+out = [];
+for ( row in q ) { for ( o in other ) { out.append( name & tag ); } }
+println( "nested queries = " & out.toList() );
+out = [];
+for ( row in q ) { for ( o in other ) { out.append( currentRow ); } }
+println( "inner currentRow wins = " & out.toList() );
+function inFunction( query ) {
+	var seen = [];
+	for ( row in query ) { seen.append( name ); }
+	return seen.toList();
+}
+println( "in a function = " & inFunction( q ) );
+println( "outside the loop = " & isNull( name ) );
+name = "script";
+out = [];
+for ( row in q ) { out.append( name ); }
+println( "column beats a variable = " & out.toList() );
+println( "variable after the loop = " & name );
+out = [];
+for ( row in q ) { captured = function() { return id; }; out.append( captured() ); }
+println( "closure in the loop = " & out.toList() );

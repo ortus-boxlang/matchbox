@@ -1,0 +1,34 @@
+// jsonSerialize of a query, and the loop forms over a query.
+function show( v ) {
+	if ( isNull( v ) ) return "null";
+	if ( isQuery( v ) ) return "query(" & v.recordCount & ")";
+	if ( isArray( v ) ) return "[" & v.map( function( x ) { return show( x ); } ).toList( "|" ) & "]";
+	if ( isStruct( v ) ) return "{" & v.keyList().listSort( "text" ).listToArray().map( function( k ) { return k & "=" & show( v[ k ] ); } ).toList( "," ) & "}";
+	return v;
+}
+function t( label, fn ) {
+	try { println( label & " = " & show( fn() ) ); } catch( any e ) { println( label & " ERR " & e.type ); }
+}
+q = queryNew( "name,id,score", "varchar,integer,double", [ { name: "Ann", id: 1, score: 1.5 }, { name: "Bob", id: 2, score: 2 } ] );
+t( "jsonSerialize", function() { return jsonSerialize( q ); } );
+t( "jsonSerialize row", function() { return jsonSerialize( q, "row" ); } );
+t( "jsonSerialize column", function() { return jsonSerialize( q, "column" ); } );
+t( "jsonSerialize struct", function() { return jsonSerialize( q, "struct" ); } );
+t( "q.toJSON", function() { return q.toJSON(); } );
+t( "toJSON struct holding query", function() { return jsonSerialize( { rows: q } ); } );
+t( "jsonSerialize empty", function() { return jsonSerialize( queryNew( "a,b" ) ); } );
+t( "jsonSerialize null cell", function() { return jsonSerialize( queryNew( "a", "varchar", [ { a: "" } ] ) ); } );
+t( "jsonDeserialize array", function() { return jsonDeserialize( "[{""a"":1,""b"":""x""}]" ); } );
+
+t( "toString of toArrayOfStructs", function() { return q.toArrayOfStructs(); } );
+
+// loops
+t( "for row,index", function() { var n = []; for ( row, i in q ) { n.append( i & row.name ); } return n; } );
+t( "for row.col", function() { var n = []; for ( row in q ) { n.append( row.score ); } return n; } );
+t( "queryEach row", function() { var n = []; queryEach( q, function( row, i, qq ) { n.append( i & ":" & row.name & ":" & qq.recordCount ); } ); return n; } );
+t( "q.each args", function() { var n = []; q.each( function( row, i ) { n.append( i & row.id ); } ); return n; } );
+t( "queryMap rows", function() { return queryColumnData( q.map( function( row ) { row.name = ucase( row.name ); return row; } ), "name" ); } );
+t( "map returns query", function() { return isQuery( q.map( function( row ) { return row; } ) ); } );
+t( "for in empty", function() { var n = 0; for ( row in queryNew( "a" ) ) { n++; } return n; } );
+t( "modify during loop", function() { var c = duplicate( q ); var n = []; for ( row in c ) { n.append( c.name ); c.name = "X"; } return n.toList() & queryColumnData( c, "name" ).toList(); } );
+t( "currentRow in each", function() { var n = []; q.each( function( row ) { n.append( q.currentRow ); } ); return n; } );

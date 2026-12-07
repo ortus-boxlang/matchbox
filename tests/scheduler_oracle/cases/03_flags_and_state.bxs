@@ -1,0 +1,23 @@
+// Task flags, grouping, metadata and enable and disable.
+function p( label, value ) { println( label & " = " & value ); }
+s = schedulerNew( "oracle3" );
+t = s.task( "flags" ).call( () => 1 ).every( 1, "minutes" );
+p( "name", t.getName() );
+p( "enabled", t.isEnabled() & " " & t.isDisabled() );
+p( "disable", t.disable().isDisabled() );
+p( "enable", t.enable().isEnabled() );
+p( "noOverlaps default", t.getNoOverlaps() );
+p( "withNoOverlaps", t.withNoOverlaps().getNoOverlaps() );
+p( "cluster default", t.getCluster() );
+p( "onOneServer", t.onOneServer().getCluster() );
+t.setMetaKey( "owner", "ops" );
+p( "meta", t.getMetaKey( "owner" ) );
+t.deleteMetaKey( "owner" );
+p( "meta deleted", isNull( t.getMetaKey( "owner" ) ) );
+p( "group default", "[" & t.getGroup() & "]" );
+t.setGroup( "reports" );
+p( "group", t.getGroup() );
+p( "weekdays flag", s.task( "w" ).call( () => 1 ).onWeekdays().getWeekdays() );
+p( "weekends flag", s.task( "x" ).call( () => 1 ).onWeekends().getWeekends() );
+p( "scheduled before start", t.isScheduled() );
+p( "timezone setter", s.task( "z" ).call( () => 1 ).setTimezone( "UTC" ).getTimezone().toString() );
