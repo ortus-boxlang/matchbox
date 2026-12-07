@@ -1,0 +1,10 @@
+bare columns = 1Ann,2Bob,3Cy
+currentRow recordCount = 1/3,2/3,3/3
+columnList = id,name
+nested queries = Annx,Anny,Bobx,Boby,Cyx,Cyy
+inner currentRow wins = 1,2,1,2,1,2
+in a function = Ann,Bob,Cy
+outside the loop = true
+column beats a variable = Ann,Bob,Cy
+variable after the loop = script
+closure in the loop = 1,2,3
