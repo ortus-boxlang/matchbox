@@ -1,0 +1,14 @@
+build keys = bindings,context,options,pendingQuery,sql
+build sql = SELECT id, name FROM people WHERE id = ?
+pre keys = bindings,cached,context,dbtype,pendingQuery,sql
+pre sql = SELECT id, name FROM people WHERE id = ?
+post keys = bindings,context,data,executedQuery,executionTime,pendingQuery,result,sql
+post has result = true
+order = build,pre,post
+build keys = bindings,context,options,pendingQuery,sql
+build sql = SELECT id FROM nowhere
+pre keys = bindings,cached,context,dbtype,pendingQuery,sql
+pre sql = SELECT id FROM nowhere
+error keys = context,exception,executionTime,pendingQuery
+caught = Application
+order after error = build,pre,error

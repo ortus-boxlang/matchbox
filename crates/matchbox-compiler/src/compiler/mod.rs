@@ -174,6 +174,9 @@ pub struct Compiler {
     pub is_repl: bool,
     continue_patches: Vec<Vec<usize>>,
     break_patches: Vec<Vec<usize>>,
+    /// Address of the argument being compiled that must read a query column as an array (the first
+    /// argument of `arrayLen( q["col"] )`), so `INDEX_COLUMN` is emitted for it.
+    column_array_arg: Option<usize>,
     loop_locals: Vec<usize>,
     // Parallel to break_patches: the label of each loop or switch, and whether it is a loop.
     jump_targets: Vec<(Option<String>, bool)>,
@@ -223,6 +226,7 @@ impl Compiler {
             is_repl: false,
             continue_patches: Vec::new(),
             break_patches: Vec::new(),
+            column_array_arg: None,
             loop_locals: Vec::new(),
             jump_targets: Vec::new(),
             pending_label: None,
@@ -1770,6 +1774,9 @@ impl Compiler {
                     }
                 }
 
+                // Normal exit and `break` both land here: a query being walked goes back to its first row.
+                self.chunk.emit1(op::ITER_END, collection_slot as u32, stmt.line as u32);
+
                 self.end_scope();
                 Ok(())
             }
@@ -2457,6 +2464,17 @@ impl Compiler {
                         }
                     }
                 }
+                // BoxLang hands the whole column to `array*` functions and `jsonSerialize` when the first
+                // argument is bracket access on a query.
+                self.column_array_arg = None;
+                if let (ExpressionKind::Identifier(name), Some(first)) = (&base.kind, args.first()) {
+                    let lower = name.to_ascii_lowercase();
+                    if (lower.starts_with("array") || lower == "jsonserialize")
+                        && matches!(first.value.kind, ExpressionKind::ArrayAccess { .. })
+                    {
+                        self.column_array_arg = Some(&first.value as *const Expression as usize);
+                    }
+                }
                 let mut arg_names = Vec::new();
                 let mut has_named = false;
 
@@ -2680,7 +2698,9 @@ impl Compiler {
             ExpressionKind::ArrayAccess { base, index } => {
                 self.compile_index_base(base)?;
                 self.compile_expression(index)?;
-                self.chunk.emit0(op::INDEX, expr.line);
+                // `arrayLen( q["col"] )` gets the whole column, as in BoxLang.
+                let whole_column = self.column_array_arg.take_if(|arg| *arg == expr as *const Expression as usize).is_some();
+                self.chunk.emit0(if whole_column { op::INDEX_COLUMN } else { op::INDEX }, expr.line);
                 Ok(())
             }
             ExpressionKind::MemberAccess { base, member } => {
