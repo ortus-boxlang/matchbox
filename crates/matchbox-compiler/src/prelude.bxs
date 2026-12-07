@@ -16,7 +16,10 @@ function arrayToList(array, delimiter = ",") {
         if (!first) {
             result = result & delimiter;
         }
-        result = result & item;
+        // A null element is an empty entry, as in BoxLang.
+        if (!isNull(item)) {
+            result = result & item;
+        }
         first = false;
     }
     return result;
