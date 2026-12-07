@@ -33,7 +33,12 @@ const INTERNAL_CACHES: [&str; 4] = ["bxSessions", "bxHttpClients", "bxCodeSnippe
 const PROVIDERS: [&str; 2] = ["BoxCacheProvider", "BoxCache"];
 
 /// Providers and caches by name, both matched ignoring case.
+///
+/// The core providers (`BoxCacheProvider`, and its alias `BoxCache`) are always there. Providers
+/// added by [`CacheService::register_provider`] sit beside them and can be removed again.
 pub struct CacheService<V> {
+    /// Providers added with `registerProvider`: the name they were registered under and the core provider they build.
+    custom_providers: Vec<(CacheKey, String)>,
     /// Caches in registration order.
     caches: Vec<(CacheKey, CacheHandle<V>)>,
     /// Reads free memory for the `freeMemoryPercentageThreshold` setting.
@@ -47,21 +52,89 @@ impl<V: Clone + Persist> CacheService<V> {
     ///
     /// Never in practice: the built-in caches use default properties, which always build.
     pub fn new(free_memory_percent: Option<fn() -> f64>, now: DateTime<Utc>) -> Self {
-        let mut service = Self { caches: Vec::new(), free_memory_percent };
+        let mut service = Self { custom_providers: Vec::new(), caches: Vec::new(), free_memory_percent };
         for name in std::iter::once(DEFAULT_CACHE).chain(INTERNAL_CACHES) {
             service.create_default_cache(name, now).expect("default properties always build");
         }
         service
     }
 
-    /// Names of the registered providers.
+    /// Names of the registered providers: the core provider, then the custom ones in registration order.
     pub fn registered_providers(&self) -> Vec<String> {
-        vec![PROVIDERS[0].to_string()]
+        std::iter::once(PROVIDERS[0].to_string()).chain(self.custom_providers.iter().map(|(k, _)| k.name().to_string())).collect()
     }
 
-    /// True when `name` is a provider `createCache` accepts.
+    /// True when `name` is a core provider or a custom one.
     pub fn has_provider(&self, name: &str) -> bool {
+        Self::is_core_provider(name) || self.custom_providers.iter().any(|(k, _)| *k == CacheKey::new(name))
+    }
+
+    /// True when `name` is a core provider (matched ignoring case, `BoxCache` included).
+    fn is_core_provider(name: &str) -> bool {
         PROVIDERS.iter().any(|p| p.eq_ignore_ascii_case(name))
+    }
+
+    /// Adds a provider under `name` that builds the core provider `class`.
+    ///
+    /// BoxLang takes a JVM class here. MatchBox has none, so the class is the name of a core provider and
+    /// the new name becomes another way to ask for it.
+    ///
+    /// # Errors
+    ///
+    /// `Custom Provider [name] already exists.` when the name is a core or custom provider, and
+    /// `The provider class [x] is not a core provider.` when `class` names no core provider.
+    pub fn register_provider(&mut self, name: &str, class: &str) -> Result<(), String> {
+        if self.has_provider(name) {
+            return Err(format!("Custom Provider [{name}] already exists."));
+        }
+        let core = PROVIDERS
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(class))
+            .ok_or_else(|| format!("The provider class [{class}] is not a core provider. MatchBox providers are the core ones: {}.", PROVIDERS[0]))?;
+        self.custom_providers.push((CacheKey::new(name), (*core).to_string()));
+        Ok(())
+    }
+
+    /// Removes a custom provider. True when there was one. Core providers cannot be removed.
+    pub fn remove_provider(&mut self, name: &str) -> bool {
+        let key = CacheKey::new(name);
+        match self.custom_providers.iter().position(|(k, _)| *k == key) {
+            Some(i) => {
+                self.custom_providers.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The core provider a registered provider name builds.
+    ///
+    /// # Errors
+    ///
+    /// `Cache Provider [name] does not exist. Valid providers are: [..]` for an unknown name.
+    pub fn provider_class(&self, name: &str) -> Result<String, String> {
+        if let Some(core) = PROVIDERS.iter().find(|p| p.eq_ignore_ascii_case(name)) {
+            return Ok((*core).to_string());
+        }
+        let key = CacheKey::new(name);
+        match self.custom_providers.iter().find(|(k, _)| *k == key) {
+            Some((_, core)) => Ok(core.clone()),
+            None => Err(format!("Cache Provider [{name}] does not exist. Valid providers are: [{}]", self.registered_providers().join(", "))),
+        }
+    }
+
+    /// Registers a cache that is already built, under its own name.
+    ///
+    /// # Errors
+    ///
+    /// `Cache [name] already exists.` when the name is taken.
+    pub fn register_cache(&mut self, cache: CacheHandle<V>) -> Result<(), String> {
+        let name = cache.locked().name().to_string();
+        if self.has_cache(&name) {
+            return Err(format!("Cache [{name}] already exists."));
+        }
+        self.caches.push((CacheKey::new(&name), cache));
+        Ok(())
     }
 
     /// True when a cache with this name exists.
@@ -270,5 +343,41 @@ mod tests {
         assert!(!c.locked().is_enabled());
         svc.remove_all_caches();
         assert!(svc.registered_caches().is_empty());
+    }
+
+    /// Oracle case 27: the provider registry. A custom provider is an alias of a core one here,
+    /// because MatchBox has no JVM classes, and only custom providers can be removed.
+    #[test]
+    fn provider_registry_matches_oracle() {
+        let mut svc: CacheService<i32> = CacheService::new(None, t());
+        assert_eq!(svc.register_provider("BoxCacheProvider", "BoxCacheProvider").unwrap_err(), "Custom Provider [BoxCacheProvider] already exists.");
+        assert!(svc.register_provider("Mine", "NoSuchClass").unwrap_err().contains("is not a core provider"));
+        svc.register_provider("Mine", "boxcacheprovider").unwrap();
+        assert_eq!(svc.register_provider("MINE", "BoxCacheProvider").unwrap_err(), "Custom Provider [MINE] already exists.");
+        assert_eq!(svc.registered_providers(), ["BoxCacheProvider", "Mine"]);
+        assert_eq!(svc.provider_class("mine").unwrap(), "BoxCacheProvider");
+        assert!(svc.create_cache("viaMine", "mine", &[], t()).is_ok());
+        assert!(!svc.remove_provider("BoxCacheProvider"), "a core provider cannot be removed");
+        assert!(svc.remove_provider("MINE"));
+        assert!(!svc.remove_provider("Mine"));
+        assert_eq!(
+            svc.provider_class("nope").unwrap_err(),
+            "Cache Provider [nope] does not exist. Valid providers are: [BoxCacheProvider]"
+        );
+    }
+
+    /// Oracle case 27: `registerCache` takes a built cache under its own name and refuses a taken name.
+    #[test]
+    fn register_cache_matches_oracle() {
+        let mut svc: CacheService<i32> = CacheService::new(None, t());
+        let cache = svc.create_cache("s27a", "BoxCacheProvider", &[], t()).unwrap();
+        assert_eq!(svc.register_cache(cache.clone()).unwrap_err(), "Cache [s27a] already exists.");
+        assert!(svc.shutdown_cache("s27a"));
+        svc.register_cache(cache.clone()).unwrap();
+        assert!(svc.has_cache("s27a"));
+        assert!(svc.shutdown_cache("s27a"));
+        cache.locked().set_name("s27b");
+        svc.register_cache(cache).unwrap();
+        assert!(svc.has_cache("s27b") && !svc.has_cache("s27a"));
     }
 }

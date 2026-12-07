@@ -434,6 +434,27 @@ pub fn load_executable_route_table() -> ExecutableRouteTable {
     }
 }
 
+/// Creates the caches the `Application` declares in `this.caches`, named `<this.name>:<cache>`.
+///
+/// The ESP32 runs one VM, so the caches keep the very objects they are given. An application
+/// without a `this.name` or without `this.caches` creates nothing.
+///
+/// # Errors
+///
+/// Fails when `this.caches` is not a struct of cache definitions or a cache cannot be created.
+fn start_application_caches(vm: &mut VM, application: BxValue) -> Result<()> {
+    let Some(name) = vm
+        .instance_property(application, "name")
+        .filter(|value| !value.is_null())
+        .map(|value| vm.to_string(value))
+        .filter(|name| !name.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let caches = vm.instance_property(application, "caches");
+    matchbox_vm::bifs::cache::application_start(vm, &name, caches).map_err(anyhow::Error::msg)
+}
+
 pub fn run_application_start(route_table: &ExecutableRouteTable) -> Result<Esp32AppConfig> {
     let Some(application) = route_table.application.as_ref() else {
         return Ok(Esp32AppConfig::default());
@@ -450,6 +471,7 @@ pub fn run_application_start(route_table: &ExecutableRouteTable) -> Result<Esp32
         .construct_global_class("Application", Vec::new())
         .map_err(anyhow::Error::msg)?;
     vm.insert_empty_struct_global("application");
+    start_application_caches(&mut vm, application)?;
 
     // Populate application.esp32 with defaults from environment/profile
     populate_application_esp32(&mut vm);

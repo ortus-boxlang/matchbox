@@ -1,0 +1,7 @@
+// The service's own life: the shutdown events are announced when the host shuts down, after the script's last line.
+function p( label, value ) { println( label & " = " & value ); }
+function fields( data ) { return listSort( structKeyList( data ), "text" ); }
+function listen( state, fn ) { boxRegisterInterceptor( fn, state ); }
+listen( "beforeCacheServiceShutdown", ( data ) => { println( "service before shutdown [" & fields( data ) & "] caches=" & data.cacheService.getRegisteredCaches().len() ); } );
+listen( "afterCacheServiceShutdown", ( data ) => { println( "service after shutdown [" & fields( data ) & "] caches=" & data.cacheService.getRegisteredCaches().len() ); } );
+p( "script", "last line" );

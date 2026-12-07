@@ -2230,19 +2230,25 @@ fn run_chunk_with_args(
     #[cfg(feature = "jit")]
     vm.enable_jit();
 
-    if modules.is_empty() { vm.interpret(chunk)?; } else {
-        #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-        {
-            let prepared = module_programs::prepare(modules, matchbox_vm::bundle::TARGET)?;
-            if modules.iter().zip(&prepared).any(|(source, compiled)| source.has_native && compiled.artifact.is_none()) {
-                bail!("Source-only native modules require --target native; publish a prebuilt artifact for runtime loading");
+    let ran: Result<()> = (|| {
+        if modules.is_empty() { vm.interpret(chunk)?; } else {
+            #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+            {
+                let prepared = module_programs::prepare(modules, matchbox_vm::bundle::TARGET)?;
+                if modules.iter().zip(&prepared).any(|(source, compiled)| source.has_native && compiled.artifact.is_none()) {
+                    bail!("Source-only native modules require --target native; publish a prebuilt artifact for runtime loading");
+                }
+                matchbox_vm::bundle::Application { chunk, modules: prepared, resources: Default::default(), mappings: runtime_mappings(), modules_home: None }.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
             }
-            matchbox_vm::bundle::Application { chunk, modules: prepared, resources: Default::default(), mappings: runtime_mappings(), modules_home: None }.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
+            #[cfg(any(target_family = "wasm", target_os = "espidf"))]
+            { bail!("Runtime module initialization currently requires a desktop host"); }
         }
-        #[cfg(any(target_family = "wasm", target_os = "espidf"))]
-        { bail!("Runtime module initialization currently requires a desktop host"); }
-    }
-    Ok(())
+        Ok(())
+    })();
+    // The cache service ends with the program, whether or not it worked, and tells its listeners.
+    let ended = matchbox_vm::bifs::cache::service_shutdown(&mut vm).map_err(anyhow::Error::msg);
+    ran?;
+    ended
 }
 
 fn run_repl() -> Result<()> {
