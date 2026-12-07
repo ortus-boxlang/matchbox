@@ -1,0 +1,26 @@
+// The frequency DSL: what every, delay and the calendar helpers set on a task.
+function p( label, value ) { println( label & " = " & value ); }
+s = schedulerNew( "oracle1" );
+function show( label, t ) {
+	p( label, "period=" & t.getPeriod() & " unit=" & t.getTimeUnit().toString() & " time=[" & t.getTaskTime() & "]" );
+}
+show( "every 5 minutes", s.task( "a" ).call( () => 1 ).every( 5, "minutes" ) );
+show( "every 2 hours", s.task( "b" ).call( () => 1 ).every( 2, "hours" ) );
+show( "everySecond", s.task( "c" ).call( () => 1 ).everySecond() );
+show( "everyMinute", s.task( "d" ).call( () => 1 ).everyMinute() );
+show( "everyHour", s.task( "e" ).call( () => 1 ).everyHour() );
+show( "everyDay", s.task( "f" ).call( () => 1 ).everyDay() );
+show( "everyDayAt", s.task( "g" ).call( () => 1 ).everyDayAt( "03:30" ) );
+show( "everyWeek", s.task( "h" ).call( () => 1 ).everyWeek() );
+show( "everyMonth", s.task( "i" ).call( () => 1 ).everyMonth() );
+show( "everyYear", s.task( "j" ).call( () => 1 ).everyYear() );
+show( "onWeekdays", s.task( "k" ).call( () => 1 ).onWeekdays( "08:00" ) );
+show( "onMondays", s.task( "l" ).call( () => 1 ).onMondays( "09:15" ) );
+t = s.task( "m" ).call( () => 1 ).delay( 10, "seconds" ).every( 1, "minutes" );
+p( "delay", t.getInitialDelay() & " " & t.getInitialDelayTimeUnit().toString() );
+t = s.task( "n" ).call( () => 1 ).spacedDelay( 30 );
+p( "spacedDelay", t.getSpacedDelay() );
+t = s.task( "o" ).call( () => 1 ).cron( "0 */5 * * * *" );
+p( "cron", t.getCronExpression() );
+t = s.task( "q" ).call( () => 1 ).every( 1, "hours" ).between( "08:00", "17:00" );
+p( "between", t.getStartTime() & " " & t.getEndTime() );
