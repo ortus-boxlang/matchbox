@@ -5891,7 +5891,7 @@ impl VM {
                         }
                     }
                     let ic = {
-                        let frame = fiber.frames.last().unwrap();
+                        let frame = self.fibers[fiber_idx].frames.last().unwrap();
                         let chunk = frame.chunk.borrow();
                         chunk.cache_get(ip_at_start)
                     };
@@ -5900,7 +5900,7 @@ impl VM {
                         && namespace == self.global_namespace
                     {
                         let val = self.global_values[index];
-                        fiber.stack.push(val);
+                        self.fibers[fiber_idx].stack.push(val);
                     } else {
                         let name_id = self.read_intern_id(fiber_idx, idx as usize)?;
                         if let Some(&global_idx) = self.global_names.get(&name_id) {
@@ -6011,6 +6011,12 @@ impl VM {
                     let name_id = self.read_intern_id(fiber_idx, idx as usize)?;
                     let name = self.interner.resolve(name_id).to_string().to_lowercase();
                     let val = self.private_value(fiber_idx, &name);
+                    // Inside a loop over a query an unscoped name may be one of its columns.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let val = match val {
+                        None if !self.query_loops.is_empty() => self.query_loop_value(&name),
+                        other => other,
+                    };
 
                     if let Some(v) = val {
                         self.fibers[fiber_idx].stack.push(v);
