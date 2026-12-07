@@ -14,7 +14,7 @@ The cases run `queryExecute` as a query of queries (`dbtype: "query"`) because B
 
 ## What the cases cover
 
-`01_return_types` (query, array of structs, struct with `columnKey`, errors, `q.col` on each), `02_options_and_result` (`maxRows`, `result`, parameters, aggregates, cache), `03_transformers`, `04_listeners` (`onQueryBuild`, `preQueryExecute`, `postQueryExecute`, `onQueryExecuteError`), `05_query_new_and_arrays`, `06_query_functions`, `07_json_and_loops`, `08_loop_columns`, `09_events_and_cache` and `10_application_query_settings` (an `Application.bx` with `this.queryOptions` and `this.queryTransformers`, in `app/`).
+`01_return_types` (query, array of structs, struct with `columnKey`, errors, `q.col` on each), `02_options_and_result` (`maxRows`, `result`, parameters, aggregates, cache), `03_transformers`, `04_listeners` (`onQueryBuild`, `preQueryExecute`, `postQueryExecute`, `onQueryExecuteError`), `05_query_new_and_arrays`, `06_query_functions`, `07_json_and_loops`, `08_loop_columns`, `09_events_and_cache`, `10_application_query_settings` (an `Application.bx` with `this.queryOptions` and `this.queryTransformers`, in `app/`), `11_qoq` and `12_qoq_functions` (query of queries statements and functions).
 
 ## Known differences, not compared
 
