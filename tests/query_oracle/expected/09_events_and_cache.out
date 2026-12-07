@@ -1,0 +1,6 @@
+events = pre:cached=false;post:time=nonzero:rows=2;pre:cached=true;post:time=zero:rows=2
+result cached = true
+result cacheKey = ev-oracle
+result type = Query
+caught type = Application
+message names the table = true

@@ -426,6 +426,9 @@ fn render_request(
             if first {
                 let datasources = vm.instance_property(listener, "datasources");
                 let caches = vm.instance_property(listener, "caches");
+                let query_options = vm.instance_property(listener, "queryOptions");
+                let query_transformers = vm.instance_property(listener, "queryTransformers");
+                matchbox_vm::bifs::application_queries_start(vm, query_options, query_transformers);
                 if let Err(error) = matchbox_vm::bifs::application_datasources_start(vm, datasources)
                     .and_then(|()| matchbox_vm::bifs::cache::application_start(vm, &name, caches))
                 {

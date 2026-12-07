@@ -14,14 +14,13 @@ The cases run `queryExecute` as a query of queries (`dbtype: "query"`) because B
 
 ## What the cases cover
 
-`01_return_types` (query, array of structs, struct with `columnKey`, errors, `q.col` on each), `02_options_and_result` (`maxRows`, `result`, parameters, aggregates, cache), `03_transformers`, `04_listeners` (`onQueryBuild`, `preQueryExecute`, `postQueryExecute`, `onQueryExecuteError`), `05_query_new_and_arrays`.
+`01_return_types` (query, array of structs, struct with `columnKey`, errors, `q.col` on each), `02_options_and_result` (`maxRows`, `result`, parameters, aggregates, cache), `03_transformers`, `04_listeners` (`onQueryBuild`, `preQueryExecute`, `postQueryExecute`, `onQueryExecuteError`), `05_query_new_and_arrays`, `06_query_functions`, `07_json_and_loops`, `08_loop_columns`, `09_events_and_cache` and `10_application_query_settings` (an `Application.bx` with `this.queryOptions` and `this.queryTransformers`, in `app/`).
 
 ## Known differences, not compared
 
 - A query of queries reports `recordCount` 0 in `result` and in the transformer metadata, and `result.sql` quotes the bound values (`id = '25'`). MatchBox reports the row count and the plain value.
 - `result` in BoxLang also holds `hashcode`, `type`, `columnMetadata`, `cacheProvider`, `cacheTimeout` and `cacheLastAccessTimeout`, and a generated `cacheKey` (`BL_QUERY_<hash>`).
 - `result.columnList` is upper case in MatchBox (a JDBC habit) and as written in BoxLang.
-- `pendingQuery`, `context` and `executedQuery` in event data are empty structs in MatchBox, and the data of `preQueryExecute` always says `cached = false`. A listener can change `sql` in `onQueryBuild`, not the bindings or options.
-- `SELECT *` and `IN ( ... )` do not run in MatchBox's query of queries yet.
-- `jsonSerialize( query )` writes `{"columns", "data"}` in MatchBox, an array of row structs in BoxLang.
+- `pendingQuery`, `context` and `executedQuery` in event data are empty structs in MatchBox. A listener can change `sql` in `onQueryBuild`, not the bindings or options. A listener that throws in `onQueryBuild`, `preQueryExecute` or `postQueryExecute` does not stop the query in MatchBox; in BoxLang it fails with `Error invoking IInterceptorLambda`.
+- `SELECT *` and `IN ( ... )` do not run in MatchBox's query of queries yet (#229).
 - A failed statement is an `Application` exception and an unbindable parameter a `database` exception, as in BoxLang; other errors raised inside `queryExecute` keep MatchBox's own types.

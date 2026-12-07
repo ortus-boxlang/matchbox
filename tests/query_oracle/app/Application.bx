@@ -1,0 +1,8 @@
+class {
+	this.name = "queryoracleapp";
+	this.queryOptions = { returnType: "array", maxRows: 2 };
+	this.queryTransformers = {
+		ids : ( query, meta ) => queryColumnData( query, "id" ).toList( "+" ),
+		count : ( query, meta ) => query.recordCount
+	};
+}

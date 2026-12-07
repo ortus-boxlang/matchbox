@@ -575,6 +575,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("tounmodifiable".to_string(), NativeBif { func: conversion::to_unmodifiable, params: params!["value"] });
 
     bifs.insert("__bxdatasourceapplicationstart".to_string(), NativeBif::positional(application_datasources_start_bif));
+    bifs.insert("__bxqueryapplicationstart".to_string(), NativeBif::positional(application_queries_start_bif));
     bifs.insert("__bxdatasourceapplicationend".to_string(), NativeBif::positional(application_datasources_end_bif));
 
     // Datasource BIFs
@@ -5039,6 +5040,21 @@ pub fn application_datasources_end(vm: &mut dyn BxVM, datasources: Option<BxValu
 /// `__bxDatasourceApplicationStart( datasources )`, called by the application wrapper of a program.
 fn application_datasources_start_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     application_datasources_start(vm, args.first().copied())?;
+    Ok(BxValue::new_null())
+}
+
+/// Keeps the `queryOptions` and `queryTransformers` an application declares for `queryExecute`. Does nothing in
+/// a build without `bif-datasource`.
+pub fn application_queries_start(vm: &mut dyn BxVM, options: Option<BxValue>, transformers: Option<BxValue>) {
+    #[cfg(feature = "bif-datasource")]
+    datasource::application_queries_start(vm, options, transformers);
+    #[cfg(not(feature = "bif-datasource"))]
+    let _ = (vm, options, transformers);
+}
+
+/// `__bxQueryApplicationStart( queryOptions, queryTransformers )`, called by the application wrapper of a program.
+fn application_queries_start_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    application_queries_start(vm, args.first().copied(), args.get(1).copied());
     Ok(BxValue::new_null())
 }
 
