@@ -281,9 +281,17 @@ impl BxNativeObject for BxQuery {
                 Ok(BxValue::new_ptr(struct_id))
             }
             "addrow" => {
-                // args[0]: struct of {colName: value, ...}
+                // args[0]: struct of {colName: value, ...}, or a number of empty rows to add
                 if args.is_empty() {
                     return Err("addRow() requires a struct argument".to_string());
+                }
+                if args[0].is_number() || args[0].is_int() {
+                    let count = args[0].as_number().max(0.0) as usize;
+                    for column in &mut self.data {
+                        column.resize(column.len() + count, SqlValue::Null);
+                    }
+                    self.record_count += count;
+                    return Ok(BxValue::new_bool(true));
                 }
                 let struct_id = args[0]
                     .as_gc_id()
@@ -313,7 +321,21 @@ impl BxNativeObject for BxQuery {
                 }
                 Ok(BxValue::new_ptr(arr_id))
             }
-            "toarrayofstructs" | "toarray" => {
+            "toarray" => {
+                // The rows, each as an array of its cells.
+                let arr_id = vm.array_new();
+                for row_idx in 0..self.record_count {
+                    let row_id = vm.array_new();
+                    for column in &self.data {
+                        let value = column.get(row_idx).map_or(BxValue::new_null(), |value| sql_to_bx(vm, value));
+                        vm.array_push(row_id, value);
+                    }
+                    vm.array_push(arr_id, BxValue::new_ptr(row_id));
+                }
+                Ok(BxValue::new_ptr(arr_id))
+            }
+            "isempty" => Ok(BxValue::new_bool(self.record_count == 0)),
+            "toarrayofstructs" => {
                 let arr_id = vm.array_new();
                 for row_idx in 0..self.record_count {
                     let struct_id = vm.struct_new();
@@ -664,6 +686,17 @@ impl BxNativeObject for BxQuery {
                         }
                     }
                     self.record_count += 1;
+                }
+                Ok(BxValue::new_ptr(_id))
+            }
+            "reorder" => {
+                // Internal: put the rows in the order of the 1-based row numbers in args[0].
+                let array = args.first().and_then(|value| value.as_gc_id()).ok_or("reorder() requires an array of row numbers")?;
+                let order: Vec<usize> = (0..vm.array_len(array))
+                    .map(|index| vm.array_get(array, index).as_number() as usize - 1)
+                    .collect();
+                for column in &mut self.data {
+                    *column = order.iter().map(|row| column[*row].clone()).collect();
                 }
                 Ok(BxValue::new_ptr(_id))
             }
