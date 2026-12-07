@@ -195,7 +195,11 @@ __bxAppCaches = nullValue();
 try {{ __bxAppCaches = __bxApp.caches; }} catch ( any e ) {{ }}
 __bxAppDatasources = nullValue();
 try {{ __bxAppDatasources = __bxApp.datasources; }} catch ( any e ) {{ }}
-if ( __bxAppNamed ) {{ __bxDatasourceApplicationStart( __bxAppDatasources ); __bxCacheApplicationStart( __bxApp.name, __bxAppCaches ); }}
+__bxAppQueryOptions = nullValue();
+try {{ __bxAppQueryOptions = __bxApp.queryOptions; }} catch ( any e ) {{ }}
+__bxAppQueryTransformers = nullValue();
+try {{ __bxAppQueryTransformers = __bxApp.queryTransformers; }} catch ( any e ) {{ }}
+if ( __bxAppNamed ) {{ __bxQueryApplicationStart( __bxAppQueryOptions, __bxAppQueryTransformers ); __bxDatasourceApplicationStart( __bxAppDatasources ); __bxCacheApplicationStart( __bxApp.name, __bxAppCaches ); }}
 try {{
     try {{
         __bxAppProceed = true;

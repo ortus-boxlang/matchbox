@@ -192,6 +192,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     } else {
         (raw_sql, vec![])
     };
+    // `this.queryOptions` of the application are the defaults of the options of this call.
+    let options_arg = merge_query_options(vm, args.get(2).copied().filter(|value| !value.is_null()));
     let (
         datasource_name,
         return_type,
@@ -205,8 +207,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         cache_provider,
         cache_last_access_timeout,
         transformer,
-    ) = if args.len() > 2 && !args[2].is_null() {
-        if let Some(opts_id) = args[2].as_gc_id() {
+    ) = if let Some(options_arg) = options_arg {
+        if let Some(opts_id) = options_arg.as_gc_id() {
             let ds = {
                 let v = vm.struct_get(opts_id, "datasource");
                 if v.is_null() {
@@ -367,6 +369,15 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     }
     let mut cached = false;
     let started = Instant::now();
+    let will_hit_cache = cache_enabled
+        && !cache_expired
+        && QUERY_CACHE.get().is_some_and(|cache| {
+            cache.lock().is_ok_and(|cache| {
+                cache.get(&cache_key).is_some_and(|(_, created)| {
+                    cache_timeout.is_none_or(|timeout| timeout <= 0.0 || created.elapsed().as_secs_f64() < timeout)
+                })
+            })
+        });
     if vm.has_interceptors("preQueryExecute") {
         let sql_value = BxValue::new_ptr(vm.string_new(sql.clone()));
         let bindings = bindings_array(vm, &params);
@@ -375,7 +386,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         let fields = [
             ("sql", sql_value),
             ("bindings", bindings),
-            ("cached", BxValue::new_bool(false)),
+            ("cached", BxValue::new_bool(will_hit_cache)),
             ("dbtype", dbtype),
             ("context", context),
             ("pendingQuery", pending),
@@ -424,7 +435,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                     ("context", context),
                     ("pendingQuery", pending),
                 ];
-                announce_query_event(vm, "onQueryExecuteError", &fields)?;
+                // BoxLang rethrows the original error even when a listener fails.
+                let _ = announce_query_event(vm, "onQueryExecuteError", &fields);
             }
             // BoxLang throws a failed statement as an `Application` exception.
             let _ = vm.raise_typed_exception("Application", &error, "");
@@ -487,7 +499,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                 ("context", context),
                 ("data", BxValue::new_ptr(data)),
                 ("executedQuery", executed_query),
-                ("executionTime", BxValue::new_number(started.elapsed().as_secs_f64() * 1000.0)),
+                ("executionTime", BxValue::new_number(if cached { 0.0 } else { started.elapsed().as_secs_f64() * 1000.0 })),
                 ("pendingQuery", pending),
                 ("result", BxValue::new_ptr(metadata)),
             ];
@@ -499,6 +511,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     };
 
     if let Some(transformer) = transformer {
+        let transformer = registered_query_transformer(vm, transformer);
         if vm.is_string_value(transformer) {
             return Err(format!(
                 "Query transformer '{}' not found in this.queryTransformers.",
@@ -710,6 +723,64 @@ fn qoq_error_to_string(prefix: &str, e: qoq::ExecutionError) -> String {
 }
 
 
+
+/// The options of a `queryExecute` call with the application's `this.queryOptions` as defaults: a key the
+/// call sets wins. Without defaults the call's own options are returned.
+#[cfg(feature = "bif-datasource")]
+fn merge_query_options(vm: &mut dyn BxVM, options: Option<BxValue>) -> Option<BxValue> {
+    let defaults = vm.get_global_value(QUERY_OPTIONS_GLOBAL).filter(|value| vm.is_struct_value(*value));
+    let Some(defaults) = defaults.and_then(|value| value.as_gc_id()) else { return options };
+    let merged = vm.struct_new();
+    for key in vm.struct_key_array(defaults) {
+        let value = vm.struct_get(defaults, &key);
+        vm.struct_set(merged, &key, value);
+    }
+    if let Some(options_id) = options.and_then(|value| value.as_gc_id()).filter(|_| options.is_some_and(|value| vm.is_struct_value(value))) {
+        for key in vm.struct_key_array(options_id) {
+            let value = vm.struct_get(options_id, &key);
+            vm.struct_set(merged, &key, value);
+        }
+    }
+    Some(BxValue::new_ptr(merged))
+}
+
+/// A transformer named in `this.queryTransformers` is replaced by the function or instance registered under
+/// that name (case-insensitive). Anything else, including an unknown name, is returned as it came.
+#[cfg(feature = "bif-datasource")]
+fn registered_query_transformer(vm: &mut dyn BxVM, transformer: BxValue) -> BxValue {
+    if !vm.is_string_value(transformer) {
+        return transformer;
+    }
+    let name = vm.to_string(transformer);
+    let Some(registered) = vm
+        .get_global_value(QUERY_TRANSFORMERS_GLOBAL)
+        .and_then(|value| value.as_gc_id())
+        .filter(|id| vm.is_struct_value(BxValue::new_ptr(*id)))
+    else {
+        return transformer;
+    };
+    for key in vm.struct_key_array(registered) {
+        if key.eq_ignore_ascii_case(&name) {
+            return vm.struct_get(registered, &key);
+        }
+    }
+    transformer
+}
+
+/// Name of the VM global that holds the application's `this.queryOptions`.
+#[cfg(feature = "bif-datasource")]
+const QUERY_OPTIONS_GLOBAL: &str = "__mb_query_options";
+/// Name of the VM global that holds the application's `this.queryTransformers`.
+#[cfg(feature = "bif-datasource")]
+const QUERY_TRANSFORMERS_GLOBAL: &str = "__mb_query_transformers";
+
+/// Keeps the `queryOptions` and `queryTransformers` an application declares, for `queryExecute` to use.
+/// Called when the application starts; without either the defaults are cleared.
+#[cfg(feature = "bif-datasource")]
+pub fn application_queries_start(vm: &mut dyn BxVM, options: Option<BxValue>, transformers: Option<BxValue>) {
+    vm.insert_global(QUERY_OPTIONS_GLOBAL.to_string(), options.unwrap_or_else(BxValue::new_null));
+    vm.insert_global(QUERY_TRANSFORMERS_GLOBAL.to_string(), transformers.unwrap_or_else(BxValue::new_null));
+}
 
 /// Announces the query event `state` with `fields` when a listener is registered for it, and returns the
 /// event data so a listener's changes can be read back. Without a listener nothing is built or announced.
@@ -1596,6 +1667,8 @@ fn query_result_metadata(
     vm.struct_set(metadata_id, "columnList", column_list);
     vm.struct_set(metadata_id, "executionTime", BxValue::new_number(0.0));
     vm.struct_set(metadata_id, "cached", BxValue::new_bool(cached));
+    let kind = BxValue::new_ptr(vm.string_new("Query".to_string()));
+    vm.struct_set(metadata_id, "type", kind);
     if cache_enabled {
         let provider = cache_provider.unwrap_or("default");
         let provider = BxValue::new_ptr(vm.string_new(provider.to_string()));

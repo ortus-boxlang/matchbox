@@ -15,12 +15,14 @@ fn oracle_dir() -> PathBuf {
 
 #[test]
 fn query_oracle_cases_match_boxlang() {
-    let mut cases: Vec<PathBuf> = fs::read_dir(oracle_dir().join("cases"))
-        .expect("cases dir")
+    // Cases in `app/` run inside the application (the `Application.bx`) next to them.
+    let mut cases: Vec<PathBuf> = ["cases", "app"]
+        .iter()
+        .flat_map(|dir| fs::read_dir(oracle_dir().join(dir)).expect("cases dir"))
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| path.extension().is_some_and(|extension| extension == "bxs"))
         .collect();
-    cases.sort();
+    cases.sort_by_key(|case| case.file_stem().map(|stem| stem.to_os_string()));
     assert!(!cases.is_empty(), "no oracle cases found");
     let mut failures = Vec::new();
     for script in cases {
