@@ -1,0 +1,6 @@
+default returnType is array = true
+default maxRows = 2
+call options win = true,3
+transformer by name = 1+2+3
+another by name = 3
+unknown = Query transformer 'nobody' not found in this.queryTransformers.

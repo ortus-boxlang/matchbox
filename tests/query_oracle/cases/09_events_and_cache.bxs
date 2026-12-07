@@ -1,0 +1,18 @@
+// Query events on a cached query, and a listener that fails.
+function p( label, value ) { println( label & " = " & value ); }
+people = queryNew( "id,name", "integer,varchar", [ { id: 1, name: "Ann" }, { id: 2, name: "Bob" } ] );
+log = [];
+boxRegisterInterceptor( function( d ) { log.append( "pre:cached=" & d.cached ); }, [ "preQueryExecute" ] );
+boxRegisterInterceptor( function( d ) { log.append( "post:time=" & ( d.executionTime == 0 ? "zero" : "nonzero" ) & ":rows=" & d.data.recordCount ); }, [ "postQueryExecute" ] );
+o = { dbtype: "query", cache: true, cacheKey: "ev-oracle", cacheTimeout: createTimeSpan( 0, 0, 1, 0 ) };
+queryExecute( "SELECT id FROM people", [], o );
+queryExecute( "SELECT id FROM people", [], o );
+p( "events", log.toList( ";" ) );
+r1 = {}; r2 = {};
+queryExecute( "SELECT id FROM people", [], { dbtype: "query", cache: true, cacheKey: "ev-oracle", cacheTimeout: createTimeSpan( 0, 0, 1, 0 ), result: "r2" } );
+p( "result cached", r2.cached );
+p( "result cacheKey", r2.cacheKey );
+p( "result type", r2.type );
+// a failing listener on the error event does not replace the query error
+boxRegisterInterceptor( function( d ) { throw( type = "ListenerBoom", message = "listener failed" ); }, [ "onQueryExecuteError" ] );
+try { queryExecute( "SELECT id FROM nowhere", [], { dbtype: "query" } ); } catch( any e ) { p( "caught type", e.type ); p( "message names the table", e.message contains "nowhere" ); }

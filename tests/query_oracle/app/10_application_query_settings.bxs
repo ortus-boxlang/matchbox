@@ -1,0 +1,11 @@
+// this.queryOptions are the defaults of every queryExecute, this.queryTransformers are transformers by name.
+function p( label, value ) { println( label & " = " & value ); }
+people = queryNew( "id,name", "integer,varchar", [ { id: 1, name: "Ann" }, { id: 2, name: "Bob" }, { id: 3, name: "Cy" } ] );
+a = queryExecute( "SELECT id, name FROM people ORDER BY id", [], { dbtype: "query" } );
+p( "default returnType is array", isArray( a ) );
+p( "default maxRows", arrayLen( a ) );
+b = queryExecute( "SELECT id, name FROM people ORDER BY id", [], { dbtype: "query", returnType: "query", maxRows: 3 } );
+p( "call options win", isQuery( b ) & "," & b.recordCount );
+p( "transformer by name", queryExecute( "SELECT id FROM people ORDER BY id", [], { dbtype: "query", transformer: "ids", maxRows: 0 } ) );
+p( "another by name", queryExecute( "SELECT id FROM people", [], { dbtype: "query", transformer: "COUNT", maxRows: 0 } ) );
+try { queryExecute( "SELECT id FROM people", [], { dbtype: "query", transformer: "nobody" } ); } catch( any e ) { p( "unknown", e.message ); }
