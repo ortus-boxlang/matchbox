@@ -52,7 +52,7 @@ wasm-bindgen = "=0.2.114"
 js-sys = "0.3.77"
 
 [features]
-default = ["bif-io", "bif-jni", "bif-crypto", "bif-cli", "bif-http", "jit", "server"]
+default = ["timezones", "bif-io", "bif-jni", "bif-crypto", "bif-cli", "bif-http", "jit", "server"]
 cross-compile = []
 # Keep CLI feature flags (including embedded runner builds) aligned with the
 # capabilities that matchbox_server already enables on the shared VM.
@@ -66,6 +66,7 @@ bif-crypto = ["matchbox_vm/bif-crypto"]
 bif-cli = ["matchbox_vm/bif-cli"]
 bif-jni = ["matchbox_vm/bif-jni"]
 bif-datasource = ["matchbox_vm/bif-datasource"]
+timezones = ["matchbox_vm/timezones"]
 bif-tui = ["matchbox_tui"]
 qoq = ["matchbox_vm/qoq", "matchbox_compiler/qoq"]
 

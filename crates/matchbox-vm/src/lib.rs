@@ -13,6 +13,7 @@ pub mod vm;
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 pub mod plugins;
 pub mod resources;
+pub mod scheduler;
 #[cfg(not(target_os = "espidf"))]
 pub mod bundle;
 #[cfg(not(target_os = "espidf"))]
