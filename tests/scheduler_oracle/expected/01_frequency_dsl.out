@@ -1,0 +1,16 @@
+every 5 minutes = period=5 unit=MINUTES time=[]
+every 2 hours = period=2 unit=HOURS time=[]
+everySecond = period=1 unit=SECONDS time=[]
+everyMinute = period=1 unit=MINUTES time=[]
+everyHour = period=1 unit=HOURS time=[]
+everyDay = period=86400 unit=SECONDS time=[]
+everyDayAt = period=86400 unit=SECONDS time=[]
+everyWeek = period=604800 unit=SECONDS time=[]
+everyMonth = period=86400 unit=SECONDS time=[00:00]
+everyYear = period=86400 unit=SECONDS time=[00:00]
+onWeekdays = period=86400 unit=SECONDS time=[]
+onMondays = period=604800 unit=SECONDS time=[]
+delay = 10 SECONDS
+spacedDelay = 30
+cron = 0 */5 * * * *
+between = 08:00 17:00

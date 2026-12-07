@@ -1,0 +1,13 @@
+every 0 = Application: every() needs a period greater than zero, but was given [0]
+every negative = Application: every() needs a period greater than zero, but was given [-5]
+bad unit = Application: Invalid time unit [fortnights]. Valid units are: days, hours, minutes, seconds, milliseconds, microseconds, nanoseconds
+bad time = other: Error invoking method everyDayAt() for class ortus.boxlang.runtime.async.tasks.ScheduledTask. Due to: Invalid time representation (25:00). Time is represented in 24 hour minute format => HH:mm
+bad time format = other: Error invoking method everyDayAt() for class ortus.boxlang.runtime.async.tasks.ScheduledTask. Due to: Invalid time representation (noon). Time is represented in 24 hour minute format => HH:mm
+between bad = other: Error invoking method between() for class ortus.boxlang.runtime.async.tasks.ScheduledTask. Due to: Invalid time representation (25:00). Time is represented in 24 hour minute format => HH:mm
+month day 0 = other: Invalid value for DayOfMonth (valid values 1 - 28/31): 0
+month day 32 = other: Invalid value for DayOfMonth (valid values 1 - 28/31): 32
+week day 8 = other: Invalid value for DayOfWeek (valid values 1 - 7): 8
+year feb 30 = Application: Invalid day [30] for month [2] in everyYearOn(). That month has at most 29 days
+year feb 29 = accepted
+empty name = Application: A scheduled task needs a name, but scheduler [oracle2] was given an empty one
+duplicate name = accepted

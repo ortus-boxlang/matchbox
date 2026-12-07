@@ -1,0 +1,16 @@
+name = flags
+enabled = true false
+disable = true
+enable = true
+noOverlaps default = false
+withNoOverlaps = true
+cluster default = 
+onOneServer = true
+meta = ops
+meta deleted = true
+group default = []
+group = reports
+weekdays flag = true
+weekends flag = true
+scheduled before start = false
+timezone setter = UTC
