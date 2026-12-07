@@ -1,0 +1,12 @@
+// len() counts characters, not bytes. Box drawing and CJK are one character each.
+assert len( "abc" ) == 3;
+assert len( "世界" ) == 2;
+assert len( "┌─┐" ) == 3;
+assert len( "é" ) == 1;
+assert "┌─┐".len() == 3;
+assert len( "" ) == 0;
+assert mid( "┌─┐", 2, 1 ) == "─";
+assert left( "世界!", 2 ) == "世界";
+assert right( "世界!", 2 ) == "界!";
+assert ascii( mid( "a世", 2, 1 ) ) == 19990;
+assert char( 19990 ) == "世";
