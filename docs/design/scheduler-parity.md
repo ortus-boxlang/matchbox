@@ -1,0 +1,83 @@
+# Scheduler parity
+
+Status: design, no code. Goal: a BoxLang 1.20 scheduler (`Scheduler.bx`, the `ScheduledTask` DSL, the `scheduler*` BIFs, `bx:schedule`, `matchbox schedule`) that behaves the same on MatchBox, with BoxLang as the oracle.
+
+## Decisions
+
+1. **Parity first.** BoxLang defines the behavior. When it looks wrong, fix BoxLang first (own ticket and PR), then match it. The JVM scheduler fixes are merged (BoxLang PRs 730 to 740), so the oracle is stable.
+2. **Fibers on every runtime.** One driver, the VM's cooperative fibers (`wait_until`), so a scheduler works the same on native, WebAssembly, ESP32 and Lambda. Tasks share the VM's state, as in BoxLang, and take turns: a task that never yields delays the others (see Concurrency). Threads on native can be added later behind the same driver trait if someone needs parallel tasks.
+3. **Time zones: `chrono-tz`**, behind a feature so ESP32 and size-sensitive builds can leave the database out (then only UTC and fixed offsets work, and a named zone fails with a clear error).
+4. **Cron: a port of BoxLang's parser**, not a crate, so the accepted syntax, the next-run results and the error messages are the same.
+5. **Clustering** (`onOneServer`, `TaskClusterClaim`, heartbeat) is built on the cache, which now exists (`JDBCStore` or any shared store as the claim table). It goes last.
+
+## What exists today
+
+- `Executor*` BIFs only track names (`io-tasks`, `cpu-tasks`, `scheduled-tasks`) and run nothing.
+- `Future*` and `AsyncAll` BIFs, fibers with `wait_until`, and a `schedulePump` host hook for the browser.
+- `chrono` in the VM crate. No scheduler, no cron parser, no time zone database, no `matchbox schedule`.
+
+## Concurrency: why fibers
+
+| | Fibers (chosen) | Threads on native, fibers elsewhere |
+| --- | --- | --- |
+| Runtimes | all of them, one code path | native only, plus a second path for the rest |
+| State | tasks see the same variables, like BoxLang | each thread needs its own VM, so state is copied or shared through the cache |
+| Parallel tasks | no: tasks take turns | yes |
+| Long task | blocks the others until it yields or ends | does not block |
+| Parity risk | low | higher: copied state changes what a script can see |
+
+A task yields at every `sleep()`, HTTP call, query and future wait, so ordinary tasks do not starve each other. A pure CPU loop does.
+
+## API shape (what a user sees)
+
+```
+matchbox schedule ./Scheduler.bx      # blocks, Ctrl+C shuts down gracefully, exit 1 on failure
+matchbox schedule --report            # the report BoxLang prints
+```
+
+- **Scheduler class**: `configure()`, `task( "x" )`, `onStartup`, `onShutdown`, `beforeAnyTask`, `afterAnyTask`, `onAnyTaskSuccess`, `onAnyTaskError`, `setTimezone`, `setShutdownTimeout`, `getTaskStats`, `hasStarted`, `startup`, `shutdown`, `restart`.
+- **`ScheduledTask` DSL** (183 public members in BoxLang, all of them): `call`, `every*`, `everyDayAt`, `everyWeekOn`, `everyMonthOn`, `everyYearOn`, `on<Weekday>s`, `onWeekdays`, `onWeekends`, `onFirst/LastBusinessDayOfTheMonth`, `delay`, `spacedDelay`, `between`, `startOn`, `endOn`, `cron`, `when`, `before`, `after`, `onSuccess`, `onFailure`, `withNoOverlaps`, `onOneServer`, `setTimezone`, `setMeta`, `useExecutor`, `enable`, `disable`, `run`, `getStats`, `isConstrained`, `getLastResult`, and the `in*` unit setters.
+- **BIFs**: `schedulerNew`, `schedulerGet`, `schedulerGetAll`, `schedulerList`, `schedulerStart`, `schedulerRestart`, `schedulerShutdown`, `schedulerStats`, and `executorGet( "scheduled-tasks" ).newTask( ... )` really running tasks.
+- **Component**: `bx:schedule` with the actions and attributes of BoxLang's `Schedule` component.
+- **Errors and validations**: the same names, messages and exception types as BoxLang (windows, delay units, leap-day `everyYearOn`, name and callable checks).
+
+## Rust shape
+
+A new module `crates/matchbox-vm/src/scheduler/`, VM-free like the cache so it can be tested with a fake clock. The VM glue (`bifs/scheduler.rs`) does what `bifs/cache.rs` does for the cache.
+
+| File | Holds |
+| --- | --- |
+| `time.rs` | `TimeUnit`, `Duration` arithmetic, `ZoneId` (UTC, fixed offsets, `chrono-tz` names), the clock trait `Clock { now() }` |
+| `cron.rs` | port of BoxLang's cron parser and `next( after, zone )` |
+| `task.rs` | `TaskSpec` (everything the DSL sets), `TaskState`, `TaskStats`, `next_run( spec, state, now )`, constraints (`between`, `startOn`, `endOn`, weekdays, business days, `when`), validations |
+| `scheduler.rs` | `SchedulerCore<T>`: tasks by name, lifecycle (`startup`, `shutdown( grace )`, `restart`), hooks, stats. Generic over a task payload `T` the way the cache is generic over `V` |
+| `driver.rs` | `trait Driver { fn next_wake( &self ) ; fn run_due( &mut self, now ) }`: the fiber driver asks the core what is due, spawns a fiber per run, and parks on `wait_until( next wake )` |
+| `cluster.rs` | `ClusterClaim` over a cache: claim, heartbeat, release |
+
+The core never reads the clock or starts a fiber: time is a parameter and a due list is the output, so every rule is a plain unit test.
+
+## Oracle
+
+Same harness as the cache: `tests/scheduler_oracle/{cases,expected}` with scripts that print deterministic lines (`nextRun` for a fixed `now` through a test hook, stats, validation errors, DSL return values, lifecycle order), recorded from BoxLang 1.20 and diffed against MatchBox by `oracle.py` and a `cargo test`. Time dependent behavior (a task that runs twice in a second) uses short real timeouts like cache case 22, never counts that depend on timing.
+
+## Tasks
+
+| # | Task | Output |
+| --- | --- | --- |
+| S0 | Oracle harness and the first cases | `tests/scheduler_oracle`, record and check scripts, a `pending.txt` ratchet |
+| S1 | Time core | `time.rs`, `chrono-tz` feature, unit tests |
+| S2 | Cron | `cron.rs` port with BoxLang's cron cases |
+| S3 | Task engine | `task.rs`, the whole DSL as data, `next_run`, validations |
+| S4 | Scheduler core | `scheduler.rs`, lifecycle, hooks, stats, timezone |
+| S5 | VM glue and BIFs | `ScheduledTask` and `Scheduler` objects, `scheduler*` BIFs, the `scheduled-tasks` executor really running tasks |
+| S6 | Fiber driver | `driver.rs`, graceful shutdown, `shutdownGraceSeconds`, the browser pump |
+| S7 | CLI and `bx:schedule` | `matchbox schedule`, `--report`, the component |
+| S8 | Clustering | `onOneServer`, claim and heartbeat on the cache |
+| S9 | Docs and skills | matchbox-docs page, release notes, CHANGELOG, a `scheduler-oracle` skill, `differences-from-boxlang.md` |
+
+Each layer works end to end before the next starts. S0 to S4 need no fibers at all.
+
+## Open questions
+
+- Does a task that never yields get a warning, or a forced yield after N milliseconds? BoxLang has no such limit, so the proposal is to do nothing and document it.
+- `chrono-tz` adds a few hundred KB. Default on for native and WebAssembly, off for ESP32?
