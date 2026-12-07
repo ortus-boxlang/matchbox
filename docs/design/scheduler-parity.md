@@ -67,7 +67,7 @@ Same harness as the cache: `tests/scheduler_oracle/{cases,expected}` with script
 | S0 | Oracle harness and the first cases (done) | `tests/scheduler_oracle` with three cases, driven by `tests/cache_oracle/oracle.py` through `ORACLE_ROOT`, `cargo test --test scheduler_oracle_tests` with a `pending.txt` ratchet |
 | S1 | Time core (done) | `time.rs`: `TimeUnit`, `validate_time`, `ZoneId`, `Clock`; `timezones` feature (`chrono-tz`), on by default, in the `js` feature, off for ESP32 |
 | S2 | Cron (done) | `cron.rs`, a port of `CronExpression`, tested against 189 results BoxLang's own class wrote (`tests/scheduler_oracle/cron_fixture.txt`, made by `gen_cron_fixture.bxs`) |
-| S3 | Task engine | `task.rs`, the whole DSL as data, `next_run`, validations |
+| S3 | Task engine | `task.rs`, in five steps S3a to S3e (see "S3: the task engine") |
 | S4 | Scheduler core | `scheduler.rs`, lifecycle, hooks, stats, timezone |
 | S5 | VM glue and BIFs | `ScheduledTask` and `Scheduler` objects, `scheduler*` BIFs, the `scheduled-tasks` executor really running tasks |
 | S6 | Fiber driver | `driver.rs`, graceful shutdown, `shutdownGraceSeconds`, the browser pump |
@@ -81,3 +81,76 @@ Each layer works end to end before the next starts. S0 to S4 need no fibers at a
 
 - Does a task that never yields get a warning, or a forced yield after N milliseconds? BoxLang has no such limit, so the proposal is to do nothing and document it.
 - `chrono-tz` adds a few hundred KB. Default on for native and WebAssembly, off for ESP32?
+
+## S3: the task engine
+
+### How BoxLang works, which the engine copies
+
+A `ScheduledTask` is a bag of fields that the DSL setters fill. Nothing computes a "next run" up front. At `start()` the fields become a plan for the executor: an initial delay, then one of three kinds (`schedule` once, `scheduleAtFixedRate` with `period`, `scheduleWithFixedDelay` with `spacedDelay`). At every tick the task asks `isConstrained( at )` and the `when` predicate whether to skip this tick. A cron task is a one-second or one-minute fixed rate whose `when` gate is the cron match. `nextRun` in the stats is computed separately for reporting (`setNextRunTime`). Calendar helpers (`everyDayAt`, `everyMonthOn`, `onWeekdays`, ...) read the clock when called and turn "next occurrence" into an initial delay plus a period of one day, week and so on in seconds.
+
+The engine keeps exactly this shape, with the clock passed in.
+
+### Types
+
+```rust
+/// Everything the DSL sets, as plain data. No callbacks and no script values: those belong to the VM glue.
+pub struct TaskSpec {
+    pub name: String, pub group: String, pub method: String,        // "run"
+    pub initial_delay: i64, pub initial_delay_unit: Option<TimeUnit>,
+    pub period: i64, pub spaced_delay: i64, pub time_unit: TimeUnit, // Milliseconds
+    pub cron: Option<CronExpression>,
+    pub annual_date: Option<(u32, u32)>,                             // month, day
+    pub day_of_month: u32, pub day_of_week: u32,                     // 0 = none
+    pub weekdays: bool, pub weekends: bool,
+    pub first_business_day: bool, pub last_business_day: bool,
+    pub task_time: String, pub start_time: String, pub end_time: String,
+    pub start_on: Option<NaiveDateTime>, pub end_on: Option<NaiveDateTime>,
+    pub no_overlaps: bool, pub overlap: Option<String>, pub cluster: Option<bool>,
+    pub disabled: bool, pub scheduled: bool, pub timezone: ZoneId,
+}
+
+impl TaskSpec {
+    pub fn new( name: &str, group: &str, timezone: ZoneId ) -> Result<Self, String>;
+    // The DSL. Each mirrors the BoxLang method and its checks. `now` is the task's local time,
+    // read by BoxLang through getNow(), and passed in here.
+    pub fn every( &mut self, period: f64, unit: &str ) -> Result<(), String>;
+    pub fn delay( &mut self, delay: i64, unit: &str ) -> Result<(), String>;
+    pub fn spaced_delay( &mut self, delay: i64 ) -> Result<(), String>;
+    pub fn every_day_at( &mut self, time: &str, now: NaiveDateTime ) -> Result<(), String>;
+    pub fn every_month_on( &mut self, day: u32, time: &str, now: NaiveDateTime ) -> Result<(), String>;
+    pub fn on_weekdays( &mut self, time: &str, now: NaiveDateTime ) -> Result<(), String>;
+    pub fn cron( &mut self, expression: &str ) -> Result<(), String>;
+    pub fn between( &mut self, start: &str, end: &str ) -> Result<(), String>;
+    // ... one method per DSL member, 183 in all, grouped as in the list below
+
+    /// The skip decision of one tick. `when` is the result of the `when` predicate, if any.
+    pub fn is_constrained( &self, at: NaiveDateTime, when: Option<bool> ) -> bool;
+    /// What `start()` hands the executor.
+    pub fn plan( &mut self, now: NaiveDateTime ) -> Result<Plan, String>;
+    /// The `nextRun` stat.
+    pub fn next_run( &self, now: NaiveDateTime ) -> NaiveDateTime;
+}
+
+pub enum Plan {
+    Once { delay: Duration },
+    FixedRate { delay: Duration, period: Duration },
+    FixedDelay { delay: Duration, spaced: Duration },
+}
+```
+
+Callbacks (`before`, `after`, `onSuccess`, `onFailure`, `when`), the task body, the metadata struct and the stats values stay in the glue's payload, so the engine stays free of the VM.
+
+### Steps
+
+| Step | Contents | Checked against |
+| --- | --- | --- |
+| S3a | `TaskSpec`, `new`, `every`, `delay`, `spacedDelay`, `cron`, the unit setters, flags, name and group checks | oracle cases 01 to 03 (they pass in S5), unit tests |
+| S3b | the calendar helpers, `everyDayAt` to `everyYearOn`, `on<Weekday>s`, weekdays and weekends, business days | a fixture written by BoxLang's `DateTimeHelper` static functions with a fixed `now` (like the cron fixture), plus fake clock unit tests |
+| S3c | `is_constrained`, `between`, `startOn`, `endOn`, `when` | table of (spec, time) to result, from BoxLang's `isConstrained( at )`, which takes the time |
+| S3d | `plan` (no-overlap spacing, start-time aligned delay, unit normalization) and `next_run` | unit tests with a fake clock; the S5 oracle compares the reported next run within a window |
+| S3e | the validation errors and their exact messages | oracle case 02 and a fixture |
+
+### Open questions
+
+- **The default time zone.** BoxLang uses `ZoneId.systemDefault()`. MatchBox would read the `TZ` environment variable and then the system setting through the `iana-time-zone` crate, and fall back to UTC where there is none (WebAssembly and ESP32). Is a new small dependency fine for that?
+- **Business days** are Monday to Friday with no holiday calendar in BoxLang. The engine copies that.
