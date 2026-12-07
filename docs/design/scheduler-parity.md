@@ -65,8 +65,8 @@ Same harness as the cache: `tests/scheduler_oracle/{cases,expected}` with script
 | # | Task | Output |
 | --- | --- | --- |
 | S0 | Oracle harness and the first cases (done) | `tests/scheduler_oracle` with three cases, driven by `tests/cache_oracle/oracle.py` through `ORACLE_ROOT`, `cargo test --test scheduler_oracle_tests` with a `pending.txt` ratchet |
-| S1 | Time core | `time.rs`, `chrono-tz` feature, unit tests |
-| S2 | Cron | `cron.rs` port with BoxLang's cron cases |
+| S1 | Time core (done) | `time.rs`: `TimeUnit`, `validate_time`, `ZoneId`, `Clock`; `timezones` feature (`chrono-tz`), on by default, in the `js` feature, off for ESP32 |
+| S2 | Cron (done) | `cron.rs`, a port of `CronExpression`, tested against 189 results BoxLang's own class wrote (`tests/scheduler_oracle/cron_fixture.txt`, made by `gen_cron_fixture.bxs`) |
 | S3 | Task engine | `task.rs`, the whole DSL as data, `next_run`, validations |
 | S4 | Scheduler core | `scheduler.rs`, lifecycle, hooks, stats, timezone |
 | S5 | VM glue and BIFs | `ScheduledTask` and `Scheduler` objects, `scheduler*` BIFs, the `scheduled-tasks` executor really running tasks |
