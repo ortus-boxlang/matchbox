@@ -1452,21 +1452,32 @@ impl Compiler {
                     let offset = body_start - jump_to_bodies[i] - 1;
                     self.chunk.code[jump_to_bodies[i]] = op::JUMP as u32 | ((offset as u32) << 8);
 
+                    // Each case body has its own scope. A `var` allocates a stack slot when it is
+                    // declared, and a jump into a later case skips the earlier cases, so their
+                    // slots must be gone again before the next case starts.
+                    self.begin_scope();
                     for body_stmt in &switch_case.body {
                         self.compile_statement(body_stmt, false)?;
                     }
+                    self.end_scope();
                     i += 1;
                 }
 
                 // 5. Generate default body
                 let default_start = self.chunk.code.len();
-                let def_offset = default_start - jump_to_default - 1;
-                self.chunk.code[jump_to_default] = op::JUMP as u32 | ((def_offset as u32) << 8);
+                // The POP sits at jump_to_default and the JUMP right after it is the one to patch.
+                // Patching the POP instead left the switch value on the stack, which shifted every
+                // local declared in the default body.
+                let def_jump = jump_to_default + 1;
+                let def_offset = default_start - def_jump - 1;
+                self.chunk.code[def_jump] = op::JUMP as u32 | ((def_offset as u32) << 8);
 
                 if let Some(def_case) = default_case {
+                    self.begin_scope();
                     for body_stmt in def_case {
                         self.compile_statement(body_stmt, false)?;
                     }
+                    self.end_scope();
                 }
 
                 // Cleanup scope and loop_locals tracking

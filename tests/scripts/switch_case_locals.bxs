@@ -1,0 +1,45 @@
+// Each switch case can declare its own local, and a jump into a later case works.
+function pick( key ) {
+	switch ( key ) {
+		case "a":
+			var first = 1;
+			return first;
+		case "b":
+			var second = 2;
+			return second;
+		case "c":
+			var third = 3;
+			var again = third + 1;
+			return again;
+		default:
+			var other = 9;
+			return other;
+	}
+	return 0;
+}
+assert pick( "a" ) == 1;
+assert pick( "b" ) == 2;
+assert pick( "c" ) == 4;
+assert pick( "z" ) == 9;
+
+// break and fall through keep working with locals
+function total( key ) {
+	var sum = 0;
+	switch ( key ) {
+		case "x":
+			var one = 1;
+			sum += one;
+		case "y":
+			var two = 2;
+			sum += two;
+			break;
+		case "w":
+			var four = 4;
+			sum += four;
+	}
+	return sum + 10;
+}
+assert total( "x" ) == 13;
+assert total( "y" ) == 12;
+assert total( "w" ) == 14;
+assert total( "none" ) == 10;
