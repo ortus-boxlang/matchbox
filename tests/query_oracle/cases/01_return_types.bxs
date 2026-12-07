@@ -1,0 +1,45 @@
+// queryExecute return types, and what q.col reads on each.
+function p( label, value ) { println( label & " = " & value ); }
+people = queryNew( "id,name,age,boss", "integer,varchar,integer,varchar", [
+	{ id: 1, name: "Ann", age: 30, boss: "" },
+	{ id: 2, name: "Bob", age: 25, boss: "Ann" },
+	{ id: 3, name: "Cy", age: 41, boss: "Ann" }
+] );
+o = { dbtype: "query" };
+q = queryExecute( "SELECT id, name, age, boss FROM people ORDER BY id", [], o );
+p( "isQuery", isQuery( q ) );
+p( "recordCount", q.recordCount );
+p( "columnList", q.columnList );
+p( "q.name", q.name );
+p( "q.id plus", q.id + 1 );
+p( "q.name[2]", q.name[ 2 ] );
+p( "isArray q.name", isArray( q.name ) );
+p( "q.boss[2]", q.boss[ 2 ] );
+p( "queryExecute().name", queryExecute( "SELECT name FROM people WHERE id = 3", [], o ).name );
+p( "queryExecute().cnt", queryExecute( "SELECT count(*) AS cnt FROM people", [], o ).cnt );
+
+a = queryExecute( "SELECT id, name, age, boss FROM people ORDER BY id", [], { dbtype: "query", returnType: "array" } );
+p( "array isArray", isArray( a ) );
+p( "array len", arrayLen( a ) );
+p( "array first isStruct", isStruct( a[ 1 ] ) );
+p( "array first keys", a[ 1 ].keyList().listSort( "text" ) );
+p( "array row2", a[ 2 ].name & "," & a[ 2 ].age & "," & a[ 2 ].boss );
+p( "array row1 boss null", isNull( a[ 1 ].boss ) );
+e = queryExecute( "SELECT id, name, age, boss FROM people WHERE id = 99", [], { dbtype: "query", returnType: "array" } );
+p( "empty array", arrayLen( e ) );
+
+s = queryExecute( "SELECT id, name, age, boss FROM people ORDER BY id", [], { dbtype: "query", returnType: "struct", columnKey: "name" } );
+p( "struct isStruct", isStruct( s ) );
+p( "struct keys", s.keyList().listSort( "text" ) );
+p( "struct Bob type", isArray( s.Bob ) ? "array" : ( isStruct( s.Bob ) ? "struct" : "other" ) );
+p( "struct Bob len", arrayLen( s.Bob ) );
+p( "struct Bob row", s.Bob[ 1 ].age & "," & s.Bob[ 1 ].id );
+p( "struct row keys", s.Ann[ 1 ].keyList().listSort( "text" ) );
+try { queryExecute( "SELECT id, name, age, boss FROM people", [], { dbtype: "query", returnType: "struct" } ); } catch( any ex ) { p( "struct no columnKey", ex.message ); }
+try { queryExecute( "SELECT id, name, age, boss FROM people", [], { dbtype: "query", returnType: "nope" } ); } catch( any ex ) { p( "bad returnType", ex.message ); }
+try { queryExecute( "SELECT id, name, age, boss FROM people", [], { dbtype: "query", returnType: "struct", columnKey: "zzz" } ); } catch( any ex ) { p( "bad columnKey", ex.message ); }
+s2 = queryExecute( "SELECT id, name, age, boss FROM people ORDER BY id", [], { dbtype: "query", returnType: "struct", columnKey: "boss" } );
+p( "struct dup key keys", s2.keyList().listSort( "text" ) );
+p( "struct dup key len", arrayLen( s2.Ann ) );
+p( "struct dup key names", s2.Ann.map( function( r ) { return r.name; } ).toList() );
+

@@ -1,0 +1,50 @@
+// queryExecute options on a query of queries: maxRows, result, params, cache, and the errors.
+function p( label, value ) { println( label & " = " & value ); }
+function sortedKeys( s ) { return s.keyList().listSort( "text" ); }
+people = queryNew( "id,name,age", "integer,varchar,integer", [
+	{ id: 1, name: "Ann", age: 30 },
+	{ id: 2, name: "Bob", age: 25 },
+	{ id: 3, name: "Cy", age: 41 },
+	{ id: 4, name: "Di", age: 25 }
+] );
+o = { dbtype: "query" };
+
+m = queryExecute( "SELECT id, name FROM people ORDER BY id", [], { dbtype: "query", maxRows: 2 } );
+p( "maxRows", m.recordCount );
+p( "maxRows names", queryColumnData( m, "name" ).toList() );
+m0 = queryExecute( "SELECT id FROM people", [], { dbtype: "query", maxRows: 0 } );
+p( "maxRows 0", m0.recordCount );
+m9 = queryExecute( "SELECT id FROM people", [], { dbtype: "query", maxRows: 99 } );
+p( "maxRows 99", m9.recordCount );
+
+// result
+r = {};
+q = queryExecute( "SELECT id, name FROM people WHERE age = ? ORDER BY id", [ 25 ], { dbtype: "query", result: "r" } );
+// BoxLang reports recordCount 0, an upper or lower case columnList and quoted parameters in sql for a query of queries; those are not compared
+for ( k in [ "cached", "executionTime", "sql", "sqlParameters", "columnList", "recordCount" ] ) { p( "result has " & k, structKeyExists( r, k ) ); }
+p( "result cached", r.cached );
+p( "result sqlParameters", r.sqlParameters.toList() );
+p( "result has executionTime", structKeyExists( r, "executionTime" ) );
+
+// params: positional, named, struct with type
+p( "positional", queryExecute( "SELECT name FROM people WHERE age = ? AND id > ?", [ 25, 2 ], o ).name );
+p( "named", queryExecute( "SELECT name FROM people WHERE id = :id", { id: 3 }, o ).name );
+p( "typed", queryExecute( "SELECT name FROM people WHERE id = :id", { id: { value: 2, type: "integer" } }, o ).name );
+try { queryExecute( "SELECT name FROM people WHERE id = :id", { other: 1 }, o ); } catch( any e ) { p( "missing named", e.type ); }
+try { queryExecute( "SELECT name FROM nowhere", [], o ); } catch( any e ) { p( "missing table", e.type ); }
+try { queryExecute( "SELEKT name FROM people", [], o ); } catch( any e ) { p( "bad sql", e.type ); }
+
+// aggregates and projections
+a = queryExecute( "SELECT count(*) AS cnt, max(age) AS oldest, min(age) AS youngest FROM people", [], o );
+p( "aggregate", a.cnt & "," & a.oldest & "," & a.youngest );
+g = queryExecute( "SELECT age, count(*) AS n FROM people GROUP BY age ORDER BY age", [], o );
+p( "group", queryColumnData( g, "age" ).toList() & "|" & queryColumnData( g, "n" ).toList() );
+p( "alias columnList", queryExecute( "SELECT id AS ident, upper(name) AS shout FROM people", [], o ).columnList );
+
+// cache: the second run is served from the cache
+c1 = {}; c2 = {};
+queryExecute( "SELECT id FROM people", [], { dbtype: "query", cache: true, cacheKey: "oracle-q", cacheTimeout: createTimeSpan( 0, 0, 1, 0 ), result: "c1" } );
+queryExecute( "SELECT id FROM people", [], { dbtype: "query", cache: true, cacheKey: "oracle-q", cacheTimeout: createTimeSpan( 0, 0, 1, 0 ), result: "c2" } );
+p( "cache first cached", c1.cached );
+p( "cache second cached", c2.cached );
+p( "cache keys", sortedKeys( c2 ).listFind( "cacheKey" ) > 0 );

@@ -117,6 +117,12 @@ pub mod op {
     /// Like [`INDEX`], but on a query returns a reference to the column instead of the current row's cell.
     /// Emitted for the base of `q[ "col" ][ n ]`.
     pub const INDEX_REF: u8 = 100;
+    /// Like [`INDEX`], but on a query returns the whole column as an array. Emitted for bracket access as
+    /// the first argument of an `array*` function or `jsonSerialize`, as BoxLang does.
+    pub const INDEX_COLUMN: u8 = 101;
+    /// `op0` = slot of the collection a `for` loop walked. Puts a query back on its first row when the loop
+    /// is left, by running out or by `break`. Does nothing for other collections.
+    pub const ITER_END: u8 = 102;
 }
 
 pub fn opcode_name(op: u8) -> &'static str {
@@ -222,6 +228,8 @@ pub fn opcode_name(op: u8) -> &'static str {
         op::RETHROW => "RETHROW",
         op::MEMBER_REF => "MEMBER_REF",
         op::INDEX_REF => "INDEX_REF",
+        op::INDEX_COLUMN => "INDEX_COLUMN",
+        op::ITER_END => "ITER_END",
         _ => "UNKNOWN",
     }
 }

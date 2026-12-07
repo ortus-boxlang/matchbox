@@ -1,0 +1,6 @@
+closure result = 2:id,name
+closure args = true,true,true,true
+transformer beats returnType = transformer wins
+closure with one argument = 1,2
+unknown transformer = Query transformer 'nobody' not found in this.queryTransformers.
+result set with transformer = true

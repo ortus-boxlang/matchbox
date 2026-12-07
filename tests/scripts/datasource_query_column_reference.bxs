@@ -28,9 +28,14 @@ expect( isNull( q.zzz ), true, "unknown column" );
 expect( q.a[ 2 ], 2, "q.a[ 2 ]" );
 expect( q.b[ 3 ], "z", "q.b[ 3 ]" );
 expect( q[ "a" ][ 3 ], 3, "q[ 'a' ][ 3 ]" );
-var_outOfRange = false;
-try { q.a[ 9 ]; } catch ( any e ) { var_outOfRange = true; }
-expect( var_outOfRange, true, "row out of range throws" );
+// a row the query does not have reads as an empty string, as in BoxLang
+expect( q.a[ 9 ], "", "row out of range" );
+expect( queryNew( "a" ).a, "", "empty query" );
+
+// the whole column goes to array functions in bracket form; the dotted form is the cell
+expect( arrayLen( q[ "a" ] ), 3, "arrayLen( q[ 'a' ] )" );
+expect( arrayLen( q.a ), 1, "arrayLen( q.a )" );
+expect( arrayToList( q[ "b" ] ), "x,y,z", "arrayToList( q[ 'b' ] )" );
 
 // a for loop moves the current row and puts it back
 rows = [];
@@ -40,6 +45,32 @@ for ( r in q ) {
 expect( rows.toList(), "1x1,2y2,3z3", "q.col inside the loop" );
 expect( q.currentRow, 1, "currentRow after the loop" );
 expect( q.a, 1, "q.a after the loop" );
+
+// leaving the loop with break puts the row back too
+for ( r in q ) {
+	if ( q.a == 2 ) break;
+}
+expect( q.currentRow, 1, "currentRow after break" );
+expect( q.a, 1, "q.a after break" );
+
+// return and throw leave the loop too
+function findRow( query ) {
+	for ( r in query ) { if ( query.a == 2 ) return query.a; }
+}
+expect( findRow( q ), 2, "return from the loop" );
+expect( q.currentRow, 1, "currentRow after return" );
+try {
+	for ( r in q ) { if ( q.a == 3 ) throw( "boom" ); }
+} catch ( any e ) {}
+expect( q.currentRow, 1, "currentRow after throw" );
+
+// nested loops over one query give the outer loop its row back
+inner = [];
+for ( r in q ) {
+	for ( s in q ) { inner.append( q.a ); }
+	inner.append( "|" & q.a );
+}
+expect( inner.toList(), "1,2,3,|1,1,2,3,|2,1,2,3,|3", "nested loops" );
 
 // nested access on a different query does not follow this one
 other = queryNew( "a", "integer", [ { a: 10 }, { a: 20 } ] );

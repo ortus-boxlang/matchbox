@@ -1,0 +1,21 @@
+// queryExecute transformer: a closure, a class instance and the returnType it replaces.
+function p( label, value ) { println( label & " = " & value ); }
+people = queryNew( "id,name", "integer,varchar", [ { id: 1, name: "Ann" }, { id: 2, name: "Bob" } ] );
+
+t = queryExecute( "SELECT id, name FROM people ORDER BY id", [], { dbtype: "query", transformer: function( q, meta ) { return q.recordCount & ":" & q.columnList; } } );
+p( "closure result", t );
+
+args = [];
+queryExecute( "SELECT id, name FROM people ORDER BY id", [], { dbtype: "query", transformer: function( q, meta ) { args.append( isQuery( q ) ); args.append( isStruct( meta ) ); args.append( structKeyExists( meta, "recordCount" ) ); args.append( structKeyExists( meta, "columnList" ) ); return 1; } } );
+p( "closure args", args.toList() );
+
+t2 = queryExecute( "SELECT id, name FROM people ORDER BY id", [], { dbtype: "query", returnType: "array", transformer: function( q, meta ) { return "transformer wins"; } } );
+p( "transformer beats returnType", t2 );
+
+t3 = queryExecute( "SELECT id FROM people ORDER BY id", [], { dbtype: "query", transformer: function( q ) { return queryColumnData( q, "id" ); } } );
+p( "closure with one argument", isArray( t3 ) ? t3.toList() : "not an array" );
+
+try { queryExecute( "SELECT id FROM people", [], { dbtype: "query", transformer: "nobody" } ); } catch( any e ) { p( "unknown transformer", e.message ); }
+r = {};
+queryExecute( "SELECT id FROM people", [], { dbtype: "query", result: "r", transformer: function( q ) { return 1; } } );
+p( "result set with transformer", structKeyExists( r, "sql" ) );

@@ -207,6 +207,7 @@ impl VM {
     }
 
     pub(super) fn truncate_scope_stack(&mut self, fiber: usize, length: usize) {
+        self.unwind_query_loops(fiber, length);
         let frame = self.fibers[fiber].frames.last_mut().unwrap();
         frame
             .local_names
