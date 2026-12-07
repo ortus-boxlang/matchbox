@@ -1,0 +1,45 @@
+// Query of queries scalar and aggregate functions: each statement prints its rows, or ERR with the exception type.
+function show( q ) {
+	var rows = [];
+	for ( var r in q ) { rows.append( q.columnArray.map( function( c ) { return r[ c ]; } ).toList( "," ) ); }
+	return q.columnList & " | " & rows.toList( ";" );
+}
+function t( label, sql, params = [] ) {
+	try { println( label & " = " & show( queryExecute( sql, params, { dbtype: "query" } ) ) ); } catch( any e ) { println( label & " ERR " & e.type ); }
+}
+w = queryNew( "id,word,n,x", "integer,varchar,double,double", [
+	{ id: 1, word: "  Hello ", n: -4, x: 2 },
+	{ id: 2, word: "World", n: 9, x: 3 },
+	{ id: 3, word: "box", n: 2.5, x: 0 }
+] );
+t( "abs", "SELECT abs(n) AS v FROM w ORDER BY id" );
+t( "ceiling floor", "SELECT ceiling(n) AS c, floor(n) AS f FROM w ORDER BY id" );
+t( "sqrt", "SELECT sqrt(n) AS v FROM w WHERE id = 2" );
+t( "power", "SELECT power(x, 2) AS v FROM w ORDER BY id" );
+t( "mod", "SELECT mod(9, 4) AS v FROM w WHERE id = 1" );
+t( "exp", "SELECT exp(x) AS v FROM w WHERE id = 3" );
+t( "trig", "SELECT sin(x) AS s, cos(x) AS c, tan(x) AS t FROM w WHERE id = 3" );
+t( "ltrim rtrim trim", "SELECT ltrim(word) AS l, rtrim(word) AS r, trim(word) AS t FROM w WHERE id = 1" );
+t( "lower upper", "SELECT lower(word) AS l, upper(word) AS u FROM w WHERE id = 2" );
+t( "lcase ucase", "SELECT lcase(word) AS l, ucase(word) AS u FROM w WHERE id = 2" );
+t( "length", "SELECT length(word) AS n FROM w ORDER BY id" );
+t( "left right", "SELECT left(word, 2) AS l, right(word, 2) AS r FROM w WHERE id = 2" );
+t( "concat fn", "SELECT concat(word, '!', id) AS v FROM w WHERE id = 2" );
+t( "coalesce", "SELECT coalesce(NULL, NULL, word) AS v FROM w WHERE id = 2" );
+t( "isnull", "SELECT isnull(NULL, 'fallback') AS v FROM w WHERE id = 2" );
+t( "group_concat", "SELECT group_concat(word) AS v FROM w" );
+t( "group_concat sep", "SELECT group_concat(id, '-') AS v FROM w" );
+t( "string_agg", "SELECT string_agg(id, '+') AS v FROM w" );
+t( "sum avg min max", "SELECT sum(n) AS s, avg(n) AS a, min(n) AS lo, max(n) AS hi FROM w" );
+t( "count column", "SELECT count(word) AS n FROM w" );
+t( "nested functions", "SELECT upper(left(trim(word), 3)) AS v FROM w WHERE id = 1" );
+t( "function in where", "SELECT id FROM w WHERE length(word) > 4 ORDER BY id" );
+t( "function in order", "SELECT id FROM w ORDER BY length(word) DESC, id" );
+t( "unknown function", "SELECT nofunction(id) AS v FROM w" );
+t( "not between", "SELECT id FROM w WHERE n NOT BETWEEN 0 AND 5 ORDER BY id" );
+t( "like underscore", "SELECT id FROM w WHERE word LIKE 'bo_' ORDER BY id" );
+t( "like case", "SELECT id FROM w WHERE word LIKE 'WORLD' ORDER BY id" );
+t( "like set", "SELECT id FROM w WHERE word LIKE '[a-c]%' ORDER BY id" );
+t( "in with expression", "SELECT id FROM w WHERE id + 1 IN (2, 4) ORDER BY id" );
+t( "in nulls", "SELECT id FROM w WHERE NULL IN (1, 2)" );
+t( "not in subquery", "SELECT id FROM w WHERE id NOT IN (SELECT id FROM w WHERE n > 5) ORDER BY id" );

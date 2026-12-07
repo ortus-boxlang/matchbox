@@ -1,0 +1,60 @@
+// Query of queries: each statement prints its rows, or ERR with the exception type.
+function show( q ) {
+	if ( !isQuery( q ) ) return "not a query";
+	var rows = [];
+	for ( var r in q ) { rows.append( q.columnArray.map( function( c ) { return r[ c ]; } ).toList( "," ) ); }
+	return q.columnList & " | " & rows.toList( ";" );
+}
+function t( label, sql, params = [] ) {
+	try { println( label & " = " & show( queryExecute( sql, params, { dbtype: "query" } ) ) ); } catch( any e ) { println( label & " ERR " & e.type ); }
+}
+emp = queryNew( "id,name,dept,salary", "integer,varchar,varchar,double", [
+	{ id: 1, name: "Ann", dept: "eng", salary: 100 },
+	{ id: 2, name: "Bob", dept: "eng", salary: 80 },
+	{ id: 3, name: "Cy", dept: "ops", salary: 70 },
+	{ id: 4, name: "Di", dept: "ops", salary: 90 },
+	{ id: 5, name: "Ed", dept: "hr", salary: 60 }
+] );
+dept = queryNew( "code,title", "varchar,varchar", [ { code: "eng", title: "Engineering" }, { code: "ops", title: "Operations" } ] );
+t( "star", "SELECT * FROM emp ORDER BY id" );
+t( "star limit", "SELECT * FROM emp ORDER BY id LIMIT 2" );
+t( "qualified star", "SELECT e.* FROM emp e ORDER BY e.id" );
+t( "star and column", "SELECT *, salary * 2 AS double FROM emp ORDER BY id" );
+t( "in list", "SELECT id FROM emp WHERE id IN (1, 3, 5) ORDER BY id" );
+t( "not in list", "SELECT id FROM emp WHERE id NOT IN (1, 3, 5) ORDER BY id" );
+t( "in strings", "SELECT id FROM emp WHERE dept IN ('eng', 'hr') ORDER BY id" );
+t( "in params", "SELECT id FROM emp WHERE id IN (?, ?) ORDER BY id", [ 2, 4 ] );
+t( "in list param", "SELECT id FROM emp WHERE id IN (?) ORDER BY id", [ { value: [ 1, 2 ], list: true } ] );
+t( "in subquery", "SELECT id FROM emp WHERE dept IN (SELECT code FROM dept) ORDER BY id" );
+t( "between", "SELECT id FROM emp WHERE salary BETWEEN 70 AND 90 ORDER BY id" );
+t( "like", "SELECT name FROM emp WHERE name LIKE '%y' ORDER BY id" );
+t( "not like", "SELECT name FROM emp WHERE name NOT LIKE '%y' ORDER BY id" );
+t( "is null", "SELECT id FROM emp WHERE name IS NOT NULL ORDER BY id" );
+t( "and or", "SELECT id FROM emp WHERE ( dept = 'eng' OR dept = 'hr' ) AND salary > 60 ORDER BY id" );
+t( "case", "SELECT id, CASE WHEN salary >= 90 THEN 'high' ELSE 'low' END AS band FROM emp ORDER BY id" );
+t( "distinct", "SELECT DISTINCT dept FROM emp ORDER BY dept" );
+t( "count star", "SELECT COUNT(*) AS n FROM emp" );
+t( "aggregates", "SELECT SUM(salary) AS s, AVG(salary) AS a, MIN(salary) AS lo, MAX(salary) AS hi FROM emp" );
+t( "group by", "SELECT dept, COUNT(*) AS n, SUM(salary) AS total FROM emp GROUP BY dept ORDER BY dept" );
+t( "having", "SELECT dept, COUNT(*) AS n FROM emp GROUP BY dept HAVING COUNT(*) > 1 ORDER BY dept" );
+t( "order desc", "SELECT name FROM emp ORDER BY salary DESC" );
+t( "order two", "SELECT name FROM emp ORDER BY dept, salary DESC" );
+t( "limit offset", "SELECT id FROM emp ORDER BY id LIMIT 2 OFFSET 1" );
+t( "alias", "SELECT name AS n, salary AS pay FROM emp WHERE id = 1" );
+t( "arithmetic", "SELECT id, salary + 5 AS up, salary / 2 AS half, salary % 7 AS m FROM emp WHERE id < 3 ORDER BY id" );
+t( "concat", "SELECT name || '-' || dept AS tag FROM emp WHERE id = 1" );
+t( "functions", "SELECT UPPER(name) AS u, LOWER(name) AS l, LENGTH(name) AS n, SUBSTRING(name, 1, 1) AS s FROM emp WHERE id = 1" );
+t( "coalesce", "SELECT COALESCE(NULL, name) AS v FROM emp WHERE id = 1" );
+t( "inner join", "SELECT e.name, d.title FROM emp e INNER JOIN dept d ON e.dept = d.code ORDER BY e.id" );
+t( "left join", "SELECT e.name, d.title FROM emp e LEFT JOIN dept d ON e.dept = d.code ORDER BY e.id" );
+t( "join star", "SELECT * FROM emp e INNER JOIN dept d ON e.dept = d.code WHERE e.id = 1" );
+t( "cross join", "SELECT COUNT(*) AS n FROM emp, dept" );
+t( "subquery from", "SELECT x.dept, x.n FROM ( SELECT dept, COUNT(*) AS n FROM emp GROUP BY dept ) x ORDER BY x.dept" );
+t( "union", "SELECT name FROM emp WHERE id = 1 UNION SELECT title FROM dept WHERE code = 'eng'" );
+t( "union all", "SELECT dept FROM emp WHERE id < 3 UNION ALL SELECT dept FROM emp WHERE id < 3" );
+t( "named param", "SELECT name FROM emp WHERE id = :id", { id: 3 } );
+t( "positional param", "SELECT name FROM emp WHERE salary > ? AND dept = ?", [ 60, "ops" ] );
+t( "empty result", "SELECT id FROM emp WHERE id = 99" );
+t( "unknown column", "SELECT nope FROM emp" );
+t( "unknown table", "SELECT id FROM nowhere" );
+t( "bad sql", "SELEKT id FROM emp" );

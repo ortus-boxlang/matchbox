@@ -1012,6 +1012,25 @@ pub enum Expression {
         expr: Box<Expression>,
         negated: bool,
     },
+    /// `expr [NOT] IN ( a, b, ... )`.
+    InList {
+        expr: Box<Expression>,
+        list: Vec<Expression>,
+        negated: bool,
+    },
+    /// `expr [NOT] IN ( SELECT ... )`.
+    InSubquery {
+        expr: Box<Expression>,
+        query: Box<Query>,
+        negated: bool,
+    },
+    /// `expr [NOT] BETWEEN low AND high`.
+    Between {
+        expr: Box<Expression>,
+        low: Box<Expression>,
+        high: Box<Expression>,
+        negated: bool,
+    },
 }
 
 impl Expression {
@@ -1042,6 +1061,21 @@ impl Expression {
             Expression::Binary { left, right, .. } => {
                 left.walk(f);
                 right.walk(f);
+            }
+            Expression::InList { expr, list, .. } => {
+                expr.walk(f);
+                for item in list {
+                    item.walk(f);
+                }
+            }
+            Expression::InSubquery { expr, query, .. } => {
+                expr.walk(f);
+                query.walk(f);
+            }
+            Expression::Between { expr, low, high, .. } => {
+                expr.walk(f);
+                low.walk(f);
+                high.walk(f);
             }
             _ => {}
         }
@@ -1223,6 +1257,21 @@ impl SourceColumnPlanner {
             Expression::Binary { left, right, .. } => {
                 self.collect_expr(left, usage, bindings);
                 self.collect_expr(right, usage, bindings);
+            }
+            Expression::InList { expr, list, .. } => {
+                self.collect_expr(expr, usage, bindings);
+                for item in list {
+                    self.collect_expr(item, usage, bindings);
+                }
+            }
+            Expression::InSubquery { expr, query, .. } => {
+                self.collect_expr(expr, usage, bindings);
+                self.collect_query(query);
+            }
+            Expression::Between { expr, low, high, .. } => {
+                self.collect_expr(expr, usage, bindings);
+                self.collect_expr(low, usage, bindings);
+                self.collect_expr(high, usage, bindings);
             }
             Expression::String(_)
             | Expression::Number(_)
@@ -1589,7 +1638,12 @@ impl<'a> Parser<'a> {
             && self.peek_kind_n(1) == Some(TokenKind::Dot)
             && self.peek_kind_n(2) == Some(TokenKind::Asterisk)
         {
-            let path = self.parse_path()?;
+            // `alias.*`: the path stops before the dot that is followed by the star.
+            let mut path = vec![self.expect_identifier_string()?];
+            while self.peek_is(TokenKind::Dot) && self.peek_kind_n(1) == Some(TokenKind::Identifier) {
+                self.pos += 1;
+                path.push(self.expect_identifier_string()?);
+            }
             self.expect_kind(TokenKind::Dot)?;
             self.expect_kind(TokenKind::Asterisk)?;
             Expression::QualifiedStar(path)
@@ -1690,6 +1744,61 @@ impl<'a> Parser<'a> {
                     left = Expression::IsNull {
                         expr: Box::new(left),
                         negated,
+                    };
+                    continue;
+                }
+                self.pos = save;
+            }
+
+            // `[NOT] IN ( ... )`, `[NOT] BETWEEN a AND b` and `NOT LIKE`, at the precedence of the comparisons.
+            if 3 >= min_prec {
+                let save = self.pos;
+                let negated = self.peek_is(TokenKind::Not)
+                    && matches!(self.peek_kind_n(1), Some(TokenKind::In | TokenKind::Between | TokenKind::Like));
+                if negated {
+                    self.pos += 1;
+                }
+                if self.consume_if(TokenKind::In) {
+                    self.expect_kind(TokenKind::LeftParen)?;
+                    if self.peek_is(TokenKind::Select) {
+                        let query = self.parse_query_inner()?;
+                        self.expect_kind(TokenKind::RightParen)?;
+                        left = Expression::InSubquery { expr: Box::new(left), query: Box::new(query), negated };
+                    } else {
+                        let mut list = Vec::new();
+                        loop {
+                            list.push(self.parse_expression()?);
+                            if self.consume_if(TokenKind::Comma) {
+                                continue;
+                            }
+                            self.expect_kind(TokenKind::RightParen)?;
+                            break;
+                        }
+                        left = Expression::InList { expr: Box::new(left), list, negated };
+                    }
+                    continue;
+                }
+                if self.consume_if(TokenKind::Between) {
+                    let low = self.parse_binary_expression(4)?;
+                    self.expect_kind(TokenKind::And)?;
+                    let high = self.parse_binary_expression(4)?;
+                    left = Expression::Between {
+                        expr: Box::new(left),
+                        low: Box::new(low),
+                        high: Box::new(high),
+                        negated,
+                    };
+                    continue;
+                }
+                if negated && self.consume_if(TokenKind::Like) {
+                    let pattern = self.parse_binary_expression(4)?;
+                    left = Expression::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(Expression::Binary {
+                            left: Box::new(left),
+                            op: BinaryOp::Like,
+                            right: Box::new(pattern),
+                        }),
                     };
                     continue;
                 }
@@ -1845,6 +1954,10 @@ impl<'a> Parser<'a> {
                 "subquery".to_string(),
             ]))));
         }
+        // `left( s, n )` and `right( s, n )` are functions where `LEFT` and `RIGHT` would otherwise open a join.
+        if (self.peek_is(TokenKind::Left) || self.peek_is(TokenKind::Right)) && self.peek_kind_n(1) == Some(TokenKind::LeftParen) {
+            return Ok(Expression::Identifier(vec![self.consume_raw_text()?]));
+        }
         if self.peek_is(TokenKind::Identifier) {
             let path = self.parse_path()?;
             if self.peek_is(TokenKind::LeftParen) {
@@ -1876,7 +1989,7 @@ impl<'a> Parser<'a> {
             TokenKind::Asterisk => Some((5, BinaryOp::Mul)),
             TokenKind::Slash => Some((5, BinaryOp::Div)),
             TokenKind::Percent => Some((5, BinaryOp::Mod)),
-            TokenKind::Ampersand => Some((6, BinaryOp::Concat)),
+            TokenKind::Ampersand | TokenKind::PipePipe => Some((6, BinaryOp::Concat)),
             TokenKind::Caret => Some((7, BinaryOp::Pow)),
             _ => None,
         }
@@ -2234,6 +2347,25 @@ fn bind_expression(
             expr: Box::new(bind_expression(expr, params, positional)?),
             negated: *negated,
         },
+        Expression::InList { expr, list, negated } => Expression::InList {
+            expr: Box::new(bind_expression(expr, params, positional)?),
+            list: list
+                .iter()
+                .map(|item| bind_expression(item, params, positional))
+                .collect::<Result<Vec<_>, _>>()?,
+            negated: *negated,
+        },
+        Expression::InSubquery { expr, query, negated } => Expression::InSubquery {
+            expr: Box::new(bind_expression(expr, params, positional)?),
+            query: Box::new(bind_query(query, params, positional)?),
+            negated: *negated,
+        },
+        Expression::Between { expr, low, high, negated } => Expression::Between {
+            expr: Box::new(bind_expression(expr, params, positional)?),
+            low: Box::new(bind_expression(low, params, positional)?),
+            high: Box::new(bind_expression(high, params, positional)?),
+            negated: *negated,
+        },
         Expression::Identifier(parts) => Expression::Identifier(parts.clone()),
         Expression::String(s) => Expression::String(s.clone()),
         Expression::Number(n) => Expression::Number(n.clone()),
@@ -2477,7 +2609,11 @@ impl<'a> QueryExecutor<'a> {
 
     fn execute_select(&self, select: &SelectStatement) -> Result<QueryResult, ExecutionError> {
         let source_column_plan = SourceColumnDependencyPlan::for_select(select);
-        let mut rows = self.resolve_from(&select.from, &source_column_plan)?;
+        let table = self.resolve_from(&select.from, &source_column_plan)?;
+        // `*` and `alias.*` become the columns they stand for, in the order of the sources.
+        let expanded = expand_star_projection(select, &table);
+        let select = expanded.as_ref().unwrap_or(select);
+        let mut rows = table.rows;
 
         if let Some(expr) = &select.where_clause {
             rows.retain(|row| self.eval_truthy(expr, row, None).unwrap_or(false));
@@ -2494,6 +2630,9 @@ impl<'a> QueryExecutor<'a> {
                 .map(|expr| contains_aggregate(expr))
                 .unwrap_or(false);
 
+        // `ORDER BY` a column the select list does not have sorts the rows before they are projected.
+        let sorted_by_source = !grouped && !select.distinct && !select.order_by.is_empty() && self.sort_rows_by_source(select, &mut rows);
+
         let mut output_rows = if grouped {
             self.execute_grouped(select, &rows)?
         } else {
@@ -2504,7 +2643,7 @@ impl<'a> QueryExecutor<'a> {
             dedupe_rows(&mut output_rows.rows);
         }
 
-        if !select.order_by.is_empty() {
+        if !select.order_by.is_empty() && !sorted_by_source {
             self.apply_order_by(select, &mut output_rows)?;
         }
 
@@ -2546,6 +2685,10 @@ impl<'a> QueryExecutor<'a> {
                 columns = self.projection_columns(select, row)?;
             }
             out_rows.push(out_row);
+        }
+        // A query that matched nothing still has its columns.
+        if columns.is_empty() {
+            columns = self.projection_columns(select, &ResolvedRow::default())?;
         }
         Ok(QueryResult {
             columns,
@@ -2669,6 +2812,49 @@ impl<'a> QueryExecutor<'a> {
         Ok(columns)
     }
 
+    /// Sorts the source rows by the `ORDER BY` of `select` when its items name columns the select list does
+    /// not have. Returns whether it did; when every item names a column of the result, the result is sorted
+    /// instead (by [`Self::apply_order_by`]).
+    fn sort_rows_by_source(&self, select: &SelectStatement, rows: &mut [ResolvedRow]) -> bool {
+        let Some(first) = rows.first() else { return false };
+        let output_names: Vec<String> = select
+            .projection
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| item.alias.clone().unwrap_or_else(|| projection_name(&item.expr, idx)))
+            .collect();
+        let in_output = |expr: &Expression| match expr {
+            Expression::Number(_) => true,
+            Expression::Identifier(path) if path.len() == 1 => output_names.iter().any(|name| name.eq_ignore_ascii_case(&path[0])),
+            _ => false,
+        };
+        if select.order_by.iter().all(|item| in_output(&item.expr)) {
+            return false;
+        }
+        // Every item must be readable from a source row, or the output sort keeps its old behavior.
+        if select.order_by.iter().any(|item| !in_output(&item.expr) && self.eval(&item.expr, first, None).is_err()) {
+            return false;
+        }
+        rows.sort_by(|a, b| {
+            for item in &select.order_by {
+                let (left, right) = if in_output(&item.expr) {
+                    (SqlValue::Null, SqlValue::Null)
+                } else {
+                    (
+                        self.eval(&item.expr, a, None).unwrap_or(SqlValue::Null),
+                        self.eval(&item.expr, b, None).unwrap_or(SqlValue::Null),
+                    )
+                };
+                let ord = compare_sql_values(&left, &right).unwrap_or(Ordering::Equal);
+                if ord != Ordering::Equal {
+                    return if item.descending { ord.reverse() } else { ord };
+                }
+            }
+            Ordering::Equal
+        });
+        true
+    }
+
     fn apply_order_by(
         &self,
         select: &SelectStatement,
@@ -2695,9 +2881,13 @@ impl<'a> QueryExecutor<'a> {
         &self,
         from: &[TableRef],
         source_column_plan: &SourceColumnDependencyPlan,
-    ) -> Result<Vec<ResolvedRow>, ExecutionError> {
+    ) -> Result<ResolvedTable, ExecutionError> {
         if from.is_empty() {
-            return Ok(vec![ResolvedRow::default()]);
+            return Ok(ResolvedTable {
+                columns: Vec::new(),
+                lookup: Arc::new(HashMap::new()),
+                rows: vec![ResolvedRow::default()],
+            });
         }
 
         let mut current = self.resolve_table_ref(&from[0], source_column_plan)?;
@@ -2705,7 +2895,7 @@ impl<'a> QueryExecutor<'a> {
             let next = self.resolve_table_ref(table, source_column_plan)?;
             current = cross_join(&current, &next, None)?;
         }
-        Ok(current.rows)
+        Ok(current)
     }
 
     fn resolve_table_ref(
@@ -2805,6 +2995,32 @@ impl<'a> QueryExecutor<'a> {
             Expression::FunctionCall { name, args } => {
                 self.eval_function(name, args, row, group_rows)
             }
+            Expression::InList { expr, list, negated } => {
+                let value = self.eval(expr, row, group_rows)?;
+                let mut found = false;
+                for item in list {
+                    let candidate = self.eval(item, row, group_rows)?;
+                    if sql_equals(&value, &candidate) {
+                        found = true;
+                        break;
+                    }
+                }
+                Ok(SqlValue::Bool(found != *negated))
+            }
+            Expression::InSubquery { expr, query, negated } => {
+                let value = self.eval(expr, row, group_rows)?;
+                let result = self.execute(query)?;
+                let found = result.rows.iter().any(|candidate| candidate.first().is_some_and(|candidate| sql_equals(&value, candidate)));
+                Ok(SqlValue::Bool(found != *negated))
+            }
+            Expression::Between { expr, low, high, negated } => {
+                let value = self.eval(expr, row, group_rows)?;
+                let low = self.eval(low, row, group_rows)?;
+                let high = self.eval(high, row, group_rows)?;
+                let inside = compare_sql_values(&value, &low).is_some_and(|order| order != Ordering::Less)
+                    && compare_sql_values(&value, &high).is_some_and(|order| order != Ordering::Greater);
+                Ok(SqlValue::Bool(inside != *negated))
+            }
             Expression::Subquery(query) => {
                 let result = self.execute(query)?;
                 if result.rows.len() == 1 && result.rows[0].len() == 1 {
@@ -2890,23 +3106,107 @@ impl<'a> QueryExecutor<'a> {
                         SqlValue::Float(total / count)
                     });
                 }
+                "group_concat" | "string_agg" => {
+                    if args.is_empty() {
+                        return Err(self.error(format!("{fname}() needs an argument"), None));
+                    }
+                    let separator = match args.get(1) {
+                        Some(separator) => sql_to_string(&self.eval(separator, row, None)?),
+                        None => ",".to_string(),
+                    };
+                    let mut parts = Vec::new();
+                    for r in group_rows {
+                        let value = self.eval(&args[0], r, None)?;
+                        if !matches!(value, SqlValue::Null) {
+                            parts.push(sql_to_string(&value));
+                        }
+                    }
+                    return Ok(if parts.is_empty() { SqlValue::Null } else { SqlValue::Text(parts.join(&separator)) });
+                }
                 _ => {}
             }
         }
 
+        let arg = |index: usize| -> Result<SqlValue, ExecutionError> {
+            match args.get(index) {
+                Some(expr) => self.eval(expr, row, None),
+                None => Err(self.error(format!("{fname}() is missing argument {}", index + 1), None)),
+            }
+        };
+        // A numeric function of one argument; null stays null.
+        let unary_number = |op: fn(f64) -> f64| -> Result<SqlValue, ExecutionError> {
+            let value = arg(0)?;
+            if matches!(value, SqlValue::Null) {
+                return Ok(SqlValue::Null);
+            }
+            let number = sql_as_f64(&value).ok_or_else(|| self.error(format!("{fname}() expected a number"), None))?;
+            Ok(SqlValue::Float(op(number)))
+        };
+        // A text function of one argument; null stays null.
+        let unary_text = |op: fn(&str) -> String| -> Result<SqlValue, ExecutionError> {
+            let value = arg(0)?;
+            if matches!(value, SqlValue::Null) {
+                return Ok(SqlValue::Null);
+            }
+            Ok(SqlValue::Text(op(&sql_to_string(&value))))
+        };
         match fname.as_str() {
-            "lower" => {
-                let value = self.eval(&args[0], row, None)?;
-                Ok(SqlValue::Text(sql_to_string(&value).to_lowercase()))
+            "lower" | "lcase" => unary_text(|text| text.to_lowercase()),
+            "upper" | "ucase" => unary_text(|text| text.to_uppercase()),
+            "trim" => unary_text(|text| text.trim().to_string()),
+            "ltrim" => unary_text(|text| text.trim_start().to_string()),
+            "rtrim" => unary_text(|text| text.trim_end().to_string()),
+            "length" => {
+                let value = arg(0)?;
+                Ok(if matches!(value, SqlValue::Null) { SqlValue::Null } else { SqlValue::Int(sql_to_string(&value).chars().count() as i64) })
             }
-            "upper" => {
-                let value = self.eval(&args[0], row, None)?;
-                Ok(SqlValue::Text(sql_to_string(&value).to_uppercase()))
+            "left" | "right" => {
+                let value = arg(0)?;
+                let count = sql_as_f64(&arg(1)?).unwrap_or(0.0).max(0.0) as usize;
+                if matches!(value, SqlValue::Null) {
+                    return Ok(SqlValue::Null);
+                }
+                let chars: Vec<char> = sql_to_string(&value).chars().collect();
+                let count = count.min(chars.len());
+                let part: String = if fname == "left" { chars[..count].iter().collect() } else { chars[chars.len() - count..].iter().collect() };
+                Ok(SqlValue::Text(part))
             }
-            "trim" => {
-                let value = self.eval(&args[0], row, None)?;
-                Ok(SqlValue::Text(sql_to_string(&value).trim().to_string()))
+            "concat" => {
+                let mut joined = String::new();
+                for index in 0..args.len() {
+                    let value = arg(index)?;
+                    if !matches!(value, SqlValue::Null) {
+                        joined.push_str(&sql_to_string(&value));
+                    }
+                }
+                Ok(SqlValue::Text(joined))
             }
+            "coalesce" => {
+                for index in 0..args.len() {
+                    let value = arg(index)?;
+                    if !matches!(value, SqlValue::Null) {
+                        return Ok(value);
+                    }
+                }
+                Ok(SqlValue::Null)
+            }
+            "isnull" => {
+                let value = arg(0)?;
+                if matches!(value, SqlValue::Null) { arg(1) } else { Ok(value) }
+            }
+            "abs" => unary_number(f64::abs),
+            "ceiling" => unary_number(f64::ceil),
+            "floor" => unary_number(f64::floor),
+            "sqrt" => unary_number(f64::sqrt),
+            "exp" => unary_number(f64::exp),
+            "sin" => unary_number(f64::sin),
+            "cos" => unary_number(f64::cos),
+            "tan" => unary_number(f64::tan),
+            "asin" => unary_number(f64::asin),
+            "acos" => unary_number(f64::acos),
+            "atan" => unary_number(f64::atan),
+            "mod" => eval_binary(arg(0)?, &BinaryOp::Mod, arg(1)?),
+            "power" => eval_binary(arg(0)?, &BinaryOp::Pow, arg(1)?),
             "count" => Ok(SqlValue::Int(1)),
             _ => Err(self.error(format!("unsupported QoQ function '{}'", fname), None)),
         }
@@ -3266,6 +3566,46 @@ fn aggregate_output_type(op: StreamingAggregate, value: &SqlValue) -> QueryColum
     }
 }
 
+/// `select` with `*` and `alias.*` replaced by the columns of the resolved sources, or `None` when it has none.
+fn expand_star_projection(select: &SelectStatement, table: &ResolvedTable) -> Option<SelectStatement> {
+    let has_star = select
+        .projection
+        .iter()
+        .any(|item| matches!(item.expr, Expression::Star | Expression::QualifiedStar(_)));
+    if !has_star {
+        return None;
+    }
+    // The qualifier of each column: the key `alias.column` of the lookup that points at it.
+    let mut qualifiers: HashMap<usize, String> = HashMap::new();
+    for (key, index) in table.lookup.iter() {
+        if let Some((alias, _)) = key.rsplit_once('.') {
+            qualifiers.insert(*index, alias.to_string());
+        }
+    }
+    let column_item = |index: usize| {
+        let name = table.columns[index].name.clone();
+        let path = match qualifiers.get(&index) {
+            Some(alias) => vec![alias.clone(), name],
+            None => vec![name],
+        };
+        SelectItem { expr: Expression::Identifier(path), alias: None }
+    };
+    let mut projection = Vec::new();
+    for item in &select.projection {
+        match &item.expr {
+            Expression::Star => projection.extend((0..table.columns.len()).map(column_item)),
+            Expression::QualifiedStar(path) => {
+                let alias = identifier_path(path).to_lowercase();
+                projection.extend(
+                    (0..table.columns.len()).filter(|index| qualifiers.get(index).is_some_and(|q| q.eq_ignore_ascii_case(&alias))).map(column_item),
+                );
+            }
+            _ => projection.push(item.clone()),
+        }
+    }
+    Some(SelectStatement { projection, ..select.clone() })
+}
+
 fn resolve_result_order_specs(
     select: &SelectStatement,
     columns: &[QueryColumn],
@@ -3332,6 +3672,47 @@ fn compare_sql_values(left: &SqlValue, right: &SqlValue) -> Option<Ordering> {
     }
 }
 
+/// SQL `LIKE`: `%` matches any run of characters, `_` one character, `[abc]` and `[^abc]` a set. The match is
+/// case-insensitive and covers the whole text, as in BoxLang.
+fn like_matches(text: &str, pattern: &str) -> bool {
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
+    like_from(&text, &pattern)
+}
+
+/// Matches `pattern` against `text` from their starts, trying each length for a `%`.
+fn like_from(text: &[char], pattern: &[char]) -> bool {
+    match pattern.first() {
+        None => text.is_empty(),
+        Some('%') => (0..=text.len()).any(|skip| like_from(&text[skip..], &pattern[1..])),
+        Some('_') => !text.is_empty() && like_from(&text[1..], &pattern[1..]),
+        Some('[') => {
+            let Some(close) = pattern.iter().skip(1).position(|c| *c == ']').map(|index| index + 1) else {
+                return !text.is_empty() && text[0] == '[' && like_from(&text[1..], &pattern[1..]);
+            };
+            let set = &pattern[1..close];
+            let (negated, set) = match set.first() {
+                Some('^') => (true, &set[1..]),
+                _ => (false, set),
+            };
+            let Some(first) = text.first() else { return false };
+            let mut inside = false;
+            let mut index = 0;
+            while index < set.len() {
+                if index + 2 < set.len() && set[index + 1] == '-' {
+                    inside |= set[index] <= *first && *first <= set[index + 2];
+                    index += 3;
+                } else {
+                    inside |= set[index] == *first;
+                    index += 1;
+                }
+            }
+            inside != negated && like_from(&text[1..], &pattern[close + 1..])
+        }
+        Some(literal) => text.first() == Some(literal) && like_from(&text[1..], &pattern[1..]),
+    }
+}
+
 fn eval_binary(left: SqlValue, op: &BinaryOp, right: SqlValue) -> Result<SqlValue, ExecutionError> {
     Ok(match op {
         BinaryOp::Or => SqlValue::Bool(is_truthy(&left) || is_truthy(&right)),
@@ -3350,7 +3731,7 @@ fn eval_binary(left: SqlValue, op: &BinaryOp, right: SqlValue) -> Result<SqlValu
         BinaryOp::Gte => {
             SqlValue::Bool(compare_sql_values(&left, &right).is_some_and(|o| o != Ordering::Less))
         }
-        BinaryOp::Like => SqlValue::Bool(sql_to_string(&left).contains(&sql_to_string(&right))),
+        BinaryOp::Like => SqlValue::Bool(like_matches(&sql_to_string(&left), &sql_to_string(&right))),
         BinaryOp::Contains => SqlValue::Bool(sql_to_string(&left).contains(&sql_to_string(&right))),
         BinaryOp::InstanceOf => {
             SqlValue::Bool(sql_to_string(&left).eq_ignore_ascii_case(&sql_to_string(&right)))
@@ -3497,6 +3878,11 @@ fn contains_aggregate(expr: &Expression) -> bool {
         Expression::Unary { expr, .. }
         | Expression::Paren(expr)
         | Expression::IsNull { expr, .. } => contains_aggregate(expr),
+        Expression::InList { expr, list, .. } => contains_aggregate(expr) || list.iter().any(contains_aggregate),
+        Expression::InSubquery { expr, .. } => contains_aggregate(expr),
+        Expression::Between { expr, low, high, .. } => {
+            contains_aggregate(expr) || contains_aggregate(low) || contains_aggregate(high)
+        }
         Expression::Case {
             branches,
             else_expr,
@@ -3513,7 +3899,7 @@ fn contains_aggregate(expr: &Expression) -> bool {
 fn is_aggregate_name(name: &[String]) -> bool {
     matches!(
         name.last().map(|s| s.to_lowercase()).as_deref(),
-        Some("count" | "sum" | "min" | "max" | "avg")
+        Some("count" | "sum" | "min" | "max" | "avg" | "group_concat" | "string_agg")
     )
 }
 

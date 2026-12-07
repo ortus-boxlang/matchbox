@@ -3264,7 +3264,7 @@ impl VM {
                     "some" => "arraysome",
                     "none" => "arraynone",
                     "findnocase" => "arrayfindnocase",
-                    "join" => "arraytolist",
+                    "join" | "tolist" => "arraytolist",
                     "isdefined" => "arrayindexexists",
                     _ => "",
                 };
