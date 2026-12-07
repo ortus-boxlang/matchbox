@@ -586,6 +586,7 @@ pub struct VM {
     native_exception_depth: usize,
     native_callback_exception: Option<(String, Rc<gc::RootedValue>)>,
     /// The `for ( row in query )` loops that are running, innermost last; see [`QueryLoop`].
+    #[cfg(not(target_arch = "wasm32"))]
     query_loops: Vec<QueryLoop>,
     function_events: HashMap<usize, BxValue>,
     automatic_event_depth: usize,
@@ -2774,6 +2775,7 @@ impl VM {
             gc_suspended: false,
             native_exception_depth: 0,
             native_callback_exception: None,
+            #[cfg(not(target_arch = "wasm32"))]
             query_loops: Vec::new(),
             function_events: HashMap::new(),
             automatic_event_depth: 0,
@@ -3139,6 +3141,32 @@ impl VM {
         }
     }
 
+    /// The value of an unscoped name inside a `for` loop over a query, as BoxLang resolves it: the column of
+    /// that name in the current row, or `currentRow`, `recordCount`, `columnList` and `columnArray`. The innermost
+    /// loop whose query has the name wins. `None` when no running loop has it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn query_loop_value(&mut self, name: &str) -> Option<BxValue> {
+        for index in (0..self.query_loops.len()).rev() {
+            let query = self.query_loops[index].query;
+            let method = match name.to_ascii_lowercase().as_str() {
+                "currentrow" => Some("currentrow"),
+                "recordcount" => Some("recordcount"),
+                "columnlist" => Some("columnlist"),
+                "columnarray" | "columnnames" => Some("columnarray"),
+                _ => None,
+            };
+            if let Some(method) = method {
+                return BxVM::native_object_call_method(self, query, method, &[]).ok();
+            }
+            let column = BxValue::new_ptr(self.string_new(name.to_string()));
+            let exists = BxVM::native_object_call_method(self, query, "columnexists", &[column]).ok()?;
+            if exists.as_bool() {
+                return BxVM::native_object_call_method(self, query, "cell", &[column]).ok();
+            }
+        }
+        None
+    }
+
     /// Registers a `for` loop over `collection` (at absolute stack index `slot`) when it is a query.
     #[cfg(not(target_arch = "wasm32"))]
     fn begin_query_loop(&mut self, fiber_idx: usize, slot: usize, collection: BxValue) {
@@ -3266,6 +3294,25 @@ impl VM {
                     "findnocase" => "arrayfindnocase",
                     "join" | "tolist" => "arraytolist",
                     "isdefined" => "arrayindexexists",
+                    _ => "",
+                };
+                if !bif.is_empty() {
+                    return Some(bif.to_string());
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(self.heap.get(id), GcObject::NativeObject(object) if object.borrow().query_columns().is_some()) {
+                // The functional members of a query are its query functions.
+                let bif = match name.as_str() {
+                    "each" => "queryeach",
+                    "every" => "queryevery",
+                    "filter" => "queryfilter",
+                    "map" => "querymap",
+                    "reduce" => "queryreduce",
+                    "some" => "querysome",
+                    "none" => "querynone",
+                    "tojson" => "serializejson",
+                    "sort" => "querysort",
                     _ => "",
                 };
                 if !bif.is_empty() {
@@ -5832,8 +5879,19 @@ impl VM {
                 // --- Global / Scope Opcodes ---
                 op::GET_GLOBAL => {
                     let idx = op0;
+                    // Inside a loop over a query an unscoped name may be one of its columns.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !self.query_loops.is_empty() {
+                        let name_id = self.read_intern_id(fiber_idx, idx as usize)?;
+                        let name = self.interner.resolve(name_id).to_string();
+                        if let Some(value) = self.query_loop_value(&name) {
+                            self.fibers[fiber_idx].stack.push(value);
+                            flush_ip!();
+                            continue 'quantum;
+                        }
+                    }
                     let ic = {
-                        let frame = fiber.frames.last().unwrap();
+                        let frame = self.fibers[fiber_idx].frames.last().unwrap();
                         let chunk = frame.chunk.borrow();
                         chunk.cache_get(ip_at_start)
                     };
@@ -5842,7 +5900,7 @@ impl VM {
                         && namespace == self.global_namespace
                     {
                         let val = self.global_values[index];
-                        fiber.stack.push(val);
+                        self.fibers[fiber_idx].stack.push(val);
                     } else {
                         let name_id = self.read_intern_id(fiber_idx, idx as usize)?;
                         if let Some(&global_idx) = self.global_names.get(&name_id) {
@@ -5953,6 +6011,12 @@ impl VM {
                     let name_id = self.read_intern_id(fiber_idx, idx as usize)?;
                     let name = self.interner.resolve(name_id).to_string().to_lowercase();
                     let val = self.private_value(fiber_idx, &name);
+                    // Inside a loop over a query an unscoped name may be one of its columns.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let val = match val {
+                        None if !self.query_loops.is_empty() => self.query_loop_value(&name),
+                        other => other,
+                    };
 
                     if let Some(v) = val {
                         self.fibers[fiber_idx].stack.push(v);
@@ -9321,6 +9385,13 @@ impl VM {
                         if !stored.is_null() {
                             self.fibers[fiber_idx].stack[receiver_idx] = stored;
                             return self.execute_call(fiber_idx, arg_count, names);
+                        }
+                    }
+                    // `query.filter( fn )` and the other functional members run the query function.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if obj.borrow().query_columns().is_some() {
+                        if let Some(bif_name) = self.resolve_member_method(&receiver_val, &name) {
+                            return self.execute_bif_call(fiber_idx, bif_name, arg_count, receiver_val);
                         }
                     }
                     let mut args = Vec::with_capacity(arg_count);

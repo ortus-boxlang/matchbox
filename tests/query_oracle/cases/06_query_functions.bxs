@@ -1,0 +1,86 @@
+// Query functions and member functions: each call prints its result, or ERR with the exception type.
+function show( v ) {
+	if ( isNull( v ) ) return "null";
+	if ( isQuery( v ) ) return "query(" & v.recordCount & ":" & v.columnList & ")";
+	if ( isArray( v ) ) return "[" & v.map( function( x ) { return show( x ); } ).toList( "|" ) & "]";
+	if ( isStruct( v ) ) return "{" & v.keyList().listSort( "text" ).listToArray().map( function( k ) { return k & "=" & show( v[ k ] ); } ).toList( "," ) & "}";
+	if ( isSimpleValue( v ) ) return v;
+	return "object";
+}
+function t( label, fn ) {
+	try { println( label & " = " & show( fn() ) ); } catch( any e ) { println( label & " ERR " & e.type ); }
+}
+function mk() { return queryNew( "id,name,age", "integer,varchar,integer", [ { id: 1, name: "Ann", age: 30 }, { id: 2, name: "Bob", age: 25 }, { id: 3, name: "Cy", age: 41 } ] ); }
+q = mk();
+t( "recordCount", function() { return q.recordCount; } );
+t( "queryRecordCount", function() { return queryRecordCount( q ); } );
+t( "queryColumnCount", function() { return queryColumnCount( q ); } );
+t( "queryColumnList", function() { return queryColumnList( q ); } );
+t( "queryColumnArray", function() { return queryColumnArray( q ); } );
+t( "queryColumnExists", function() { return queryColumnExists( q, "NAME" ); } );
+t( "queryColumnData", function() { return queryColumnData( q, "age" ); } );
+t( "queryRowData", function() { return queryRowData( q, 2 ); } );
+t( "queryGetCell", function() { return queryGetCell( q, "name", 3 ); } );
+t( "queryCurrentRow", function() { return queryCurrentRow( q ); } );
+t( "queryKeyExists", function() { return queryKeyExists( q, "id" ); } );
+t( "queryRowSwap", function() { var c = mk(); queryRowSwap( c, 1, 3 ); return c.name; } );
+t( "queryAddRow", function() { var c = mk(); queryAddRow( c, { id: 4, name: "Di", age: 5 } ); return queryColumnData( c, "name" ); } );
+t( "queryAddRow count", function() { var c = mk(); queryAddRow( c, 2 ); return c.recordCount; } );
+t( "querySetCell", function() { var c = mk(); querySetCell( c, "name", "Zed", 2 ); return queryColumnData( c, "name" ); } );
+t( "queryDeleteColumn", function() { var c = mk(); queryDeleteColumn( c, "age" ); return c.columnList; } );
+t( "queryDeleteRow", function() { var c = mk(); queryDeleteRow( c, 2 ); return queryColumnData( c, "name" ); } );
+t( "queryPrepend", function() { var c = mk(); return queryPrepend( c, mk() ).recordCount; } );
+t( "queryAppend", function() { var c = mk(); return queryAppend( c, mk() ).recordCount; } );
+t( "queryClear", function() { var c = mk(); return queryClear( c ).recordCount; } );
+t( "queryReverse", function() { return queryColumnData( queryReverse( mk() ), "name" ); } );
+t( "querySlice", function() { return queryColumnData( querySlice( mk(), 2, 2 ), "name" ); } );
+t( "queryFilter", function() { return queryColumnData( queryFilter( mk(), function( r ) { return r.age > 26; } ), "name" ); } );
+t( "queryMap", function() { return queryColumnData( queryMap( mk(), function( r ) { r.name = r.name & "!"; return r; } ), "name" ); } );
+t( "queryReduce", function() { return queryReduce( mk(), function( acc, r ) { return acc + r.age; }, 0 ); } );
+t( "querySome", function() { return querySome( mk(), function( r ) { return r.age > 40; } ); } );
+t( "queryEvery", function() { return queryEvery( mk(), function( r ) { return r.age > 40; } ); } );
+t( "queryNone", function() { return queryNone( mk(), function( r ) { return r.age > 50; } ); } );
+t( "queryEach", function() { var n = []; queryEach( mk(), function( r ) { n.append( r.name ); } ); return n; } );
+t( "queryDeleteRow member", function() { var c = mk(); c.deleteRow( 1 ); return c.recordCount; } );
+t( "q.filter", function() { return queryColumnData( mk().filter( function( r ) { return r.id > 1; } ), "id" ); } );
+t( "q.map", function() { return queryColumnData( mk().map( function( r ) { r.id = r.id * 2; return r; } ), "id" ); } );
+t( "q.reduce", function() { return mk().reduce( function( a, r ) { return a + r.id; }, 0 ); } );
+t( "q.each", function() { var n = 0; mk().each( function( r ) { n++; } ); return n; } );
+t( "q.toArray", function() { return mk().toArray(); } );
+t( "q.getRow", function() { return mk().getRow( 2 ); } );
+t( "q.getColumnNames", function() { return mk().getColumnNames(); } );
+t( "q.getColumnList", function() { return mk().getColumnList(); } );
+t( "q.columnData", function() { return mk().columnData( "name" ); } );
+t( "q.addRow", function() { var c = mk(); c.addRow( { id: 5, name: "E", age: 1 } ); return c.recordCount; } );
+t( "q.len", function() { return mk().len(); } );
+t( "q.size", function() { return mk().size(); } );
+t( "q.isEmpty", function() { return mk().isEmpty(); } );
+t( "q.clear", function() { return mk().clear().recordCount; } );
+t( "q.slice", function() { return mk().slice( 1, 2 ).recordCount; } );
+t( "q.reverse", function() { return queryColumnData( mk().reverse(), "id" ); } );
+t( "q.getCell", function() { return mk().getCell( "name", 2 ); } );
+t( "q.setCell", function() { var c = mk(); c.setCell( "name", "Q", 1 ); return c.name; } );
+t( "q.getColumnMeta", function() { return mk().getColumnMeta().keyList().listSort( "text" ); } );
+t( "getMetadata", function() { return isStruct( getMetadata( mk() ) ) || isArray( getMetadata( mk() ) ) || isQuery( getMetadata( mk() ) ); } );
+t( "isQuery", function() { return isQuery( mk() ); } );
+t( "isSimpleValue", function() { return isSimpleValue( mk() ); } );
+t( "isArray", function() { return isArray( mk() ); } );
+t( "isStruct", function() { return isStruct( mk() ); } );
+t( "isObject", function() { return isObject( mk() ); } );
+t( "len(query)", function() { return len( mk() ); } );
+t( "arrayLen(query)", function() { return arrayLen( mk() ); } );
+t( "structKeyExists", function() { return structKeyExists( mk(), "name" ); } );
+t( "structKeyList", function() { return structKeyList( mk() ); } );
+t( "listLen(columnList)", function() { return listLen( mk().columnList ); } );
+t( "queryNew types", function() { return queryNew( "a,b", "integer,bigint" ).getColumnMeta().a.type; } );
+t( "queryNew noTypes", function() { return queryNew( "a,b" ).columnList; } );
+t( "queryNew array cols", function() { return queryNew( [ "a", "b" ] ).columnList; } );
+t( "queryNew dup case", function() { return queryNew( "ID,Name", "integer,varchar", [ { id: 1, name: "x" } ] ).columnList; } );
+t( "queryNew missing key", function() { return queryColumnData( queryNew( "a,b", "integer,varchar", [ { a: 1 } ] ), "b" ); } );
+t( "queryNew extra key", function() { return queryNew( "a", "integer", [ { a: 1, z: 2 } ] ).columnList; } );
+t( "query equality", function() { return mk() == mk(); } );
+t( "duplicate", function() { var c = duplicate( mk() ); c.name = "Changed"; return mk().name & "," & c.name; } );
+t( "structCopy ref", function() { var a = mk(); var b = a; b.name = "ByRef"; return a.name; } );
+t( "queryAddColumn name only", function() { var c = mk(); queryAddColumn( c, "x" ); return c.columnList; } );
+t( "queryInsertAt query", function() { var c = mk(); queryInsertAt( c, mk(), 2 ); return c.recordCount; } );
+t( "querySort comparator", function() { return queryColumnData( queryReverse( mk() ).sort( function( a, b ) { return compare( a.name, b.name ); } ), "name" ); } );

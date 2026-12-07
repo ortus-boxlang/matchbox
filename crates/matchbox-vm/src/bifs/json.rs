@@ -30,7 +30,7 @@ pub fn json_serialize(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, St
     let format = args
         .get(1)
         .map(|value| vm.to_string(*value).to_ascii_lowercase())
-        .unwrap_or_else(|| "row".to_string());
+        .unwrap_or_else(|| "struct".to_string());
     let json_val = query_to_json(vm, args[0], &format).unwrap_or_else(|| bx_to_json(vm, args[0]));
 
     let json_str = serde_json::to_string(&json_val)
@@ -81,7 +81,15 @@ pub(crate) fn query_to_json(vm: &dyn BxVM, value: BxValue, format: &str) -> Opti
                 .collect(),
             ))
         }
-        "struct" => Some(JsonValue::Array(
+        "row" | "false" | "no" => Some(JsonValue::Object(
+            [
+                ("columns".to_string(), JsonValue::Array(columns)),
+                ("data".to_string(), JsonValue::Array(rows)),
+            ]
+            .into_iter()
+            .collect(),
+        )),
+        _ => Some(JsonValue::Array(
             query
                 .rows
                 .iter()
@@ -99,14 +107,6 @@ pub(crate) fn query_to_json(vm: &dyn BxVM, value: BxValue, format: &str) -> Opti
                     JsonValue::Object(object)
                 })
                 .collect(),
-        )),
-        _ => Some(JsonValue::Object(
-            [
-                ("columns".to_string(), JsonValue::Array(columns)),
-                ("data".to_string(), JsonValue::Array(rows)),
-            ]
-            .into_iter()
-            .collect(),
         )),
     }
 }
@@ -198,6 +198,9 @@ fn sql_to_json(value: crate::datasource::traits::SqlValue) -> JsonValue {
         SqlValue::Null => JsonValue::Null,
         SqlValue::Bool(value) => JsonValue::Bool(value),
         SqlValue::Int(value) => JsonValue::from(value),
+        SqlValue::Float(value) if value.is_finite() && value.fract() == 0.0 && value.abs() < 9.0e15 => {
+            JsonValue::Number(serde_json::Number::from(value as i64))
+        }
         SqlValue::Float(value) => serde_json::Number::from_f64(value)
             .map(JsonValue::Number)
             .unwrap_or(JsonValue::Null),
@@ -338,6 +341,11 @@ fn bx_to_json_inner(vm: &dyn BxVM, val: BxValue, seen: &mut HashSet<usize>) -> J
             JsonValue::Null
         }
     } else if let Some(id) = val.as_gc_id() {
+        // A query inside a struct or array is written as an array of row structs, as BoxLang does.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(query) = query_to_json(vm, val, "struct") {
+            return query;
+        }
         JsonValue::String(vm.to_string(BxValue::new_ptr(id)))
     } else {
         JsonValue::Null

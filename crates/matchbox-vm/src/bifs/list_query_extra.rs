@@ -834,7 +834,37 @@ pub fn query_sort(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String
         return Err("querySort() expects at least 2 arguments".to_string());
     }
     let query_id = query_id(args)?;
-    vm.native_object_call_method(query_id, "sortcolumn", &args[1..])
+    if vm.is_string_value(args[1]) {
+        return vm.native_object_call_method(query_id, "sortcolumn", &args[1..]);
+    }
+    // BoxLang's querySort: a comparator that gets two rows as structs and returns a negative number, zero
+    // or a positive number. The query is sorted in place and returned.
+    let row_count = query_row_count(vm, query_id)?;
+    let chunk = vm.current_chunk().ok_or("No current chunk")?;
+    let rows = (0..row_count).map(|index| query_row(vm, query_id, index)).collect::<Result<Vec<_>, _>>()?;
+    let mut order: Vec<usize> = (0..row_count).collect();
+    let mut failure: Option<String> = None;
+    order.sort_by(|left, right| {
+        if failure.is_some() {
+            return std::cmp::Ordering::Equal;
+        }
+        match query_callback(vm, &args[1], vec![rows[*left], rows[*right]], vec![rows[*left], rows[*right]], chunk.clone()) {
+            Ok(value) => value.as_number().partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal),
+            Err(error) => {
+                failure = Some(error);
+                std::cmp::Ordering::Equal
+            }
+        }
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let indexes = vm.array_new();
+    for index in order {
+        vm.array_push(indexes, BxValue::new_number((index + 1) as f64));
+    }
+    vm.native_object_call_method(query_id, "reorder", &[BxValue::new_ptr(indexes)])?;
+    Ok(args[0])
 }
 
 #[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]

@@ -2627,6 +2627,10 @@ fn len(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
         return Ok(BxValue::new_number(vm.to_string(args[0]).chars().count() as f64));
     }
     if let Some(id) = args[0].as_gc_id() {
+        // A query measures as its row count, as in BoxLang.
+        if let Some(rows) = vm.native_object_query_row_count(id) {
+            return Ok(BxValue::new_number(rows as f64));
+        }
         Ok(BxValue::new_number(vm.get_len(id) as f64))
     } else {
         Err("len() expects a string, array, or struct".to_string())
@@ -3147,6 +3151,10 @@ pub(crate) fn struct_key_exists_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Resu
     }
     if let Some(id) = args[0].as_gc_id() {
         let key = vm.to_string(args[1]);
+        // The keys of a query are its columns.
+        if let Some(columns) = vm.native_object_query_columns(id) {
+            return Ok(BxValue::new_bool(columns.iter().any(|column| column.name.eq_ignore_ascii_case(&key))));
+        }
         Ok(BxValue::new_bool(vm.struct_key_exists(id, &key)))
     } else {
         Err("structKeyExists() expects a struct as the first argument".to_string())
@@ -3158,7 +3166,10 @@ fn struct_key_array_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, 
         return Err("structKeyArray() expects 1 argument".to_string());
     }
     if let Some(id) = args[0].as_gc_id() {
-        let keys = vm.struct_key_array(id);
+        let keys = match vm.native_object_query_columns(id) {
+            Some(columns) => columns.into_iter().map(|column| column.name).collect(),
+            None => vm.struct_key_array(id),
+        };
         let arr_id = vm.array_new();
         for key in keys {
             let s_id = vm.string_new(key);

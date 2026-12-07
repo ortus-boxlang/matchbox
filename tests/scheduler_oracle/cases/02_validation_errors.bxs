@@ -1,0 +1,19 @@
+// What the DSL rejects, with BoxLang's messages. Java exception classes (InvalidAttributeValueException, DateTimeException) print as "other": MatchBox has no such classes.
+function p( label, value ) { println( label & " = " & value ); }
+s = schedulerNew( "oracle2" );
+function tryIt( label, fn ) {
+	try { fn(); p( label, "accepted" ); } catch( any e ) { p( label, ( e.type == "Application" ? "Application" : "other" ) & ": " & e.message ); }
+}
+tryIt( "every 0", () => s.task( "a" ).every( 0, "seconds" ) );
+tryIt( "every negative", () => s.task( "b" ).every( -5, "seconds" ) );
+tryIt( "bad unit", () => s.task( "c" ).every( 5, "fortnights" ) );
+tryIt( "bad time", () => s.task( "d" ).call( () => 1 ).everyDayAt( "25:00" ) );
+tryIt( "bad time format", () => s.task( "e" ).call( () => 1 ).everyDayAt( "noon" ) );
+tryIt( "between bad", () => s.task( "f" ).call( () => 1 ).between( "25:00", "26:00" ) );
+tryIt( "month day 0", () => s.task( "g" ).call( () => 1 ).everyMonthOn( 0 ) );
+tryIt( "month day 32", () => s.task( "h" ).call( () => 1 ).everyMonthOn( 32 ) );
+tryIt( "week day 8", () => s.task( "i" ).call( () => 1 ).everyWeekOn( 8 ) );
+tryIt( "year feb 30", () => s.task( "j" ).call( () => 1 ).everyYearOn( 2, 30 ) );
+tryIt( "year feb 29", () => s.task( "k" ).call( () => 1 ).everyYearOn( 2, 29 ) );
+tryIt( "empty name", () => s.task( "" ) );
+tryIt( "duplicate name", () => { s.task( "dup" ); s.task( "dup" ); } );
