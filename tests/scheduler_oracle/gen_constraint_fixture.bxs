@@ -1,0 +1,42 @@
+// Writes tests/scheduler_oracle/constraint_fixture.txt: for tasks with each kind of constraint, whether BoxLang's
+// isConstrained( at ) skips each of a grid of times. The Rust port is tested against that file. Run with BoxLang:
+//   java -jar boxlang.jar tests/scheduler_oracle/gen_constraint_fixture.bxs
+// Left out until BoxLang is fixed: February with a day of the month past 28, and the first business day.
+LDT = createObject( "java", "java.time.LocalDateTime" );
+s = schedulerNew( "constraints" );
+function mk( name ) { return s.task( name ).call( () => 1 ).setTimezone( "UTC" ); }
+tasks = [
+	{ name: "dom15", task: mk( "dom15" ).setDayOfTheMonth( 15 ) },
+	{ name: "dom31", task: mk( "dom31" ).setDayOfTheMonth( 31 ) },
+	{ name: "dow3", task: mk( "dow3" ).setDayOfTheWeek( 3 ) },
+	{ name: "dow7", task: mk( "dow7" ).setDayOfTheWeek( 7 ) },
+	{ name: "weekdays", task: mk( "weekdays" ).setWeekdays( true ) },
+	{ name: "weekends", task: mk( "weekends" ).setWeekends( true ) },
+	{ name: "xmas", task: mk( "xmas" ).everyYearOn( 12, 25 ) },
+	{ name: "leap", task: mk( "leap" ).everyYearOn( 2, 29 ) },
+	{ name: "lastBusiness", task: mk( "lastBusiness" ).setLastBusinessDay( true ) },
+	{ name: "startOn", task: mk( "startOn" ).startOn( "2026-06-01", "08:00" ) },
+	{ name: "endOn", task: mk( "endOn" ).endOn( "2026-06-30", "17:30" ) },
+	{ name: "endOnDate", task: mk( "endOnDate" ).endOn( "2026-06-30" ) },
+	{ name: "between", task: mk( "between" ).between( "08:00", "17:00" ) },
+	{ name: "startTime", task: mk( "startTime" ).startOnTime( "09:30" ) },
+	{ name: "endTime", task: mk( "endTime" ).endOnTime( "12:00" ) },
+	{ name: "combo", task: mk( "combo" ).setWeekdays( true ).between( "09:00", "17:00" ).startOn( "2026-01-01" ).endOn( "2026-12-31", "23:59" ) }
+];
+times = [
+	"2026-01-01T00:00", "2026-01-15T09:00", "2026-01-31T12:00", "2026-04-30T12:00", "2026-04-15T08:00", "2026-05-31T12:00",
+	"2026-06-01T07:59", "2026-06-01T08:00", "2026-06-10T12:00", "2026-06-30T17:29", "2026-06-30T17:30", "2026-06-30T17:31",
+	"2026-06-30T00:00", "2026-07-01T00:00", "2026-07-03T09:30", "2026-07-04T10:00", "2026-07-05T10:00", "2026-07-08T12:00",
+	"2026-07-08T12:01", "2026-07-08T08:00", "2026-07-08T17:00", "2026-07-08T17:01", "2026-07-08T09:29", "2026-07-08T09:30",
+	"2026-12-24T09:00", "2026-12-25T00:00", "2026-12-25T23:59", "2026-12-26T09:00", "2026-12-31T23:59", "2026-12-31T23:59:30",
+	"2027-01-01T00:00", "2027-12-25T10:00", "2028-02-29T12:00", "2026-03-31T12:00", "2026-09-30T12:00",
+	"2026-10-30T12:00", "2026-08-31T12:00", "2026-11-30T12:00"
+];
+lines = [];
+for ( entry in tasks ) {
+	for ( ts in times ) {
+		lines.append( entry.name & " | " & ts & " | " & entry.task.isConstrained( LDT.parse( ts ) ) );
+	}
+}
+fileWrite( getCurrentTemplatePath().reReplace( "gen_constraint_fixture\.bxs$", "constraint_fixture.txt" ), lines.toList( char( 10 ) ) & char( 10 ) );
+println( "wrote " & lines.len() & " lines" );

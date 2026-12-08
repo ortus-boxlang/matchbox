@@ -4,7 +4,7 @@
 //! anything: the methods take the time they need, and callbacks, the task body, metadata and
 //! stats values stay in the VM glue. See `docs/design/scheduler-parity.md`, section S3.
 
-use super::calendar::{at_time, first_business_day, last_business_day, max_days_in_month, plus_months, seconds_between, with_day_of_month, with_day_of_week, with_minute};
+use super::calendar::{days_in_month, parse_local_date_time, at_time, first_business_day, last_business_day, max_days_in_month, plus_months, seconds_between, with_day_of_month, with_day_of_week, with_minute};
 use super::cron::{CronExpression, FireWindow};
 use super::time::{TimeUnit, ZoneId, validate_time};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
@@ -65,6 +65,14 @@ pub struct TaskSpec {
     pub last_business_day: bool,
     /// The `HH:mm` a calendar task runs at, empty when the helper does not record it.
     pub task_time: String,
+    /// The task does not run before this local date and time.
+    pub start_on: Option<NaiveDateTime>,
+    /// The task does not run after this local date and time.
+    pub end_on: Option<NaiveDateTime>,
+    /// The `HH:mm` a daily window opens at, empty for none.
+    pub start_time: String,
+    /// The `HH:mm` a daily window closes at, empty for none.
+    pub end_time: String,
     /// True when the task is disabled: it stays scheduled but does not run.
     pub disabled: bool,
     /// Whether the task takes part in cluster coordination, `None` until `onOneServer` or `setCluster`.
@@ -109,6 +117,10 @@ impl TaskSpec {
             first_business_day: false,
             last_business_day: false,
             task_time: String::new(),
+            start_on: None,
+            end_on: None,
+            start_time: String::new(),
+            end_time: String::new(),
             disabled: false,
             cluster: None,
             overlap: None,
@@ -421,6 +433,104 @@ impl TaskSpec {
         Ok(())
     }
 
+    /// Does not run before `date` (`yyyy-MM-dd`) at `time` (`HH:mm`).
+    ///
+    /// # Errors
+    ///
+    /// Fails with Java's message when the text is not a date and time.
+    pub fn start_on(&mut self, date: &str, time: &str) -> Result<(), String> {
+        self.start_on = Some(parse_local_date_time(&format!("{date}T{time}"))?);
+        Ok(())
+    }
+
+    /// Does not run after `date` at `time`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with Java's message when the text is not a date and time.
+    pub fn end_on(&mut self, date: &str, time: &str) -> Result<(), String> {
+        self.end_on = Some(parse_local_date_time(&format!("{date}T{time}"))?);
+        Ok(())
+    }
+
+    /// Opens a daily window at `time`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `time` is not `HH:mm`, or the window would end before it starts.
+    pub fn start_on_time(&mut self, time: &str) -> Result<(), String> {
+        let time = validate_time(time)?;
+        validate_window(&time, &self.end_time)?;
+        self.start_time = time;
+        Ok(())
+    }
+
+    /// Closes a daily window at `time`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `time` is not `HH:mm`, or the window would end before it starts.
+    pub fn end_on_time(&mut self, time: &str) -> Result<(), String> {
+        let time = validate_time(time)?;
+        validate_window(&self.start_time, &time)?;
+        self.end_time = time;
+        Ok(())
+    }
+
+    /// Runs only between `start` and `end` (`HH:mm`) each day.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TaskSpec::start_on_time`] and [`TaskSpec::end_on_time`].
+    pub fn between(&mut self, start: &str, end: &str) -> Result<(), String> {
+        self.start_on_time(start)?;
+        self.end_on_time(end)
+    }
+
+    /// True when this tick must be skipped: the `when` predicate said no (`when`, `None` when there is
+    /// none), or `at`, the local time of the tick, breaks a constraint of the task. A calendar
+    /// constraint is judged against `at`.
+    pub fn is_constrained(&self, at: NaiveDateTime, when: Option<bool>) -> bool {
+        if when == Some(false) {
+            return true;
+        }
+        let weekday = at.weekday().number_from_monday();
+        if self.day_of_month > 0 && at.day() != self.day_of_month.min(days_in_month(at.date())) {
+            return true;
+        }
+        if let Some((month, day)) = self.annual_date
+            && (at.month() != month || at.day() != day)
+        {
+            return true;
+        }
+        if self.day_of_week > 0 && weekday != self.day_of_week {
+            return true;
+        }
+        if self.first_business_day && at.day() != first_business_day("00:00", false, at).day() {
+            return true;
+        }
+        if self.last_business_day && at.day() != last_business_day("00:00", false, at).day() {
+            return true;
+        }
+        if (self.weekdays && weekday > 5) || (self.weekends && weekday <= 5) {
+            return true;
+        }
+        if self.start_on.is_some_and(|start| at < start) || self.end_on.is_some_and(|end| at > end) {
+            return true;
+        }
+        if !self.start_time.is_empty() || !self.end_time.is_empty() {
+            let day = at.date();
+            let open = parse_local_date_time(&format!("{day}T{}", if self.start_time.is_empty() { "00:00:00" } else { &self.start_time }));
+            let close = parse_local_date_time(&format!("{day}T{}", if self.end_time.is_empty() { "23:59:59" } else { &self.end_time }));
+            if let (Ok(open), Ok(close)) = (open, close)
+                && (at < open || at > close)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Stops the task from running without unscheduling it.
     pub fn disable(&mut self) {
         self.disabled = true;
@@ -450,6 +560,14 @@ impl TaskSpec {
     pub fn local(&self, now: DateTime<Utc>) -> NaiveDateTime {
         self.timezone.to_local(now)
     }
+}
+
+/// Fails when a daily window ends before it starts (both `HH:mm`, either may be empty).
+fn validate_window(start: &str, end: &str) -> Result<(), String> {
+    if !start.is_empty() && !end.is_empty() && end < start {
+        return Err(format!("The start time [{start}] must be before the end time [{end}]. Overnight windows are not supported; use two tasks or cron()"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -632,5 +750,64 @@ mod tests {
         first.on_first_business_day_of_the_month("08:00", now).unwrap();
         assert_eq!(first.initial_delay, (NaiveDate::from_ymd_opt(2027, 1, 1).unwrap().and_hms_opt(8, 0, 0).unwrap() - now).num_seconds());
         assert!(first.first_business_day);
+    }
+
+    /// Builds the task the constraint fixture names, set as the generator set it.
+    fn constrained(name: &str) -> TaskSpec {
+        let mut t = task();
+        match name {
+            "dom15" => t.day_of_month = 15,
+            "dom31" => t.day_of_month = 31,
+            "dow3" => t.day_of_week = 3,
+            "dow7" => t.day_of_week = 7,
+            "weekdays" => t.weekdays = true,
+            "weekends" => t.weekends = true,
+            "xmas" => t.annual_date = Some((12, 25)),
+            "leap" => t.annual_date = Some((2, 29)),
+            "lastBusiness" => t.last_business_day = true,
+            "startOn" => t.start_on("2026-06-01", "08:00").unwrap(),
+            "endOn" => t.end_on("2026-06-30", "17:30").unwrap(),
+            "endOnDate" => t.end_on("2026-06-30", "00:00").unwrap(),
+            "between" => t.between("08:00", "17:00").unwrap(),
+            "startTime" => t.start_on_time("09:30").unwrap(),
+            "endTime" => t.end_on_time("12:00").unwrap(),
+            "combo" => {
+                t.weekdays = true;
+                t.between("09:00", "17:00").unwrap();
+                t.start_on("2026-01-01", "00:00").unwrap();
+                t.end_on("2026-12-31", "23:59").unwrap();
+            }
+            other => panic!("unknown fixture task {other}"),
+        }
+        t
+    }
+
+    /// Every answer BoxLang's `isConstrained( at )` gave (`gen_constraint_fixture.bxs`).
+    #[test]
+    fn constraints_match_boxlang() {
+        let fixture = include_str!("../../../../tests/scheduler_oracle/constraint_fixture.txt");
+        let mut checked = 0;
+        for line in fixture.lines() {
+            let c: Vec<&str> = line.split(" | ").collect();
+            let at = parse_local_date_time(c[1]).unwrap();
+            assert_eq!(constrained(c[0]).is_constrained(at, None), c[2] == "true", "{} at {}", c[0], c[1]);
+            checked += 1;
+        }
+        assert!(checked > 500, "the fixture was read: {checked}");
+    }
+
+    #[test]
+    fn windows_and_the_when_gate() {
+        assert_eq!(
+            task().between("17:00", "08:00").unwrap_err(),
+            "The start time [17:00] must be before the end time [08:00]. Overnight windows are not supported; use two tasks or cron()"
+        );
+        let mut t = task();
+        t.start_on_time("10:00").unwrap();
+        assert!(t.end_on_time("09:00").unwrap_err().starts_with("The start time [10:00] must be before"));
+        let now = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        assert!(!task().is_constrained(now, Some(true)));
+        assert!(task().is_constrained(now, Some(false)));
+        assert_eq!(task().start_on("2026-02-30", "00:00").unwrap_err(), "Text '2026-02-30T00:00' could not be parsed: Invalid date 'FEBRUARY 30'");
     }
 }
