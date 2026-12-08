@@ -1095,3 +1095,51 @@ function writeLog(text, type = "information", application = true, log = "", file
     }
     __bxLogWrite(text, type, log, application);
 }
+
+
+// --- Scheduler ---
+
+/**
+ * Creates and registers a scheduler. The prelude hands the native side the function each of its
+ * tasks runs as a fiber.
+ */
+function schedulerNew(name, timezone = "", force = false) {
+    return __bxSchedulerNew(name, timezone, force, __bxSchedulerLoop);
+}
+
+/**
+ * The fiber of one scheduled task: sleeps until a tick is due, runs it, and stops when the
+ * scheduler shuts down or the task has run for the last time. The body is called here, not from
+ * native code, so a body that sleeps lets the other tasks run.
+ */
+function __bxSchedulerLoop(schedulerName, taskName, run) {
+    while (true) {
+        var wait = __bxSchedulerWait(schedulerName, taskName, run);
+        if (wait < 0) {
+            return;
+        }
+        if (wait > 0) {
+            sleep(wait);
+        }
+        var job = __bxSchedulerBegin(schedulerName, taskName, run);
+        if (job.run) {
+            var completed = false;
+            var failed = false;
+            var result = null;
+            var failure = null;
+            try {
+                if (structKeyExists(job, "target")) {
+                    result = job.target[job.method]();
+                } else if (structKeyExists(job, "body")) {
+                    result = job.body();
+                }
+                completed = true;
+            } catch (any e) {
+                failed = true;
+                failure = e;
+            } finally {
+                __bxSchedulerEnd(schedulerName, taskName, run, completed, failed, result, failure);
+            }
+        }
+    }
+}
