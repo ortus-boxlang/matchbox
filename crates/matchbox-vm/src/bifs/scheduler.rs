@@ -62,6 +62,10 @@ thread_local! {
     static SCHEDULERS: RefCell<Vec<(String, Shared)>> = const { RefCell::new(Vec::new()) };
     /// The script function each task runs as a fiber, handed over by the prelude's `schedulerNew`.
     static LOOP: RefCell<Option<Rc<RootedValue>>> = const { RefCell::new(None) };
+    /// The scheduler class instance of a scheduler, keyed by the address of the scheduler (it can be
+    /// renamed while the class configures it). It receives the `onStartup`, `onShutdown` and
+    /// `*AnyTask*` hooks.
+    static TARGETS: RefCell<Vec<(usize, Rc<RootedValue>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The class BoxLang's messages name when a method with a checked exception fails.
@@ -619,6 +623,19 @@ fn call_hook(vm: &mut dyn BxVM, hook: &Option<Rc<RootedValue>>, args: Vec<BxValu
     vm.call_function_by_value(&func, args, chunk).map(Some)
 }
 
+/// Calls a hook method of the scheduler class that owns `scheduler`, if it has one and defines the
+/// method. A scheduler built from script has no class and nothing happens.
+fn call_target(vm: &mut dyn BxVM, scheduler: &Shared, hook: &str, args: Vec<BxValue>) -> Result<(), String> {
+    let key = Rc::as_ptr(scheduler) as usize;
+    let Some(rooted) = TARGETS.with(|t| t.borrow().iter().find(|(n, _)| *n == key).map(|(_, r)| r.clone())) else { return Ok(()) };
+    let instance = vm.read_retained_value(&rooted)?;
+    if !vm.has_method_by_value(instance, hook) {
+        return Ok(());
+    }
+    let chunk = vm.current_chunk().ok_or("No chunk context available")?;
+    vm.call_method_by_value(instance, hook, args, chunk).map(|_| ())
+}
+
 /// How [`run_begin`] decided.
 enum Begin {
     /// The tick does not run.
@@ -664,7 +681,8 @@ fn run_begin(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool, due
         record.payload.run_started = Some(Instant::now());
         (record.payload.body.clone(), record.payload.before.clone(), record.payload.method.clone())
     };
-    if let Err(message) = call_hook(vm, &before, vec![task]) {
+    let before_result = call_target(vm, scheduler, "beforeAnyTask", vec![task]).and_then(|()| call_hook(vm, &before, vec![task]).map(|_| ()));
+    if let Err(message) = before_result {
         let error = error_value(vm, &message);
         run_end(vm, scheduler, name, RunOutcome::Failure, BxValue::new_null(), Some(error))?;
         return Ok(Begin::Skip);
@@ -700,17 +718,22 @@ fn run_end(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, outcome: RunOutcom
             scheduler.borrow_mut().record_mut(name)?.payload.last_result = rooted;
             let attempt = attempt_of(vm, Some(result))?;
             let _ = call_hook(vm, &after, vec![task, attempt]);
+            let _ = call_target(vm, scheduler, "afterAnyTask", vec![task, attempt]);
             let _ = call_hook(vm, &on_success, vec![task, attempt]);
+            let _ = call_target(vm, scheduler, "onAnyTaskSuccess", vec![task, attempt]);
         }
         RunOutcome::Abort => {
             let attempt = attempt_of(vm, None)?;
             let _ = call_hook(vm, &on_success, vec![task, attempt]);
+            let _ = call_target(vm, scheduler, "onAnyTaskSuccess", vec![task, attempt]);
         }
         RunOutcome::Failure => {
             let error = error.unwrap_or_else(BxValue::new_null);
             let _ = call_hook(vm, &on_failure, vec![task, error]);
+            let _ = call_target(vm, scheduler, "onAnyTaskError", vec![task, error]);
             if let Ok(attempt) = attempt_of(vm, Some(error)) {
                 let _ = call_hook(vm, &after, vec![task, attempt]);
+                let _ = call_target(vm, scheduler, "afterAnyTask", vec![task, attempt]);
             }
         }
     }
@@ -801,7 +824,14 @@ impl BxNativeObject for SchedulerObject {
             }
             "getschedulername" => Ok(string(vm, self.core.borrow().name().to_string())),
             "setschedulername" => {
-                self.core.borrow_mut().set_name(&text_arg(vm, args, 0, ""));
+                let new_name = text_arg(vm, args, 0, "");
+                self.core.borrow_mut().set_name(&new_name);
+                // The registry finds schedulers by name, and the task fibers look theirs up that way.
+                SCHEDULERS.with(|all| {
+                    if let Some(entry) = all.borrow_mut().iter_mut().find(|(_, s)| Rc::ptr_eq(s, &self.core)) {
+                        entry.0 = new_name;
+                    }
+                });
                 Ok(this)
             }
             "gettimezone" => {
@@ -847,10 +877,17 @@ impl BxNativeObject for SchedulerObject {
             }
             "configure" | "onstartup" | "onshutdown" => Ok(this),
             "startup" => {
+                let first = !self.core.borrow().has_started();
                 start_scheduler(vm, &self.core)?;
+                if first {
+                    call_target(vm, &self.core, "onStartup", vec![])?;
+                }
                 Ok(this)
             }
             "shutdown" => {
+                if self.core.borrow().has_started() {
+                    call_target(vm, &self.core, "onShutdown", vec![])?;
+                }
                 shutdown_scheduler(vm, &self.core, flag(0))?;
                 Ok(this)
             }
@@ -1007,13 +1044,52 @@ fn shutdown_scheduler(_vm: &mut dyn BxVM, core: &Shared, _force: bool) -> Result
 /// Restarts a scheduler: shuts it down if it runs, reopens it, forgets its tasks (a scheduler class
 /// registers them again in `configure()`) and starts it.
 fn restart_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool) -> Result<(), String> {
+    if core.borrow().has_started() {
+        call_target(vm, core, "onShutdown", vec![])?;
+    }
     shutdown_scheduler(vm, core, force)?;
     {
         let mut scheduler = core.borrow_mut();
         scheduler.reopen();
         scheduler.clear_tasks();
     }
-    start_scheduler(vm, core)
+    call_target(vm, core, "configure", vec![])?;
+    start_scheduler(vm, core)?;
+    call_target(vm, core, "onStartup", vec![])
+}
+
+/// Set when the process is asked to stop (Ctrl+C), which ends the wait of `matchbox schedule`.
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the scheduler host to shut down and return. Safe to call from a signal handler thread.
+pub fn request_stop() {
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `__bxSchedulerStopped()`: whether [`request_stop`] was called.
+fn scheduler_stopped(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    Ok(BxValue::new_bool(STOP.load(std::sync::atomic::Ordering::SeqCst)))
+}
+
+/// `__bxSchedulerClass( scheduler, instance )`: makes `instance` the class of `scheduler`. The
+/// scheduler becomes its `scheduler` variable and it receives the lifecycle and `*AnyTask*` hooks.
+fn scheduler_class(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let (Some(&scheduler), Some(&instance)) = (args.first(), args.get(1)) else {
+        return Err("__bxSchedulerClass() expects (scheduler, instance)".to_string());
+    };
+    let name = vm.to_string(scheduler);
+    let core = find_scheduler(vm, &name)?;
+    let handle = object(vm, SchedulerObject { core: core.clone() });
+    vm.set_instance_variable_value(instance, "scheduler", handle)?;
+    let key = Rc::as_ptr(&core) as usize;
+    let rooted = vm.retain_value(instance)?;
+    TARGETS.with(|t| {
+        let mut t = t.borrow_mut();
+        t.retain(|(n, _)| *n != key);
+        t.push((key, rooted));
+    });
+    call_target(vm, &core, "configure", vec![])?;
+    Ok(BxValue::new_null())
 }
 
 /// `__bxSchedulerNew( name, timezone, force, loop )`, which the prelude's `schedulerNew` calls with
@@ -1116,6 +1192,8 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulerwait".to_string(), NativeBif::positional(driver_wait));
     bifs.insert("__bxschedulerbegin".to_string(), NativeBif::positional(driver_begin));
     bifs.insert("__bxschedulerend".to_string(), NativeBif::positional(driver_end));
+    bifs.insert("__bxschedulerclass".to_string(), NativeBif::positional(scheduler_class));
+    bifs.insert("__bxschedulerstopped".to_string(), NativeBif::positional(scheduler_stopped));
     bifs.insert("schedulerget".to_string(), NativeBif::positional(scheduler_get));
     bifs.insert("schedulerlist".to_string(), NativeBif::positional(scheduler_list));
     bifs.insert("schedulergetall".to_string(), NativeBif::positional(scheduler_get_all));
