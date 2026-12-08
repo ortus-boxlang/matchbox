@@ -169,6 +169,30 @@ impl ZoneId {
         Self { id: "UTC".to_string(), rules: Rules::Fixed(FixedOffset::east_opt(0).expect("zero offset")) }
     }
 
+    /// The zone of the machine, as Java's `ZoneId.systemDefault()` finds it: the `TZ` variable, then
+    /// `/etc/timezone`, then the target of `/etc/localtime`. UTC when none of them names a zone, which
+    /// is always the case in the browser and on ESP32.
+    pub fn system() -> Self {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+        {
+            let from_env = std::env::var("TZ").ok().map(|tz| tz.trim_start_matches(':').to_string());
+            let from_file = || std::fs::read_to_string("/etc/timezone").ok().map(|t| t.trim().to_string());
+            let from_link = || {
+                let target = std::fs::read_link("/etc/localtime").ok()?;
+                let text = target.to_string_lossy().into_owned();
+                text.split_once("zoneinfo/").map(|(_, zone)| zone.to_string())
+            };
+            for candidate in [from_env, from_file(), from_link()].into_iter().flatten() {
+                if !candidate.is_empty()
+                    && let Ok(zone) = Self::parse(&candidate)
+                {
+                    return zone;
+                }
+            }
+        }
+        Self::utc()
+    }
+
     /// Reads a zone id like Java's `ZoneId.of`: `Z`, an offset (`+02:00`, `+2`, `-0530`),
     /// `UTC`, `GMT` or `UT` with an optional offset, or a region name (`America/New_York`).
     ///
