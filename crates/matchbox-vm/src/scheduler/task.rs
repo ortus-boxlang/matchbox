@@ -531,6 +531,92 @@ impl TaskSpec {
         false
     }
 
+    /// What `start()` hands the executor, at the local time `now`: the first delay and one of the
+    /// three kinds of repetition, in the smaller of the delay unit and the period unit. A task with
+    /// `withNoOverlaps` and no spaced delay waits one period between runs, and an interval task with
+    /// a daily window and no delay starts at the next period boundary counted from the window start
+    /// (cut to whole units of the period, like BoxLang: a 40 minute wait on an hourly task is 0).
+    pub fn plan(&mut self, now: NaiveDateTime) -> Plan {
+        if self.no_overlaps && self.spaced_delay == 0 {
+            self.spaced_delay = self.period;
+        }
+        if self.period > 0 && self.initial_delay == 0 && !self.start_time.is_empty() {
+            self.align_delay_to_start_time(now);
+        }
+        let delay_unit = self.initial_delay_unit.unwrap_or(self.time_unit);
+        let unit = if delay_unit.nanos() <= self.time_unit.nanos() { delay_unit } else { self.time_unit };
+        let delay = delay_unit.convert(self.initial_delay, unit);
+        let (period, spaced) = (self.time_unit.convert(self.period, unit), self.time_unit.convert(self.spaced_delay, unit));
+        let kind = if self.spaced_delay > 0 {
+            PlanKind::FixedDelay { spaced }
+        } else if self.period > 0 {
+            PlanKind::FixedRate { period }
+        } else {
+            PlanKind::Once
+        };
+        Plan { delay, unit, kind }
+    }
+
+    /// Sets the first delay so the first run lands on the next period boundary counted from the window start.
+    fn align_delay_to_start_time(&mut self, now: NaiveDateTime) {
+        let mut anchor = at_time(now, &self.start_time).with_nanosecond(0).unwrap_or(now);
+        let period_seconds = self.time_unit.convert(self.period, TimeUnit::Seconds);
+        if period_seconds <= 0 {
+            return;
+        }
+        let elapsed = seconds_between(anchor, now);
+        if elapsed > 0 {
+            anchor += Duration::seconds((elapsed / period_seconds + 1) * period_seconds);
+        }
+        let nanos = (anchor - now).num_nanoseconds().unwrap_or(0);
+        self.initial_delay = i64::try_from(i128::from(nanos) / self.time_unit.nanos()).unwrap_or(0);
+        self.initial_delay_unit = Some(self.time_unit);
+    }
+
+    /// The next run as the stats report it, the way BoxLang records it right after a DSL call: `None`
+    /// for `initial_next_run` for the first time, or the previous value afterwards. `last_execution_ms` is how long
+    /// the last run took, which makes an overlapping task due at once when it ran longer than its period.
+    ///
+    /// The glue calls this where BoxLang does: after `every`, after a `delay` above zero, and after each run.
+    pub fn next_run(&self, now: NaiveDateTime, initial_next_run: Option<NaiveDateTime>, last_execution_ms: i64) -> NaiveDateTime {
+        let mut next = now;
+        if self.first_business_day {
+            next = first_business_day(&self.task_time, true, now);
+        } else if self.last_business_day {
+            next = last_business_day(&self.task_time, true, now);
+        } else if !self.start_time.is_empty() || !self.end_time.is_empty() {
+            next = self.window_next_run(now);
+        }
+        if self.initial_delay > 0 && initial_next_run.is_none() {
+            next = date_time_add(next, self.initial_delay, self.initial_delay_unit.unwrap_or(self.time_unit));
+        } else if initial_next_run.is_some() {
+            let mut amount = if self.spaced_delay != 0 { self.spaced_delay } else { self.period };
+            if self.spaced_delay == 0 && last_execution_ms / 1000 > self.period {
+                amount = 0;
+            }
+            next = date_time_add(next, amount, self.time_unit);
+        }
+        next
+    }
+
+    /// Where the next run falls with a daily window: the window start when it has not opened, the
+    /// next day's start when it closed, otherwise now.
+    fn window_next_run(&self, now: NaiveDateTime) -> NaiveDateTime {
+        let opens = if self.start_time.is_empty() { at_time(now, "00:00") } else { at_time(now, &self.start_time) };
+        let closes = if self.end_time.is_empty() {
+            at_time(now, "23:59").with_second(59).unwrap_or(now)
+        } else {
+            at_time(now, &self.end_time)
+        };
+        if now < opens {
+            opens
+        } else if now > closes {
+            opens + Duration::days(1)
+        } else {
+            now
+        }
+    }
+
     /// Stops the task from running without unscheduling it.
     pub fn disable(&mut self) {
         self.disabled = true;
@@ -559,6 +645,47 @@ impl TaskSpec {
     /// The local date and time of the task in its zone at `now`.
     pub fn local(&self, now: DateTime<Utc>) -> NaiveDateTime {
         self.timezone.to_local(now)
+    }
+}
+
+/// What the executor is asked to do for a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan {
+    /// How long to wait before the first run, in `unit`.
+    pub delay: i64,
+    /// The unit of every number in the plan.
+    pub unit: TimeUnit,
+    /// How the task repeats.
+    pub kind: PlanKind,
+}
+
+/// How a planned task repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanKind {
+    /// Runs once.
+    Once,
+    /// Runs every `period` from the start of the previous run.
+    FixedRate {
+        /// The time between starts.
+        period: i64,
+    },
+    /// Runs `spaced` after the end of the previous run.
+    FixedDelay {
+        /// The time between an end and the next start.
+        spaced: i64,
+    },
+}
+
+/// `target` plus `amount` of `unit`, as BoxLang's `dateTimeAdd`: milliseconds are added as whole seconds.
+fn date_time_add(target: NaiveDateTime, amount: i64, unit: TimeUnit) -> NaiveDateTime {
+    match unit {
+        TimeUnit::Days => target + Duration::days(amount),
+        TimeUnit::Hours => target + Duration::hours(amount),
+        TimeUnit::Minutes => target + Duration::minutes(amount),
+        TimeUnit::Milliseconds => target + Duration::seconds(amount / 1000),
+        TimeUnit::Microseconds => target + Duration::nanoseconds(amount.saturating_mul(1000)),
+        TimeUnit::Nanoseconds => target + Duration::nanoseconds(amount),
+        TimeUnit::Seconds => target + Duration::seconds(amount),
     }
 }
 
@@ -809,5 +936,118 @@ mod tests {
         assert!(!task().is_constrained(now, Some(true)));
         assert!(task().is_constrained(now, Some(false)));
         assert_eq!(task().start_on("2026-02-30", "00:00").unwrap_err(), "Text '2026-02-30T00:00' could not be parsed: Invalid date 'FEBRUARY 30'");
+    }
+
+    fn local(h: u32, m: u32, sec: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(h, m, sec).unwrap()
+    }
+
+    #[test]
+    fn plans() {
+        let mut once = task();
+        assert_eq!(once.plan(local(10, 0, 0)), Plan { delay: 0, unit: TimeUnit::Milliseconds, kind: PlanKind::Once });
+        let mut rate = task();
+        rate.every(5, TimeUnit::Minutes).unwrap();
+        assert_eq!(rate.plan(local(10, 0, 0)), Plan { delay: 0, unit: TimeUnit::Minutes, kind: PlanKind::FixedRate { period: 5 } });
+        // a delay in a smaller unit than the period sets the unit of the plan
+        let mut mixed = task();
+        mixed.every(2, TimeUnit::Hours).unwrap();
+        mixed.delay(30, TimeUnit::Seconds, false);
+        assert_eq!(mixed.plan(local(10, 0, 0)), Plan { delay: 30, unit: TimeUnit::Seconds, kind: PlanKind::FixedRate { period: 7200 } });
+        let mut spaced = task();
+        spaced.spaced_delay(30, TimeUnit::Seconds);
+        assert_eq!(spaced.plan(local(10, 0, 0)).kind, PlanKind::FixedDelay { spaced: 30 });
+        // no overlaps turns the period into a spaced delay
+        let mut sequential = task();
+        sequential.every(10, TimeUnit::Seconds).unwrap();
+        sequential.with_no_overlaps();
+        assert_eq!(sequential.plan(local(10, 0, 0)).kind, PlanKind::FixedDelay { spaced: 10 });
+        // a cron task polls every minute and waits in milliseconds
+        let mut cron = task();
+        cron.cron("*/5 * * * *", local(9, 7, 30).and_utc()).unwrap();
+        assert_eq!(cron.plan(local(9, 7, 30)), Plan { delay: 150_000, unit: TimeUnit::Milliseconds, kind: PlanKind::FixedRate { period: 60_000 } });
+    }
+
+    #[test]
+    fn a_window_aligns_the_first_run_to_a_period_boundary() {
+        // every 30 minutes from 08:00: at 10:20 the next boundary is 10:30, ten minutes away
+        let mut t = task();
+        t.every(30, TimeUnit::Minutes).unwrap();
+        t.between("08:00", "17:00").unwrap();
+        let plan = t.plan(local(10, 20, 0));
+        assert_eq!((plan.delay, plan.unit), (10, TimeUnit::Minutes));
+        // before the window opens the anchor is still ahead: the delay runs to it
+        let mut early = task();
+        early.every(30, TimeUnit::Minutes).unwrap();
+        early.between("08:00", "17:00").unwrap();
+        assert_eq!(early.plan(local(7, 0, 0)).delay, 60);
+        // BoxLang cuts the wait to whole units of the period: 40 minutes on an hourly task is 0
+        let mut hourly = task();
+        hourly.every(1, TimeUnit::Hours).unwrap();
+        hourly.between("08:00", "17:00").unwrap();
+        assert_eq!(hourly.plan(local(10, 20, 0)).delay, 0);
+    }
+
+    #[test]
+    fn next_runs() {
+        let now = local(10, 0, 0);
+        let mut t = task();
+        t.every(5, TimeUnit::Minutes).unwrap();
+        // first time: no delay, so now
+        assert_eq!(t.next_run(now, None, 0), now);
+        // after a run: one period later; a run longer than the period is due at once
+        assert_eq!(t.next_run(now, Some(now), 0), local(10, 5, 0));
+        assert_eq!(t.next_run(now, Some(now), 600_000), now);
+        t.delay(90, TimeUnit::Seconds, false);
+        assert_eq!(t.next_run(now, None, 0), local(10, 1, 30));
+        // milliseconds are added as whole seconds
+        let mut ms = task();
+        ms.delay(2_500, TimeUnit::Milliseconds, false);
+        assert_eq!(ms.next_run(now, None, 0), local(10, 0, 2));
+        // a window: before it opens, after it closes, inside it
+        let mut window = task();
+        window.between("08:00", "17:00").unwrap();
+        assert_eq!(window.next_run(local(7, 0, 0), None, 0), local(8, 0, 0));
+        assert_eq!(window.next_run(local(18, 0, 0), None, 0), local(8, 0, 0) + Duration::days(1));
+        assert_eq!(window.next_run(now, None, 0), now);
+    }
+
+    /// The messages of oracle case 02 that the engine owns. The two `Error invoking method everyDayAt() ... Due to:`
+    /// wrappers are added by the script glue for the methods BoxLang declares with a checked exception; the engine
+    /// gives the message inside. `empty name` is the scheduler's.
+    #[test]
+    fn oracle_case_02_messages() {
+        let expected = include_str!("../../../../tests/scheduler_oracle/expected/02_validation_errors.out");
+        let wednesday = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(10, 0, 0).unwrap();
+        let result = |label: &str| -> Option<Result<(), String>> {
+            let mut t = task();
+            Some(match label {
+                "every 0" => t.every_text(0.0, "seconds"),
+                "every negative" => t.every_text(-5.0, "seconds"),
+                "bad unit" => t.every_text(5.0, "fortnights"),
+                "bad time" => t.every_day_at("25:00", wednesday),
+                "bad time format" => t.every_day_at("noon", wednesday),
+                "between bad" => t.between("25:00", "26:00"),
+                "month day 0" => t.every_month_on(0, "00:00", wednesday),
+                "month day 32" => t.every_month_on(32, "00:00", wednesday),
+                "week day 8" => t.every_week_on(8, "00:00", wednesday),
+                "year feb 30" => t.every_year_on(2, 30, "00:00", wednesday),
+                "year feb 29" => t.every_year_on(2, 29, "00:00", wednesday),
+                _ => return None,
+            })
+        };
+        let mut checked = 0;
+        for line in expected.lines() {
+            let (label, outcome) = line.split_once(" = ").unwrap();
+            let Some(got) = result(label) else { continue };
+            let want = match outcome.split_once(": ") {
+                _ if outcome == "accepted" => Ok(()),
+                Some((_, message)) => Err(message.rsplit("Due to: ").next().unwrap().to_string()),
+                None => panic!("{line}"),
+            };
+            assert_eq!(got, want, "{label}");
+            checked += 1;
+        }
+        assert_eq!(checked, 11);
     }
 }
