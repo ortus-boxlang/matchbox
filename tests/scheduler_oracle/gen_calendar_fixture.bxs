@@ -1,0 +1,50 @@
+// Writes tests/scheduler_oracle/calendar_fixture.txt: what BoxLang's calendar helpers set on a task (period, unit, flags,
+// the first-run delay in seconds), with the local time read just before and after the call. The first-run delay depends on
+// the clock, so the Rust test recomputes it from those two readings. Run with BoxLang:
+//   java -jar boxlang.jar tests/scheduler_oracle/gen_calendar_fixture.bxs
+// onFirstBusinessDayOfTheMonth is left out until BoxLang returns the first business day and not the first Monday.
+LDT = createObject( "java", "java.time.LocalDateTime" );
+ZoneId = createObject( "java", "java.time.ZoneId" );
+utc = ZoneId.of( "UTC" );
+s = schedulerNew( "calendar" );
+lines = [];
+function record( label, build ) {
+	t = s.task( label ).call( () => 1 ).setTimezone( "UTC" );
+	before = LDT.now( utc );
+	build( t );
+	after = LDT.now( utc );
+	dm = t.getAnnualDate();
+	lines.append( [
+		label, t.getPeriod(), t.getTimeUnit().toString(), "[" & t.getTaskTime() & "]", t.getDayOfTheWeek(), t.getDayOfTheMonth(),
+		t.getWeekdays(), t.getWeekends(), t.getFirstBusinessDay(), t.getLastBusinessDay(), t.isAnnually(),
+		isNull( dm ) ? "none" : dm.toString(), t.getInitialDelay(), t.getInitialDelayTimeUnit().toString(),
+		before.toString(), after.toString()
+	].toList( " | " ) );
+}
+record( "hourAt15", ( t ) => t.everyHourAt( 15 ) );
+record( "hourAt0", ( t ) => t.everyHourAt( 0 ) );
+record( "day", ( t ) => t.everyDay() );
+record( "dayAt0330", ( t ) => t.everyDayAt( "03:30" ) );
+record( "dayAt23", ( t ) => t.everyDayAt( "23" ) );
+record( "week", ( t ) => t.everyWeek() );
+record( "weekOn1", ( t ) => t.everyWeekOn( 1, "08:00" ) );
+record( "weekOn3", ( t ) => t.everyWeekOn( 3 ) );
+record( "month", ( t ) => t.everyMonth() );
+record( "monthOn15", ( t ) => t.everyMonthOn( 15, "09:15" ) );
+record( "monthOn28", ( t ) => t.everyMonthOn( 28 ) );
+record( "lastBusiness", ( t ) => t.onLastBusinessDayOfTheMonth( "17:00" ) );
+record( "lastBusinessMidnight", ( t ) => t.onLastBusinessDayOfTheMonth() );
+record( "year", ( t ) => t.everyYear() );
+record( "yearOnXmas", ( t ) => t.everyYearOn( 12, 25 ) );
+record( "yearOnLeap", ( t ) => t.everyYearOn( 2, 29, "12:00" ) );
+record( "weekdays", ( t ) => t.onWeekdays( "08:00" ) );
+record( "weekends", ( t ) => t.onWeekends() );
+record( "mondays", ( t ) => t.onMondays( "07:00" ) );
+record( "tuesdays", ( t ) => t.onTuesdays() );
+record( "wednesdays", ( t ) => t.onWednesdays( "07:00" ) );
+record( "thursdays", ( t ) => t.onThursdays( "07:00" ) );
+record( "fridays", ( t ) => t.onFridays( "07:00" ) );
+record( "saturdays", ( t ) => t.onSaturdays( "07:00" ) );
+record( "sundays", ( t ) => t.onSundays( "07:00" ) );
+fileWrite( getCurrentTemplatePath().reReplace( "gen_calendar_fixture\.bxs$", "calendar_fixture.txt" ), lines.toList( char( 10 ) ) & char( 10 ) );
+println( "wrote " & lines.len() & " lines" );

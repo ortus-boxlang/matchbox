@@ -4,6 +4,7 @@
 //! a plain unit test. This module holds the time core, the cron parser and the task engine ([`task`]); the
 //! scheduler core and the fiber driver build on them.
 
+pub mod calendar;
 pub mod cron;
 pub mod task;
 pub mod time;
