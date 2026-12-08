@@ -4,9 +4,10 @@
 //! anything: the methods take the time they need, and callbacks, the task body, metadata and
 //! stats values stay in the VM glue. See `docs/design/scheduler-parity.md`, section S3.
 
+use super::calendar::{at_time, first_business_day, last_business_day, max_days_in_month, plus_months, seconds_between, with_day_of_month, with_day_of_week, with_minute};
 use super::cron::{CronExpression, FireWindow};
-use super::time::{TimeUnit, ZoneId};
-use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use super::time::{TimeUnit, ZoneId, validate_time};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
 
 /// A cron task polls once a second when its expression has a seconds field.
 const SECONDS_POLL: i64 = 1;
@@ -46,6 +47,24 @@ pub struct TaskSpec {
     pub time_unit: TimeUnit,
     /// The cron gate, for a task scheduled with `cron()`.
     pub cron: Option<CronGate>,
+    /// True for a task set with `everyYearOn`.
+    pub annually: bool,
+    /// The month and day of an annual task, `None` for others.
+    pub annual_date: Option<(u32, u32)>,
+    /// The day of the month a monthly task runs on, 0 for none. A day past the end of a month means its last day.
+    pub day_of_month: u32,
+    /// The day of the week of a weekly task, 1 Monday to 7 Sunday, 0 for none.
+    pub day_of_week: u32,
+    /// True for a task that runs Monday to Friday only.
+    pub weekdays: bool,
+    /// True for a task that runs Saturday and Sunday only.
+    pub weekends: bool,
+    /// True for a task on the first business day of the month.
+    pub first_business_day: bool,
+    /// True for a task on the last business day of the month.
+    pub last_business_day: bool,
+    /// The `HH:mm` a calendar task runs at, empty when the helper does not record it.
+    pub task_time: String,
     /// True when the task is disabled: it stays scheduled but does not run.
     pub disabled: bool,
     /// Whether the task takes part in cluster coordination, `None` until `onOneServer` or `setCluster`.
@@ -81,6 +100,15 @@ impl TaskSpec {
             spaced_delay: 0,
             time_unit: TimeUnit::Milliseconds,
             cron: None,
+            annually: false,
+            annual_date: None,
+            day_of_month: 0,
+            day_of_week: 0,
+            weekdays: false,
+            weekends: false,
+            first_business_day: false,
+            last_business_day: false,
+            task_time: String::new(),
             disabled: false,
             cluster: None,
             overlap: None,
@@ -207,6 +235,192 @@ impl TaskSpec {
         gate.expression.fire_times_between(start, local_now)
     }
 
+    /// Sets the first run `next_run` and a period of `multiplier` of `unit`, in seconds. The first run
+    /// replaces a delay set before, as BoxLang's calendar helpers do.
+    fn start_at(&mut self, now: NaiveDateTime, next_run: NaiveDateTime, unit: TimeUnit, multiplier: i64) {
+        self.delay(seconds_between(now, next_run), TimeUnit::Seconds, true);
+        self.period = unit.convert(multiplier, TimeUnit::Seconds);
+        self.time_unit = TimeUnit::Seconds;
+    }
+
+    /// Runs every hour at `minutes` past. `now` is the local time of the task.
+    ///
+    /// # Errors
+    ///
+    /// Fails with Java's message when `minutes` is not 0 to 59.
+    pub fn every_hour_at(&mut self, minutes: i64, now: NaiveDateTime) -> Result<(), String> {
+        let mut next_run = with_minute(now, minutes)?.with_second(0).unwrap_or(now);
+        if now > next_run {
+            next_run += Duration::hours(1);
+        }
+        self.start_at(now, next_run, TimeUnit::Hours, 1);
+        Ok(())
+    }
+
+    /// Runs every day at midnight.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TaskSpec::every_day_at`].
+    pub fn every_day(&mut self, now: NaiveDateTime) -> Result<(), String> {
+        self.every_day_at("00:00", now)
+    }
+
+    /// Runs every day at `time` (`HH:mm`). Unlike the monthly helpers it does not record the time.
+    ///
+    /// # Errors
+    ///
+    /// Fails with BoxLang's message for a time that is not `HH:mm`.
+    pub fn every_day_at(&mut self, time: &str, now: NaiveDateTime) -> Result<(), String> {
+        let time = validate_time(time)?;
+        let mut next_run = at_time(now, &time);
+        if now > next_run {
+            next_run += Duration::days(1);
+        }
+        self.start_at(now, next_run, TimeUnit::Days, 1);
+        Ok(())
+    }
+
+    /// Runs every week on Sunday at midnight.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TaskSpec::every_week_on`].
+    pub fn every_week(&mut self, now: NaiveDateTime) -> Result<(), String> {
+        self.every_week_on(7, "00:00", now)
+    }
+
+    /// Runs every week on `day_of_week` (1 Monday to 7 Sunday) at `time`. The first run is that day of
+    /// the current week, or the next week when it has passed.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a time that is not `HH:mm`, or a day that is not 1 to 7.
+    pub fn every_week_on(&mut self, day_of_week: i64, time: &str, now: NaiveDateTime) -> Result<(), String> {
+        let time = validate_time(time)?;
+        let mut next_run = at_time(with_day_of_week(now, day_of_week)?, &time);
+        if now > next_run {
+            next_run += Duration::weeks(1);
+        }
+        self.start_at(now, next_run, TimeUnit::Days, 7);
+        self.day_of_week = day_of_week as u32;
+        Ok(())
+    }
+
+    /// Runs every month on the 1st at midnight.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TaskSpec::every_month_on`].
+    pub fn every_month(&mut self, now: NaiveDateTime) -> Result<(), String> {
+        self.every_month_on(1, "00:00", now)
+    }
+
+    /// Runs every month on `day` at `time`. A day a month does not have runs on its last day.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a time that is not `HH:mm`, a day outside 1 to 31, and a day the current month does
+    /// not have (`Invalid date 'NOVEMBER 31'`), as BoxLang does.
+    pub fn every_month_on(&mut self, day: i64, time: &str, now: NaiveDateTime) -> Result<(), String> {
+        let time = validate_time(time)?;
+        let mut next_run = at_time(with_day_of_month(now, day)?, &time);
+        if now > next_run {
+            next_run = plus_months(next_run, 1);
+        }
+        self.start_at(now, next_run, TimeUnit::Days, 1);
+        self.day_of_month = day as u32;
+        self.task_time = time;
+        Ok(())
+    }
+
+    /// Runs on the first business day of every month at `time`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a time that is not `HH:mm`.
+    pub fn on_first_business_day_of_the_month(&mut self, time: &str, now: NaiveDateTime) -> Result<(), String> {
+        let time = validate_time(time)?;
+        let mut next_run = first_business_day(&time, false, now);
+        if now > next_run {
+            next_run = first_business_day(&time, true, now);
+        }
+        self.start_at(now, next_run, TimeUnit::Days, 1);
+        self.first_business_day = true;
+        self.task_time = time;
+        Ok(())
+    }
+
+    /// Runs on the last business day of every month at `time`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a time that is not `HH:mm`.
+    pub fn on_last_business_day_of_the_month(&mut self, time: &str, now: NaiveDateTime) -> Result<(), String> {
+        let time = validate_time(time)?;
+        let mut next_run = last_business_day(&time, false, now);
+        if now > next_run {
+            next_run = last_business_day(&time, true, now);
+        }
+        self.start_at(now, next_run, TimeUnit::Days, 1);
+        self.last_business_day = true;
+        self.task_time = time;
+        Ok(())
+    }
+
+    /// Runs every year on `month` and `day` at `time`, ticking daily and letting the date constraint
+    /// pick the day. Feb 29 is valid and runs in leap years only.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a time that is not `HH:mm`, a month outside 1 to 12 and a day the month cannot have.
+    pub fn every_year_on(&mut self, month: i64, day: i64, time: &str, now: NaiveDateTime) -> Result<(), String> {
+        let time = validate_time(time)?;
+        if !(1..=12).contains(&month) {
+            return Err(format!("Invalid month [{month}] for everyYearOn(). The month must be between 1 and 12"));
+        }
+        let longest = max_days_in_month(month as u32);
+        if day < 1 || day > i64::from(longest) {
+            return Err(format!("Invalid day [{day}] for month [{month}] in everyYearOn(). That month has at most {longest} days"));
+        }
+        let (hour, minute) = (time[..2].parse::<u32>().unwrap_or(0), time[3..].parse::<u32>().unwrap_or(0));
+        // The first run is the next year the date exists in at that time: a leap day can be eight years away.
+        let next_run = (now.year()..=now.year() + 8)
+            .filter_map(|year| NaiveDate::from_ymd_opt(year, month as u32, day as u32))
+            .filter_map(|date| date.and_hms_opt(hour, minute, 0))
+            .find(|candidate| *candidate >= now)
+            .ok_or_else(|| format!("No run found for everyYearOn( {month}, {day} )"))?;
+        self.start_at(now, next_run, TimeUnit::Days, 1);
+        self.annually = true;
+        self.annual_date = Some((month as u32, day as u32));
+        self.task_time = time;
+        Ok(())
+    }
+
+    /// Runs on Saturdays and Sundays at `time`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a time that is not `HH:mm`.
+    pub fn on_weekends(&mut self, time: &str, now: NaiveDateTime) -> Result<(), String> {
+        self.every_day_at(time, now)?;
+        self.weekends = true;
+        self.weekdays = false;
+        Ok(())
+    }
+
+    /// Runs Monday to Friday at `time`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a time that is not `HH:mm`.
+    pub fn on_weekdays(&mut self, time: &str, now: NaiveDateTime) -> Result<(), String> {
+        self.every_day_at(time, now)?;
+        self.weekdays = true;
+        self.weekends = false;
+        Ok(())
+    }
+
     /// Stops the task from running without unscheduling it.
     pub fn disable(&mut self) {
         self.disabled = true;
@@ -329,5 +543,94 @@ mod tests {
         t.with_no_overlaps();
         assert!(!t.disabled && t.cluster == Some(true) && t.no_overlaps);
         assert!(t.set_timezone("Foo").unwrap_err().contains("Foo"));
+    }
+
+    /// Builds the task the fixture row `label` describes, with the calendar helper BoxLang's generator called.
+    fn build(label: &str, now: NaiveDateTime) -> Result<TaskSpec, String> {
+        let mut t = task();
+        match label {
+            "hourAt15" => t.every_hour_at(15, now)?,
+            "hourAt0" => t.every_hour_at(0, now)?,
+            "day" => t.every_day(now)?,
+            "dayAt0330" => t.every_day_at("03:30", now)?,
+            "dayAt23" => t.every_day_at("23", now)?,
+            "week" => t.every_week(now)?,
+            "weekOn1" => t.every_week_on(1, "08:00", now)?,
+            "weekOn3" => t.every_week_on(3, "00:00", now)?,
+            "month" => t.every_month(now)?,
+            "monthOn15" => t.every_month_on(15, "09:15", now)?,
+            "monthOn28" => t.every_month_on(28, "00:00", now)?,
+            "lastBusiness" => t.on_last_business_day_of_the_month("17:00", now)?,
+            "lastBusinessMidnight" => t.on_last_business_day_of_the_month("00:00", now)?,
+            "year" => t.every_year_on(1, 1, "00:00", now)?,
+            "yearOnXmas" => t.every_year_on(12, 25, "00:00", now)?,
+            "yearOnLeap" => t.every_year_on(2, 29, "12:00", now)?,
+            "weekdays" => t.on_weekdays("08:00", now)?,
+            "weekends" => t.on_weekends("00:00", now)?,
+            "mondays" | "tuesdays" | "wednesdays" | "thursdays" | "fridays" | "saturdays" | "sundays" => {
+                let day = ["mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays"].iter().position(|d| *d == label).unwrap();
+                // the generator gave onTuesdays no time
+                t.every_week_on(day as i64 + 1, if label == "tuesdays" { "00:00" } else { "07:00" }, now)?
+            }
+            other => panic!("unknown fixture row {other}"),
+        }
+        Ok(t)
+    }
+
+    /// Replays the rows BoxLang's own calendar helpers wrote (`gen_calendar_fixture.bxs`): every field the helper sets, and
+    /// the first-run delay, which depends on the clock, so it must fall between the delays computed from the two clock
+    /// readings around the call.
+    #[test]
+    fn calendar_helpers_match_boxlang() {
+        let fixture = include_str!("../../../../tests/scheduler_oracle/calendar_fixture.txt");
+        let parse_time = |text: &str| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").unwrap();
+        let mut rows = 0;
+        for line in fixture.lines() {
+            let c: Vec<&str> = line.split(" | ").collect();
+            assert_eq!(c.len(), 16, "{line}");
+            let (before, after) = (parse_time(c[14]), parse_time(c[15]));
+            let (low, high) = (build(c[0], before).unwrap(), build(c[0], after).unwrap());
+            let t = low.clone();
+            let flag = |text: &str| text == "true";
+            assert_eq!((t.period.to_string(), t.time_unit.to_string()), (c[1].to_string(), c[2].to_string()), "{}", c[0]);
+            assert_eq!(format!("[{}]", t.task_time), c[3], "{} task time", c[0]);
+            assert_eq!((t.day_of_week.to_string(), t.day_of_month.to_string()), (c[4].to_string(), c[5].to_string()), "{} days", c[0]);
+            assert_eq!((t.weekdays, t.weekends, t.first_business_day, t.last_business_day, t.annually), (flag(c[6]), flag(c[7]), flag(c[8]), flag(c[9]), flag(c[10])), "{} flags", c[0]);
+            let annual = t.annual_date.map_or("none".to_string(), |(m, d)| format!("--{m:02}-{d:02}"));
+            assert_eq!(annual, c[11], "{} annual date", c[0]);
+            assert_eq!(c[13], "SECONDS");
+            assert_eq!(t.initial_delay_unit, Some(TimeUnit::Seconds));
+            let delay: i64 = c[12].parse().unwrap();
+            let (a, b) = (low.initial_delay, high.initial_delay);
+            assert!((a.min(b) - 1..=a.max(b) + 1).contains(&delay), "{} delay {delay} not in [{a}, {b}]", c[0]);
+            rows += 1;
+        }
+        assert!(rows >= 20, "the fixture was read: {rows} rows");
+    }
+
+    #[test]
+    fn calendar_helper_values_and_errors() {
+        let now = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(10, 0, 0).unwrap();
+        let mut t = task();
+        t.every_day_at("09:00", now).unwrap();
+        // 09:00 passed today: tomorrow, 23 h away
+        assert_eq!((t.initial_delay, t.period), (23 * 3600, 86_400));
+        assert_eq!(t.every_day_at("9:00", now).unwrap_err(), "Invalid time representation (9:00). Time is represented in 24 hour minute format => HH:mm");
+        // Nov has no 31st: BoxLang fails while the date is in November
+        let november = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        assert_eq!(task().every_month_on(31, "00:00", november).unwrap_err(), "Invalid date 'NOVEMBER 31'");
+        assert_eq!(task().every_week_on(8, "00:00", now).unwrap_err(), "Invalid value for DayOfWeek (valid values 1 - 7): 8");
+        assert_eq!(task().every_year_on(13, 1, "00:00", now).unwrap_err(), "Invalid month [13] for everyYearOn(). The month must be between 1 and 12");
+        assert_eq!(task().every_year_on(2, 30, "00:00", now).unwrap_err(), "Invalid day [30] for month [2] in everyYearOn(). That month has at most 29 days");
+        // a leap day waits for a leap year: 2026-12-09 to 2028-02-29 12:00
+        let mut leap = task();
+        leap.every_year_on(2, 29, "12:00", now).unwrap();
+        let target = NaiveDate::from_ymd_opt(2028, 2, 29).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        assert_eq!(leap.initial_delay, (target - now).num_seconds());
+        // first business day of Jan 2027 (a Friday) from 2026-12-09 is Jan 1: the month starts on a weekday
+        let mut first = task();
+        first.on_first_business_day_of_the_month("08:00", now).unwrap();
+        assert_eq!(first.initial_delay, (NaiveDate::from_ymd_opt(2027, 1, 1).unwrap().and_hms_opt(8, 0, 0).unwrap() - now).num_seconds());
+        assert!(first.first_business_day);
     }
 }
