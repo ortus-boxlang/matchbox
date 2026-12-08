@@ -1,0 +1,19 @@
+// A cron task fires on its expression, a failing task keeps its schedule, hooks run on every tick.
+function p( label, value ) { println( label & " = " & value ); }
+function between( n, low, high ) { return n >= low && n <= high; }
+s = schedulerNew( "oracle7", "UTC" );
+log = { cron: 0, failing: 0, failures: 0, befores: 0, afters: 0 };
+s.task( "cron" ).call( () => { log.cron++; } ).cron( "* * * * * *" );
+s.task( "failing" ).call( () => { log.failing++; throw( message="always" ); } ).every( 200, "milliseconds" )
+	.onFailure( ( task, e ) => { log.failures++; } );
+s.task( "hooked" ).call( () => 1 ).every( 200, "milliseconds" )
+	.before( ( task ) => { log.befores++; } ).after( ( task, result ) => { log.afters++; } );
+s.startup();
+sleep( 2300 );
+failureStats = s.getTaskStats().failing.totalFailures;
+s.shutdown();
+p( "cron fired", between( log.cron, 1, 3 ) );
+p( "failing kept running", between( log.failing, 5, 12 ) );
+p( "every failure counted", log.failing == log.failures );
+p( "hooks each tick", between( log.befores, 5, 12 ) & " " & ( log.befores == log.afters ) );
+p( "failure stats", failureStats == log.failures );

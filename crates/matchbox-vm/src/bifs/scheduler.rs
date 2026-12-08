@@ -7,11 +7,12 @@
 
 use crate::scheduler::record::{RunOutcome, RunStart};
 use crate::scheduler::scheduler::{SchedulerCore, StartSkip, TaskStart};
-use crate::scheduler::task::{PlanKind, TaskSpec, WhenGate};
+use crate::scheduler::task::{Plan, PlanKind, TaskSpec, WhenGate};
 use crate::scheduler::time::{Clock, SystemClock, TimeUnit, ZoneId};
 use crate::types::{BxNativeObject, BxVM, BxValue, NativeBif};
 use crate::vm::gc::RootedValue;
 use chrono::{DateTime, NaiveDateTime, Utc};
+use web_time::{Duration, Instant};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -39,6 +40,12 @@ struct Payload {
     meta: Option<Rc<RootedValue>>,
     /// The result of the last run, `None` for none.
     last_result: Option<Rc<RootedValue>>,
+    /// What the driver does for the task, `None` until the scheduler starts.
+    plan: Option<Plan>,
+    /// When the next tick is due, `None` once a task that runs once has run.
+    next_due: Option<Instant>,
+    /// When the run in progress started.
+    run_started: Option<Instant>,
 }
 
 impl std::fmt::Debug for Payload {
@@ -53,6 +60,8 @@ type Shared = Rc<RefCell<SchedulerCore<Payload>>>;
 thread_local! {
     /// The schedulers of this VM by name, in registration order. A VM runs on one thread.
     static SCHEDULERS: RefCell<Vec<(String, Shared)>> = const { RefCell::new(Vec::new()) };
+    /// The script function each task runs as a fiber, handed over by the prelude's `schedulerNew`.
+    static LOOP: RefCell<Option<Rc<RootedValue>>> = const { RefCell::new(None) };
 }
 
 /// The class BoxLang's messages name when a method with a checked exception fails.
@@ -268,13 +277,13 @@ impl BxNativeObject for TaskObject {
                 })?)
             }
             "spaceddelay" => {
-                let (delay, unit) = (number_arg(vm, args, 0, 0.0) as i64, args.get(1).map(|u| vm.to_string(*u)));
-                let unit = match unit.map(|u| TimeUnit::parse(&u)).transpose() {
-                    Ok(unit) => unit.unwrap_or(TimeUnit::Milliseconds),
-                    Err(message) => return fail(vm, message),
-                };
+                // BoxLang only has spacedDelay( long ): a unit is a Java TimeUnit a script cannot give.
+                if args.len() > 1 {
+                    return Err(typed_error(vm, "Application", format!("Error getting method [spacedDelay] for class [{TASK_CLASS}]")));
+                }
+                let delay = number_arg(vm, args, 0, 0.0) as i64;
                 Some(self.with_spec(|s, _, _| {
-                    s.spaced_delay(delay, unit);
+                    s.spaced_delay(delay, TimeUnit::Milliseconds);
                     Ok(())
                 })?)
             }
@@ -448,7 +457,7 @@ impl BxNativeObject for TaskObject {
             }
             "run" => {
                 let force = args.first().is_some_and(|v| v.is_bool() && v.as_bool());
-                run_task(vm, &self.scheduler, &self.name, force)?;
+                run_task(vm, &self.scheduler, &self.name, force, None)?;
                 return Ok(this);
             }
             "isconstrained" => {
@@ -610,13 +619,25 @@ fn call_hook(vm: &mut dyn BxVM, hook: &Option<Rc<RootedValue>>, args: Vec<BxValu
     vm.call_function_by_value(&func, args, chunk).map(Some)
 }
 
-/// Runs one task once, as the executor or `task.run()` does: decides whether it runs, calls the
-/// hooks and the body, and records the outcome. A forced run skips the checks.
-///
-/// # Errors
-///
-/// Fails when the task is not found. An error of the task body is a failed run, not an error here.
-pub(super) fn run_task(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool) -> Result<(), String> {
+/// How [`run_begin`] decided.
+enum Begin {
+    /// The tick does not run.
+    Skip,
+    /// The tick runs: this is the body to call.
+    Run {
+        /// The task as a script value, for the hooks.
+        task: BxValue,
+        /// A function body, or the object whose `method` is called.
+        body: Option<BxValue>,
+        /// The method called on an object body.
+        method: String,
+    },
+}
+
+/// The first half of a run: decides whether the tick runs and calls the `before` hooks. The body is
+/// called by the caller, which is what lets a task that sleeps yield to the others when it is
+/// called from a fiber. A `before` that fails is a failed run.
+fn run_begin(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool, due: Option<NaiveDateTime>) -> Result<Begin, String> {
     let task = BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(TaskObject { scheduler: scheduler.clone(), name: name.to_string() }))));
     let started = now();
     // The script's `when` runs before the decision, but only when the decision would reach it.
@@ -632,57 +653,97 @@ pub(super) fn run_task(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force:
     };
     let start = {
         let mut core = scheduler.borrow_mut();
-        core.record_mut(name)?.begin_run(started, None, force, &mut || when_value)
+        core.record_mut(name)?.begin_run(started, due, force, &mut || when_value)
     };
     if matches!(start, RunStart::Skip(_)) {
-        return Ok(());
+        return Ok(Begin::Skip);
     }
-    let (payload_hooks, method) = {
-        let core = scheduler.borrow();
-        let p = &core.record(name)?.payload;
-        ((p.body.clone(), p.before.clone(), p.after.clone(), p.on_success.clone(), p.on_failure.clone()), p.method.clone())
+    let (body, before, method) = {
+        let mut core = scheduler.borrow_mut();
+        let record = core.record_mut(name)?;
+        record.payload.run_started = Some(Instant::now());
+        (record.payload.body.clone(), record.payload.before.clone(), record.payload.method.clone())
     };
-    let (body, before, after, on_success, on_failure) = payload_hooks;
-    let tick = std::time::Instant::now();
-    let outcome = (|| -> Result<(), String> {
-        call_hook(vm, &before, vec![task])?;
-        let chunk = vm.current_chunk().ok_or("No chunk context available")?;
-        let result = match &body {
-            Some(b) => {
-                let value = vm.read_retained_value(b)?;
-                if vm.instance_class_name(value).is_ok() { vm.call_method_by_value(value, &method, vec![], chunk)? } else { vm.call_function_by_value(&value, vec![], chunk)? }
-            }
-            None => BxValue::new_null(),
-        };
-        let rooted = if result.is_null() { None } else { Some(vm.retain_value(result)?) };
-        scheduler.borrow_mut().record_mut(name)?.payload.last_result = rooted;
-        let attempt = attempt_of(vm, Some(result))?;
-        call_hook(vm, &after, vec![task, attempt])?;
-        call_hook(vm, &on_success, vec![task, attempt])?;
-        Ok(())
-    })();
-    let outcome_kind = match outcome {
-        Ok(()) => RunOutcome::Success,
-        Err(message) => {
-            if vm.is_native_abort(&message) {
-                RunOutcome::Abort
-            } else {
-                // The failure handlers get the error as a struct with its message.
-                let exception = vm.struct_new();
-                let text = string(vm, message.clone());
-                vm.struct_set(exception, "message", text);
-                let value = BxValue::new_ptr(exception);
-                let _ = call_hook(vm, &on_failure, vec![task, value]);
-                if let Ok(attempt) = attempt_of(vm, Some(value)) {
-                    let _ = call_hook(vm, &after, vec![task, attempt]);
-                }
-                RunOutcome::Failure
+    if let Err(message) = call_hook(vm, &before, vec![task]) {
+        let error = error_value(vm, &message);
+        run_end(vm, scheduler, name, RunOutcome::Failure, BxValue::new_null(), Some(error))?;
+        return Ok(Begin::Skip);
+    }
+    let body = match body {
+        Some(b) => Some(vm.read_retained_value(&b)?),
+        None => None,
+    };
+    Ok(Begin::Run { task, body, method })
+}
+
+/// The error of a failed run as the failure hooks get it: a struct with its message.
+fn error_value(vm: &mut dyn BxVM, message: &str) -> BxValue {
+    let exception = vm.struct_new();
+    let text = string(vm, message.to_string());
+    vm.struct_set(exception, "message", text);
+    BxValue::new_ptr(exception)
+}
+
+/// The second half of a run: stores the result, calls the `after`, `onSuccess` and `onFailure`
+/// hooks and records the counters and the next run.
+fn run_end(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, outcome: RunOutcome, result: BxValue, error: Option<BxValue>) -> Result<(), String> {
+    let task = BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(TaskObject { scheduler: scheduler.clone(), name: name.to_string() }))));
+    let (after, on_success, on_failure, started) = {
+        let mut core = scheduler.borrow_mut();
+        let record = core.record_mut(name)?;
+        let p = &record.payload;
+        (p.after.clone(), p.on_success.clone(), p.on_failure.clone(), p.run_started)
+    };
+    match outcome {
+        RunOutcome::Success => {
+            let rooted = if result.is_null() { None } else { Some(vm.retain_value(result)?) };
+            scheduler.borrow_mut().record_mut(name)?.payload.last_result = rooted;
+            let attempt = attempt_of(vm, Some(result))?;
+            let _ = call_hook(vm, &after, vec![task, attempt]);
+            let _ = call_hook(vm, &on_success, vec![task, attempt]);
+        }
+        RunOutcome::Abort => {
+            let attempt = attempt_of(vm, None)?;
+            let _ = call_hook(vm, &on_success, vec![task, attempt]);
+        }
+        RunOutcome::Failure => {
+            let error = error.unwrap_or_else(BxValue::new_null);
+            let _ = call_hook(vm, &on_failure, vec![task, error]);
+            if let Ok(attempt) = attempt_of(vm, Some(error)) {
+                let _ = call_hook(vm, &after, vec![task, attempt]);
             }
         }
-    };
-    let elapsed = i64::try_from(tick.elapsed().as_millis()).unwrap_or(i64::MAX);
-    scheduler.borrow_mut().record_mut(name)?.finish_run(outcome_kind, now(), elapsed);
+    }
+    let elapsed = started.map_or(0, |s| i64::try_from(s.elapsed().as_millis()).unwrap_or(i64::MAX));
+    scheduler.borrow_mut().record_mut(name)?.finish_run(outcome, now(), elapsed);
     Ok(())
+}
+
+/// Runs one task once from native code, as `task.run()` does: both halves around a nested call of
+/// the body. A forced run skips the checks. The executor does not use this: it calls the body from
+/// the task's fiber so a body that sleeps lets the other tasks run.
+///
+/// # Errors
+///
+/// Fails when the task is not found. An error of the task body is a failed run, not an error here.
+pub(super) fn run_task(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool, due: Option<NaiveDateTime>) -> Result<(), String> {
+    let Begin::Run { body, method, .. } = run_begin(vm, scheduler, name, force, due)? else { return Ok(()) };
+    let called = (|| -> Result<BxValue, String> {
+        let chunk = vm.current_chunk().ok_or("No chunk context available")?;
+        match body {
+            Some(value) if vm.instance_class_name(value).is_ok() => vm.call_method_by_value(value, &method, vec![], chunk),
+            Some(value) => vm.call_function_by_value(&value, vec![], chunk),
+            None => Ok(BxValue::new_null()),
+        }
+    })();
+    match called {
+        Ok(result) => run_end(vm, scheduler, name, RunOutcome::Success, result, None),
+        Err(message) if vm.is_native_abort(&message) => run_end(vm, scheduler, name, RunOutcome::Abort, BxValue::new_null(), None),
+        Err(message) => {
+            let error = error_value(vm, &message);
+            run_end(vm, scheduler, name, RunOutcome::Failure, BxValue::new_null(), Some(error))
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -802,22 +863,137 @@ impl BxNativeObject for SchedulerObject {
     }
 }
 
-/// Starts a scheduler: plans its tasks. The tasks are handed to the executor by the driver.
+/// A duration of `amount` of `unit`, never negative.
+fn std_duration(unit: TimeUnit, amount: i64) -> Duration {
+    let nanos = (i128::from(amount.max(0)) * unit.nanos()).min(i128::from(u64::MAX));
+    Duration::from_nanos(nanos as u64)
+}
+
+/// The id of a run of the scheduler: the microsecond it started in. A fiber of an earlier run stops.
+fn generation(core: &Shared) -> i64 {
+    core.borrow().started_at().map_or(0, |t| t.timestamp_micros())
+}
+
+/// Starts a scheduler: plans its tasks and gives each one a fiber that sleeps until the task is due.
 fn start_scheduler(vm: &mut dyn BxVM, core: &Shared) -> Result<(), String> {
     let report = core.borrow_mut().startup(now());
-    if let Some(report) = report {
-        for entry in report {
-            match entry {
-                TaskStart::Scheduled { name, plan } => {
-                    let _ = (name, plan.kind == PlanKind::Once);
+    let Some(report) = report else { return Ok(()) };
+    let loop_fn = LOOP.with(|l| l.borrow().clone()).ok_or_else(|| typed_error(vm, "Application", "The scheduler cannot start: its task loop is missing".to_string()))?;
+    let loop_value = vm.read_retained_value(&loop_fn)?;
+    let chunk = vm.current_chunk().ok_or("No chunk context available")?;
+    let (scheduler_name, run) = (core.borrow().name().to_string(), generation(core));
+    for entry in report {
+        if let TaskStart::Scheduled { name, plan } = entry {
+            {
+                let mut scheduler = core.borrow_mut();
+                let payload = &mut scheduler.record_mut(&name)?.payload;
+                payload.plan = Some(plan);
+                payload.next_due = Some(Instant::now() + std_duration(plan.unit, plan.delay));
+            }
+            let args = vec![string(vm, scheduler_name.clone()), string(vm, name), BxValue::new_number(run as f64)];
+            vm.spawn_by_value(&loop_value, args, 0, chunk.clone())?;
+        }
+    }
+    Ok(())
+}
+
+/// The task a fiber of the driver is for, `None` when the fiber should stop: the scheduler was
+/// shut down or restarted since, or the task was removed.
+fn live_task(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<Option<(Shared, String)>, String> {
+    let (scheduler_name, task_name) = (text_arg(vm, args, 0, ""), text_arg(vm, args, 1, ""));
+    let run = number_arg(vm, args, 2, 0.0) as i64;
+    let Some(core) = SCHEDULERS.with(|all| all.borrow().iter().find(|(n, _)| n == &scheduler_name).map(|(_, c)| c.clone())) else { return Ok(None) };
+    let live = {
+        let scheduler = core.borrow();
+        scheduler.has_started() && !scheduler.is_shutting_down() && scheduler.started_at().map(|t| t.timestamp_micros()) == Some(run) && scheduler.has_task(&task_name)
+    };
+    Ok(if live { Some((core, task_name)) } else { None })
+}
+
+/// `__bxSchedulerWait( scheduler, task, run )`: how many milliseconds the task's fiber sleeps
+/// before its next tick, or -1 when the fiber is done.
+fn driver_wait(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let Some((core, name)) = live_task(vm, args)? else { return Ok(BxValue::new_number(-1.0)) };
+    let due = core.borrow().record(&name)?.payload.next_due;
+    Ok(BxValue::new_number(match due {
+        Some(due) => due.saturating_duration_since(Instant::now()).as_millis() as f64,
+        None => -1.0,
+    }))
+}
+
+/// `__bxSchedulerBegin( scheduler, task, run )`: the first half of a tick. Answers a struct: `run`
+/// is true when the body is to be called (`body` is the function, or `target` and `method` name an
+/// object's method), false when the tick is skipped.
+fn driver_begin(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let job = vm.struct_new();
+    let Some((core, name)) = live_task(vm, args)? else {
+        vm.struct_set(job, "run", BxValue::new_bool(false));
+        return Ok(BxValue::new_ptr(job));
+    };
+    let (plan, due) = {
+        let scheduler = core.borrow();
+        let payload = &scheduler.record(&name)?.payload;
+        (payload.plan, payload.next_due)
+    };
+    let (Some(plan), Some(due)) = (plan, due) else {
+        vm.struct_set(job, "run", BxValue::new_bool(false));
+        return Ok(BxValue::new_ptr(job));
+    };
+    // The local time the tick was due is what constraints are judged against.
+    let late = Instant::now().saturating_duration_since(due);
+    let zone = core.borrow().record(&name)?.spec.timezone.clone();
+    let due_local = zone.to_local(now() - chrono::Duration::from_std(late).unwrap_or_default());
+    // A fixed rate counts from when the tick was due, so the next one is set now; a fixed delay and a
+    // task that runs once are set when the run ends or never.
+    {
+        let mut scheduler = core.borrow_mut();
+        let payload = &mut scheduler.record_mut(&name)?.payload;
+        payload.next_due = match plan.kind {
+            PlanKind::Once => None,
+            PlanKind::FixedRate { period } => Some(due + std_duration(plan.unit, period)),
+            PlanKind::FixedDelay { .. } => None,
+        };
+    }
+    let begin = run_begin(vm, &core, &name, false, Some(due_local))?;
+    if let (Begin::Skip, PlanKind::FixedDelay { spaced }) = (&begin, plan.kind) {
+        if let Ok(record) = core.borrow_mut().record_mut(&name) {
+            record.payload.next_due = Some(Instant::now() + std_duration(plan.unit, spaced));
+        }
+    }
+    match begin {
+        Begin::Skip => vm.struct_set(job, "run", BxValue::new_bool(false)),
+        Begin::Run { body, method, .. } => {
+            vm.struct_set(job, "run", BxValue::new_bool(true));
+            match body {
+                Some(value) if vm.instance_class_name(value).is_ok() => {
+                    vm.struct_set(job, "target", value);
+                    let m = string(vm, method);
+                    vm.struct_set(job, "method", m);
                 }
-                TaskStart::Skipped { reason: StartSkip::NoCallable(_), .. } => {}
-                TaskStart::Skipped { .. } => {}
+                Some(value) => vm.struct_set(job, "body", value),
+                None => {}
             }
         }
     }
-    let _ = vm;
-    Ok(())
+    Ok(BxValue::new_ptr(job))
+}
+
+/// `__bxSchedulerEnd( scheduler, task, run, completed, failed, result, error )`: the second half of
+/// a tick. A body that neither completed nor failed was aborted.
+fn driver_end(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let Some((core, name)) = live_task(vm, args)? else { return Ok(BxValue::new_null()) };
+    let flag = |i: usize| args.get(i).is_some_and(|v| v.is_bool() && v.as_bool());
+    let outcome = if flag(3) { RunOutcome::Success } else if flag(4) { RunOutcome::Failure } else { RunOutcome::Abort };
+    let result = args.get(5).copied().unwrap_or_else(BxValue::new_null);
+    let error = args.get(6).copied().filter(|v| !v.is_null());
+    run_end(vm, &core, &name, outcome, result, error)?;
+    let mut scheduler = core.borrow_mut();
+    if let Ok(record) = scheduler.record_mut(&name)
+        && let Some(Plan { kind: PlanKind::FixedDelay { spaced }, unit, .. }) = record.payload.plan
+    {
+        record.payload.next_due = Some(Instant::now() + std_duration(unit, spaced));
+    }
+    Ok(BxValue::new_null())
 }
 
 /// Shuts a scheduler down.
@@ -840,8 +1016,12 @@ fn restart_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool) -> Result<()
     start_scheduler(vm, core)
 }
 
-/// `schedulerNew( name [, timezone [, force]] )`.
+/// `__bxSchedulerNew( name, timezone, force, loop )`, which the prelude's `schedulerNew` calls with
+/// the function each task runs as a fiber.
 fn scheduler_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    if let Some(function) = root(vm, args, 3)? {
+        LOOP.with(|l| *l.borrow_mut() = Some(function));
+    }
     let name = text_arg(vm, args, 0, "");
     if name.is_empty() {
         return Err(typed_error(vm, "Application", "The parameter [name] cannot be empty".to_string()));
@@ -932,7 +1112,10 @@ fn scheduler_lifecycle(vm: &mut dyn BxVM, args: &[BxValue], restart: bool) -> Re
 
 /// Registers the `scheduler*` BIFs.
 pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
-    bifs.insert("schedulernew".to_string(), NativeBif::positional(scheduler_new));
+    bifs.insert("__bxschedulernew".to_string(), NativeBif::positional(scheduler_new));
+    bifs.insert("__bxschedulerwait".to_string(), NativeBif::positional(driver_wait));
+    bifs.insert("__bxschedulerbegin".to_string(), NativeBif::positional(driver_begin));
+    bifs.insert("__bxschedulerend".to_string(), NativeBif::positional(driver_end));
     bifs.insert("schedulerget".to_string(), NativeBif::positional(scheduler_get));
     bifs.insert("schedulerlist".to_string(), NativeBif::positional(scheduler_list));
     bifs.insert("schedulergetall".to_string(), NativeBif::positional(scheduler_get_all));
