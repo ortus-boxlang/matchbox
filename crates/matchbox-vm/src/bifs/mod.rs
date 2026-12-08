@@ -2629,6 +2629,7 @@ fn len(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     }
     if let Some(id) = args[0].as_gc_id() {
         // A query measures as its row count, as in BoxLang.
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(rows) = vm.native_object_query_row_count(id) {
             return Ok(BxValue::new_number(rows as f64));
         }
@@ -3153,6 +3154,7 @@ pub(crate) fn struct_key_exists_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Resu
     if let Some(id) = args[0].as_gc_id() {
         let key = vm.to_string(args[1]);
         // The keys of a query are its columns.
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(columns) = vm.native_object_query_columns(id) {
             return Ok(BxValue::new_bool(columns.iter().any(|column| column.name.eq_ignore_ascii_case(&key))));
         }
@@ -3167,10 +3169,14 @@ fn struct_key_array_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, 
         return Err("structKeyArray() expects 1 argument".to_string());
     }
     if let Some(id) = args[0].as_gc_id() {
+        #[cfg(not(target_arch = "wasm32"))]
         let keys = match vm.native_object_query_columns(id) {
             Some(columns) => columns.into_iter().map(|column| column.name).collect(),
             None => vm.struct_key_array(id),
         };
+        // A browser build has no queries.
+        #[cfg(target_arch = "wasm32")]
+        let keys = vm.struct_key_array(id);
         let arr_id = vm.array_new();
         for key in keys {
             let s_id = vm.string_new(key);
