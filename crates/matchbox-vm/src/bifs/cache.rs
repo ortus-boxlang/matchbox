@@ -402,6 +402,16 @@ fn attempt<V: CacheValue>(vm: &mut dyn BxVM, value: Option<V>) -> Result<BxValue
     Ok(object(vm, AttemptObject { value }))
 }
 
+/// An `Attempt` of a script value, empty for none or null. Other BoxLang code that hands out an
+/// `Optional` (the scheduler's `after` hook) uses it.
+pub(super) fn attempt_of(vm: &mut dyn BxVM, value: Option<BxValue>) -> Result<BxValue, String> {
+    let value = match value.filter(|v| !v.is_null()) {
+        Some(v) => Some(vm.retain_value(v)?),
+        None => None,
+    };
+    Ok(object(vm, AttemptObject { value }))
+}
+
 impl AttemptObject {
     /// The value, or `BxValue` null when empty.
     fn read(&self, vm: &dyn BxVM) -> Result<BxValue, String> {

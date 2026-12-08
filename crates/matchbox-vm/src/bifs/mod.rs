@@ -110,6 +110,7 @@ mod jni {
 }
 mod binary;
 pub mod cache;
+pub mod scheduler;
 pub(crate) mod cache_component;
 pub(crate) mod cli;
 mod conversion;
@@ -626,6 +627,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     watcher::register_watcher_bifs(&mut bifs);
     xml::register_xml_bifs(&mut bifs);
     cache::register_cache_bifs(&mut bifs);
+    scheduler::register_scheduler_bifs(&mut bifs);
     net::register_net_bifs(&mut bifs);
 
     bifs

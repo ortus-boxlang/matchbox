@@ -69,7 +69,7 @@ Same harness as the cache: `tests/scheduler_oracle/{cases,expected}` with script
 | S2 | Cron (done) | `cron.rs`, a port of `CronExpression`, tested against 189 results BoxLang's own class wrote (`tests/scheduler_oracle/cron_fixture.txt`, made by `gen_cron_fixture.bxs`) |
 | S3 | Task engine | `task.rs`, in five steps S3a to S3e (see "S3: the task engine") |
 | S4 (done) | Scheduler core | `scheduler.rs` (`SchedulerCore<T>`: registration with BoxLang's errors, `startup` returning what each task asks of the executor, `begin_shutdown` and `complete_shutdown`, restart helpers) and `record.rs` (`TaskRecord<T>`, the stats, and the run protocol `begin_run` and `finish_run`: disabled, constraints, the `when` or cron gate, the counters and the next run). Hooks, the task body and the cluster claim stay in the glue |
-| S5 | VM glue and BIFs | `ScheduledTask` and `Scheduler` objects, `scheduler*` BIFs, the `scheduled-tasks` executor really running tasks |
+| S5 (done: objects, BIFs and manual runs; the executor is S6, and `schedulerStart` with a class is S7) | VM glue and BIFs | `bifs/scheduler.rs`: the scheduler and task objects with the whole DSL and getters, `schedulerNew`, `Get`, `GetAll`, `List`, `Stats`, `Shutdown`, `Restart`, and `run()` with the hooks, `Attempt` results and counters. Oracle cases 01 to 05 pass; the default zone is the machine's (`ZoneId::system()`, no new dependency) |
 | S6 | Fiber driver | `driver.rs`, graceful shutdown, `shutdownGraceSeconds`, the browser pump |
 | S7 | CLI and `bx:schedule` | `matchbox schedule`, `--report`, the component |
 | S8 | Clustering | `onOneServer`, claim and heartbeat on the cache |
