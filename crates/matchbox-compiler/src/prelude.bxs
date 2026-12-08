@@ -1143,3 +1143,44 @@ function __bxSchedulerLoop(schedulerName, taskName, run) {
         }
     }
 }
+
+/**
+ * Builds a scheduler from a scheduler class: constructs the class without `init()`, injects the
+ * `scheduler` variable, runs its `configure()` and starts it, which calls `onStartup()`. The name is
+ * the class name unless one is given or `configure()` sets it.
+ */
+function schedulerStart(className, name = "", force = false) {
+    var sched = __bxSchedulerLoad(className, name, force);
+    sched.startup();
+    return sched;
+}
+
+/**
+ * Registers a scheduler class without starting it: constructs it, injects `scheduler` and runs
+ * `configure()`.
+ */
+function __bxSchedulerLoad(className, name = "", force = false) {
+    var instance = __bxAppNew(className);
+    var sched = schedulerNew(len(name) ? name : className, "", force);
+    __bxSchedulerClass(sched.getSchedulerName(), instance);
+    return sched;
+}
+
+/**
+ * What `matchbox schedule File.bx` runs: starts the scheduler class and waits for Ctrl+C, then
+ * shuts the scheduler down. Prints the messages of `boxlang schedule`.
+ */
+function __bxSchedulerHost(className, file) {
+    println("- Starting scheduler from file: [" & file & "]");
+    var sched = __bxSchedulerLoad(className);
+    println("√ Scheduler registered successfully");
+    println("Press Ctrl+C to stop the scheduler and exit.");
+    println("=========================================");
+    println("");
+    sched.startup();
+    while (!__bxSchedulerStopped()) {
+        sleep(100);
+    }
+    println("- Shutting down scheduler...");
+    sched.shutdown();
+}

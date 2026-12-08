@@ -264,6 +264,8 @@ pub trait BxVM {
     /// Creates an instance of a class value without calling `init()` (BoxLang does not call it on
     /// the Application class).
     fn construct_class_without_init(&mut self, _class: BxValue) -> Result<BxValue, String> { Err("Class construction unavailable".into()) }
+    /// Sets a variable in the `variables` scope of an object, the way BoxLang injects `scheduler` into a scheduler class.
+    fn set_instance_variable_value(&mut self, _receiver: BxValue, _name: &str, _value: BxValue) -> Result<(), String> { Err("Instance variables unavailable".into()) }
     fn construct_native_class(&mut self, class_name: &str, args: &[BxValue]) -> Result<BxValue, String>;
     fn construct_box_class(&mut self, _class_name: &str, _args: Vec<BxValue>, _names: Option<Vec<String>>) -> Result<BxValue, String> {
         Err("BoxLang class construction unavailable".into())

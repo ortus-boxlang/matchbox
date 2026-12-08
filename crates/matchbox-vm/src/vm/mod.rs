@@ -658,6 +658,10 @@ impl VM {
 }
 
 impl BxVM for VM {
+    fn set_instance_variable_value(&mut self, receiver: BxValue, name: &str, value: BxValue) -> Result<(), String> {
+        VM::set_instance_variable(self, receiver, name, value).map_err(|e| e.to_string())
+    }
+
     #[cfg(not(target_os = "espidf"))]
     fn box_runtime(&mut self) -> Result<BxValue, String> {
         Ok(crate::module_services::Services::for_vm(self).runtime())

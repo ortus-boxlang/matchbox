@@ -846,6 +846,10 @@ pub fn run() -> Result<()> {
         run_esp32_doctor()?;
         return Ok(());
     }
+    if all_args.get(1).map(|s| s.as_str()) == Some("schedule") {
+        run_schedule(&all_args[2..])?;
+        return Ok(());
+    }
     if all_args.get(1).map(|s| s.as_str()) == Some("lambda") {
         run_lambda_command(&all_args[2..])?;
         return Ok(());
@@ -1036,6 +1040,7 @@ pub fn run() -> Result<()> {
                     is_full_flash,
                     esp32_web,
                     script_args,
+                    ClassEntry::Main,
                 )?;
             }
         }
@@ -1309,6 +1314,42 @@ fn init_runtime(home: Option<&str>, config: Option<&str>, strict: bool) -> Resul
 #[cfg(any(target_family = "wasm", target_os = "espidf"))]
 fn init_runtime(_home: Option<&str>, _config: Option<&str>, _strict: bool) -> Result<()> {
     Ok(())
+}
+
+/// `matchbox schedule Scheduler.bx`: runs a scheduler class until Ctrl+C, then shuts it down.
+/// Usage mistakes (not a `.bx` file, a missing file) are one line on stderr and exit code 1, like
+/// `boxlang schedule`.
+///
+/// # Errors
+///
+/// Fails when the class cannot be compiled or the scheduler raises an error while running.
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+fn run_schedule(args: &[String]) -> Result<()> {
+    let Some(file) = args.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("Usage: matchbox schedule <Scheduler.bx>");
+        std::process::exit(1);
+    };
+    if !file.to_ascii_lowercase().ends_with(".bx") {
+        eprintln!("Scheduler must be a .bx file, found: {file}");
+        std::process::exit(1);
+    }
+    let path = Path::new(file);
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if !absolute.is_file() {
+        eprintln!("Scheduler file not found: {}", absolute.display());
+        std::process::exit(1);
+    }
+    ctrlc::set_handler(matchbox_vm::bifs::scheduler::request_stop)?;
+    process_file_with_args(
+        path, false, None, Vec::new(), false, false, false, None, &[], false, None, false, false, false, false,
+        Vec::new(), ClassEntry::Scheduler,
+    )
+}
+
+/// The scheduler host needs signals and threads that these targets do not have.
+#[cfg(any(target_family = "wasm", target_os = "espidf"))]
+fn run_schedule(_args: &[String]) -> Result<()> {
+    bail!("matchbox schedule is not available on this target")
 }
 
 fn run_lambda_command(args: &[String]) -> Result<()> {
@@ -1877,13 +1918,25 @@ pub fn process_file(
         is_full_flash,
         esp32_web,
         Vec::new(),
+        ClassEntry::Main,
     )
 }
 
+/// What running a class file does with its class.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ClassEntry {
+    /// Construct it and call its `main( args )` method, as `boxlang Task.bx` does.
+    #[default]
+    Main,
+    /// Run it as a scheduler class and wait for Ctrl+C, as `boxlang schedule Task.bx` does.
+    Scheduler,
+}
+
 /// A class file given as the program (`matchbox Task.bx a b`) is run by calling its `main( args )`
-/// method, as `boxlang Task.bx` does. Appends `new <Class>()` and the `main` call to the program.
+/// method, as `boxlang Task.bx` does. Appends `new <Class>()` and the `main` call to the program, or
+/// for [`ClassEntry::Scheduler`] the call that hosts the class as a scheduler.
 /// A nameless class takes the file name, like classes loaded through `new`.
-fn append_class_entry(mut ast: Vec<ast::Statement>, source_path: &Path) -> Result<Vec<ast::Statement>> {
+fn append_class_entry(mut ast: Vec<ast::Statement>, source_path: &Path, entry: ClassEntry) -> Result<Vec<ast::Statement>> {
     let stem = source_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1902,9 +1955,15 @@ fn append_class_entry(mut ast: Vec<ast::Statement>, source_path: &Path) -> Resul
     let Some(class_name) = class_name else {
         return Ok(ast);
     };
-    let call = format!(
-        "__bxEntry = new {class_name}();\n__bxRunClassMain( __bxEntry, \"{class_name}\" );\n"
-    );
+    let call = match entry {
+        ClassEntry::Main => format!(
+            "__bxEntry = new {class_name}();\n__bxRunClassMain( __bxEntry, \"{class_name}\" );\n"
+        ),
+        ClassEntry::Scheduler => {
+            let file = source_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+            format!("__bxSchedulerHost( \"{class_name}\", \"{file}\" );\n")
+        }
+    };
     let mut extra = parser::parse(&call, source_path.to_str())
         .map_err(|e| anyhow::anyhow!("Parse Error: {e}"))?;
     ast.append(&mut extra);
@@ -1928,6 +1987,7 @@ fn process_file_with_args(
     is_full_flash: bool,
     esp32_web: bool,
     cli_args: Vec<String>,
+    entry: ClassEntry,
 ) -> Result<()> {
     if source_path.extension().and_then(|s| s.to_str()) == Some("bxb") {
         let bytes = fs::read(source_path)?;
@@ -1957,7 +2017,7 @@ fn process_file_with_args(
                 .map_err(|e| anyhow::anyhow!("{} {}", "Parse Error:".red().bold(), e))?
         };
         let ast = if matches!(ext, "bx" | "cfc") && matches!(orig_target, None | Some("native")) {
-            append_class_entry(ast, source_path)?
+            append_class_entry(ast, source_path, entry)?
         } else {
             ast
         };
@@ -2157,6 +2217,7 @@ fn process_directory(
         is_full_flash,
         esp32_web,
         cli_args.to_vec(),
+        ClassEntry::Main,
     )
 }
 
