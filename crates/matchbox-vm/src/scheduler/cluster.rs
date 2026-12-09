@@ -26,10 +26,34 @@ pub const TIE_JITTER_MILLIS: u64 = 250;
 /// How long a record lives in the cache at least, in seconds.
 pub const RECORD_TTL_SECONDS: u64 = 86_400;
 
+/// The longest wait of the busiest node before it claims an occurrence in balanced mode, in milliseconds.
+pub const MAX_PUSHBACK_MILLIS: u64 = 5_000;
+/// How many seconds of task load a node publishes.
+pub const LOAD_WINDOW_SECONDS: usize = 60;
+
 /// The prefix of every key the cluster writes.
 const ROOT: &str = "bxcluster";
 /// The part of a task key that names the scheduler subsystem.
 const SUBSYSTEM: &str = "bxtasks";
+
+/// How the nodes of a cluster share the occurrences of a task out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterMode {
+    /// Every node waits a short random moment, then claims.
+    Eager,
+    /// Nodes are ranked by the load they publish, and the busiest waits longest.
+    Balanced,
+}
+
+impl ClusterMode {
+    /// The name of the mode as `scheduler.clusterMode` spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Eager => "eager",
+            Self::Balanced => "balanced",
+        }
+    }
+}
 
 /// The `cluster` and `scheduler` settings of `boxlang.json` that clustering reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +72,8 @@ pub struct ClusterConfig {
     pub tasks_by_default: bool,
     /// `scheduler.taskOverlapPolicy`: `skip` or `run`.
     pub overlap: String,
+    /// `scheduler.clusterMode`: `eager` or `balanced`.
+    pub mode: ClusterMode,
 }
 
 impl Default for ClusterConfig {
@@ -60,6 +86,7 @@ impl Default for ClusterConfig {
             heartbeat_seconds: 5,
             tasks_by_default: true,
             overlap: "skip".to_string(),
+            mode: ClusterMode::Eager,
         }
     }
 }
@@ -123,6 +150,13 @@ impl ClusterConfig {
                 }
                 config.overlap = lower;
             }
+            if let Some(v) = scheduler.get("clusterMode").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty()) {
+                config.mode = match v.to_ascii_lowercase().as_str() {
+                    "eager" => ClusterMode::Eager,
+                    "balanced" => ClusterMode::Balanced,
+                    _ => return Err(format!("scheduler.clusterMode must be [eager] or [balanced], found [{v}]")),
+                };
+            }
         }
         Ok(config)
     }
@@ -139,9 +173,45 @@ impl ClusterConfig {
 }
 
 /// The shortest period, in seconds, of a clustered task: the claim protocol needs that long to
-/// settle, verify and run.
-pub fn minimum_period_seconds() -> u64 {
-    (VERIFY_ROUNDS * SETTLE_MILLIS + RANDOM_DELAY_MILLIS + 1_000) / 1_000
+/// settle, verify and run, and in balanced mode the busiest node's pushback on top.
+pub fn minimum_period_seconds(mode: ClusterMode) -> u64 {
+    let delay = if mode == ClusterMode::Balanced { MAX_PUSHBACK_MILLIS } else { RANDOM_DELAY_MILLIS };
+    (VERIFY_ROUNDS * SETTLE_MILLIS + delay + 1_000) / 1_000
+}
+
+/// How long a node waits before it claims an occurrence in balanced mode: its rank among the
+/// loads of all live nodes, spread over [`MAX_PUSHBACK_MILLIS`] (the least busy waits nothing).
+/// `loads` holds every node's published task seconds, this node's included. A rank is used, not a
+/// ratio, because one outlier would otherwise push everyone else to zero and they would all tie.
+///
+/// # Examples
+///
+/// ```
+/// use matchbox_vm::scheduler::cluster::balanced_pushback_millis;
+/// assert_eq!(balanced_pushback_millis(0.0, &[0.0, 10.0, 20.0]), 0);
+/// assert_eq!(balanced_pushback_millis(10.0, &[0.0, 10.0, 20.0]), 2_500);
+/// assert_eq!(balanced_pushback_millis(20.0, &[0.0, 10.0, 20.0]), 5_000);
+/// assert_eq!(balanced_pushback_millis(5.0, &[5.0]), 0);
+/// ```
+pub fn balanced_pushback_millis(mine: f64, loads: &[f64]) -> u64 {
+    let mut sorted: Vec<f64> = loads.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let last = sorted.len().saturating_sub(1);
+    if last == 0 {
+        return 0;
+    }
+    let rank = sorted.iter().position(|load| (*load - mine).abs() < f64::EPSILON).unwrap_or(0);
+    (MAX_PUSHBACK_MILLIS as f64 * rank as f64 / last as f64).round() as u64
+}
+
+/// The key of a node's record.
+pub fn node_key(config: &ClusterConfig, node: &str) -> String {
+    format!("{ROOT}:{}:node:{node}", config.name)
+}
+
+/// The key of the member list: the ids of the live nodes, one per line.
+pub fn nodes_key(config: &ClusterConfig) -> String {
+    format!("{ROOT}:{}:nodes", config.name)
 }
 
 /// Whether a task takes part in coordination. A task that states a preference (`onOneServer()`,
@@ -172,14 +242,15 @@ pub fn validate_task(spec: &TaskSpec, scheduler: &str, config: Option<&ClusterCo
     if !enabled || !is_clustered(spec.cluster, config) {
         return Ok(());
     }
-    let floor = minimum_period_seconds();
+    let floor = minimum_period_seconds(config.map_or(ClusterMode::Eager, |c| c.mode));
     let period = period_seconds(spec);
     if period == 0 || period >= floor {
         return Ok(());
     }
     Err(format!(
-        "Task [{}] in scheduler [{scheduler}] is clustered with a period of {period}s, below the minimum of {floor}s for cluster mode [eager]. Raise the task period, or set the task's cluster=false. The period is not silently clamped because that would change the claim geometry.",
-        spec.name
+        "Task [{}] in scheduler [{scheduler}] is clustered with a period of {period}s, below the minimum of {floor}s for cluster mode [{mode}]. Raise the task period, or set the task's cluster=false. The period is not silently clamped because that would change the claim geometry.",
+        spec.name,
+        mode = config.map_or(ClusterMode::Eager, |c| c.mode).name()
     ))
 }
 
@@ -272,8 +343,33 @@ mod tests {
     }
 
     #[test]
-    fn the_floor_is_four_seconds() {
-        assert_eq!(minimum_period_seconds(), 4);
+    fn the_floor_depends_on_the_mode() {
+        assert_eq!(minimum_period_seconds(ClusterMode::Eager), 4);
+        assert_eq!(minimum_period_seconds(ClusterMode::Balanced), 8);
+    }
+
+    #[test]
+    fn a_balanced_node_waits_by_rank() {
+        assert_eq!(balanced_pushback_millis(3.0, &[3.0]), 0);
+        assert_eq!(balanced_pushback_millis(1.0, &[1.0, 9.0]), 0);
+        assert_eq!(balanced_pushback_millis(9.0, &[1.0, 9.0]), 5_000);
+        // Equal loads tie at the first rank of that value.
+        assert_eq!(balanced_pushback_millis(4.0, &[4.0, 4.0, 8.0]), 0);
+    }
+
+    #[test]
+    fn node_keys_follow_the_cluster_name() {
+        let c = config();
+        assert_eq!(node_key(&c, "a"), "bxcluster:default:node:a");
+        assert_eq!(nodes_key(&c), "bxcluster:default:nodes");
+    }
+
+    #[test]
+    fn balanced_mode_is_read_from_the_scheduler_block() {
+        let json: serde_json::Value = serde_json::from_str(r#"{"scheduler":{"clusterMode":"balanced"}}"#).unwrap();
+        assert_eq!(ClusterConfig::from_json(&json).unwrap().mode, ClusterMode::Balanced);
+        let bad: serde_json::Value = serde_json::from_str(r#"{"scheduler":{"clusterMode":"x"}}"#).unwrap();
+        assert!(ClusterConfig::from_json(&bad).is_err());
     }
 
     #[test]
