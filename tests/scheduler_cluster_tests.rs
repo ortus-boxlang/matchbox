@@ -171,7 +171,16 @@ fn balanced_nodes_publish_records_and_share_occurrences() {
     let names: Vec<String> = fs::read_dir(dir.join("cache")).map(|d| d.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect()).unwrap_or_default();
     let node_records = names.iter().filter(|n| n.contains("node") && !n.contains("nodes")).count();
     let member_lists = names.iter().filter(|n| n.contains("nodes")).count();
+    // A node record names the machine it runs on.
+    let (host, ip) = (matchbox_vm::scheduler::cluster::local_hostname(), matchbox_vm::scheduler::cluster::local_ip());
+    let node_file = fs::read_dir(dir.join("cache")).unwrap().filter_map(Result::ok).find(|e| { let n = e.file_name().to_string_lossy().to_ascii_lowercase(); n.contains("node") && !n.contains("nodes") }).expect("a node record");
+    let node_text = fs::read_to_string(node_file.path()).unwrap();
+    assert!(node_text.contains(host) && node_text.contains(ip), "node record lacks {host} / {ip}: {node_text}");
     let (out_a, out_b) = (a.wait_with_output_after().unwrap(), b.wait_with_output_after().unwrap());
+    // So does the record of an occurrence.
+    let occurrence_file = fs::read_dir(dir.join("cache")).unwrap().filter_map(Result::ok).find(|e| e.file_name().to_string_lossy().to_ascii_lowercase().contains("occurrence")).expect("an occurrence record");
+    let occurrence_text = fs::read_to_string(occurrence_file.path()).unwrap();
+    assert!(occurrence_text.contains(host) && occurrence_text.contains(ip), "occurrence record lacks {host} / {ip}: {occurrence_text}");
     let runs = fs::read_to_string(dir.join("runs.log")).unwrap_or_default();
     let total = runs.lines().count();
     assert_eq!(node_records, 2, "node records {names:?}\n{out_a}\n{out_b}");

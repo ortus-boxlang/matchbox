@@ -1240,6 +1240,8 @@ fn claim_info(vm: &mut dyn BxVM, core: &Shared, name: &str, due: DateTime<Utc>, 
     set_text(vm, "cache", config.cache_name.clone());
     set_text(vm, "overlap", overlap.to_ascii_lowercase());
     set_text(vm, "mode", config.mode.name().to_string());
+    set_text(vm, "hostname", cluster::local_hostname().to_string());
+    set_text(vm, "ip", cluster::local_ip().to_string());
     vm.struct_set(info, "heartbeatSeconds", BxValue::new_number(config.heartbeat_seconds as f64));
     vm.struct_set(info, "ttl", BxValue::new_number(config.record_ttl_seconds() as f64));
     BxValue::new_ptr(info)
@@ -1289,6 +1291,8 @@ fn cluster_settings(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, Str
     set_text(vm, "nodeKeyPrefix", cluster::node_key(&config, ""));
     set_text(vm, "nodesKey", cluster::nodes_key(&config));
     set_text(vm, "mode", config.mode.name().to_string());
+    set_text(vm, "hostname", cluster::local_hostname().to_string());
+    set_text(vm, "ip", cluster::local_ip().to_string());
     vm.struct_set(settings, "heartbeatSeconds", BxValue::new_number(config.heartbeat_seconds as f64));
     vm.struct_set(settings, "windowSeconds", BxValue::new_number(cluster::LOAD_WINDOW_SECONDS as f64));
     vm.struct_set(settings, "nodeTtl", BxValue::new_number((config.heartbeat_seconds * 6) as f64));
