@@ -1,4 +1,6 @@
 pub mod drivers;
+#[cfg(feature = "bif-datasource")]
+pub mod events;
 pub mod registry;
 pub mod traits;
 

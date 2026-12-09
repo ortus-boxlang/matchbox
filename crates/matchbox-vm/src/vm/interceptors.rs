@@ -169,7 +169,13 @@ impl VM {
             let result = if self.value_matches_type_name(target, "class") {
                 self.call_method_by_value(target, name, vec![data, context], chunk)?
             } else {
-                self.call_function_by_value(&target, vec![data], chunk)?
+                // BoxLang runs a function through its `IInterceptorLambda` and reports a failure as an
+                // `Application` exception that wraps the original, which is kept as the detail.
+                self.call_function_by_value(&target, vec![data], chunk).map_err(|error| {
+                    let message = "Error invoking IInterceptorLambda";
+                    let _ = BxVM::raise_typed_exception(self, "Application", message, &error);
+                    message.to_string()
+                })?
             };
             if result.is_bool() && result.as_bool() {
                 break;

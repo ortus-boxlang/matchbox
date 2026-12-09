@@ -118,7 +118,7 @@ mod crypto;
 mod array_callbacks;
 mod async_runtime;
 #[cfg(feature = "bif-datasource")]
-mod datasource;
+pub(crate) mod datasource;
 #[cfg(feature = "bif-io")]
 mod file_handle;
 mod fs;

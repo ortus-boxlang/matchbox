@@ -3,6 +3,8 @@ class {
 	this.queryOptions = { returnType: "array", maxRows: 2 };
 	this.queryTransformers = {
 		ids : ( query, meta ) => queryColumnData( query, "id" ).toList( "+" ),
-		count : ( query, meta ) => query.recordCount
+		count : ( query, meta ) => query.recordCount,
+		instance : new models.Rows(),
+		classPath : "models.Rows"
 	};
 }
