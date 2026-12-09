@@ -1104,7 +1104,7 @@ function writeLog(text, type = "information", application = true, log = "", file
  * tasks runs as a fiber.
  */
 function schedulerNew(name, timezone = "", force = false) {
-    return __bxSchedulerNew(name, timezone, force, __bxSchedulerLoop, __bxClusterProbe);
+    return __bxSchedulerNew(name, timezone, force, __bxSchedulerLoop, __bxClusterProbe, __bxSchedulerDrain);
 }
 
 /**
@@ -1158,6 +1158,32 @@ function __bxSchedulerLoop(schedulerName, taskName, run) {
             __bxClusterFinish(claim, "failed");
         }
     }
+}
+
+/**
+ * Ends a shutdown that has runs in progress, in a fiber of its own because the runs need the VM to
+ * finish: waits up to the grace for them, warns, waits the interrupt grace, then completes the
+ * shutdown. A run cannot be interrupted here, so after the grace it is left to finish unrecorded.
+ */
+function __bxSchedulerDrain(name, run, graceMs, interruptMs) {
+    var waited = 0;
+    while (__bxSchedulerRunning(name, run) > 0 && waited < graceMs) {
+        sleep(25);
+        waited += 25;
+    }
+    var left = __bxSchedulerRunning(name, run);
+    if (left > 0) {
+        writeLog(text = "Scheduler [" & name & "] shutdown: [" & left & "] task(s) still running after [" & (graceMs / 1000) & "s], interrupting them", type = "warning", log = "scheduler");
+        waited = 0;
+        while (__bxSchedulerRunning(name, run) > 0 && waited < interruptMs) {
+            sleep(25);
+            waited += 25;
+        }
+        if (__bxSchedulerRunning(name, run) > 0) {
+            writeLog(text = "Scheduler [" & name & "] shutdown: a task is still running [" & (interruptMs / 1000) & "s] after being interrupted", type = "warning", log = "scheduler");
+        }
+    }
+    __bxSchedulerFinish(name, run);
 }
 
 /**

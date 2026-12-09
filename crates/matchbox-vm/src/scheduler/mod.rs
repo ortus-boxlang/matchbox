@@ -9,5 +9,6 @@ pub mod cluster;
 pub mod cron;
 pub mod record;
 pub mod scheduler;
+pub mod settings;
 pub mod task;
 pub mod time;
