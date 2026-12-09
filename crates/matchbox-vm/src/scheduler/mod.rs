@@ -5,6 +5,7 @@
 //! scheduler core and the fiber driver build on them.
 
 pub mod calendar;
+pub mod cluster;
 pub mod cron;
 pub mod record;
 pub mod scheduler;
