@@ -958,6 +958,9 @@ impl BxNativeObject for SchedulerObject {
                 vm.struct_set(record, "group", group_value);
                 vm.struct_set(record, "disabled", BxValue::new_bool(disabled));
                 vm.struct_set(record, "error", BxValue::new_bool(error));
+                vm.struct_set(record, "future", BxValue::new_null());
+                let empty = string(vm, String::new());
+                vm.struct_set(record, "stacktrace", empty);
                 let message_value = string(vm, message);
                 vm.struct_set(record, "errorMessage", message_value);
                 let registered_value = local_date(vm, &zone, registered);
