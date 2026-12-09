@@ -948,7 +948,10 @@ impl BxNativeObject for SchedulerObject {
                     let core = self.core.borrow();
                     match core.record(&task_name) {
                         Ok(r) => (r.group.clone(), r.disabled || r.spec.disabled, r.error, r.error_message.clone(), r.registered_at, r.scheduled_at, r.spec.timezone.clone()),
-                        Err(_) => return Ok(BxValue::new_null()),
+                        Err(message) => {
+                            drop(core);
+                            return Err(typed_error(vm, "Application", message));
+                        }
                     }
                 };
                 let record = vm.struct_new();

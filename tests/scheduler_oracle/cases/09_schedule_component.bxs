@@ -1,0 +1,70 @@
+// bx:schedule: the actions, BoxLang's errors and the tasks file. Tasks start in 2099, so none ever runs.
+function p( label, value ) { println( label & " = " & value ); }
+function msg( fn ) { try { fn(); return "no error"; } catch ( any e ) { return e.message; } }
+function names( list ) { var n = []; for ( t in list ) { n.append( t.name ); } n.sort( "text" ); return n.toList( "," ); }
+function filetasks( file ) {
+	var rows = [];
+	for ( t in jsonDeserialize( fileRead( file ) ) ) { rows.append( t.task & ":" & t.scheduler & ":" & t.paused ); }
+	rows.sort( "text" );
+	return rows.toList( "," );
+}
+file = "/tmp/mb-oracle-tasks.json";
+if ( fileExists( file ) ) { fileDelete( file ); }
+url = "http://127.0.0.1:9/job";
+
+bx:schedule action="list" scheduler="oracle9" result="empty";
+p( "empty", empty.len() );
+
+bx:schedule action="create" task="a" url=url interval="3600" startDate="2099-01-01" scheduler="oracle9" group="g1";
+bx:schedule action="create" task="b" url=url cronTime="0 0 1 1 *" scheduler="oracle9" group="g2";
+bx:schedule action="update" task="c" url=url interval="once" startDate="2099-01-01" scheduler="oracle9" group="g1";
+bx:schedule action="modify" task="d" url=url interval="weekly" startDate="2099-01-01" scheduler="oracle9";
+bx:schedule action="list" scheduler="oracle9" result="all";
+p( "all", names( all ) );
+for ( t in all ) { if ( t.name == "a" ) { p( "a", t.group & "|" & t.disabled & "|" & t.url & "|" & t.method & "|[" & t.cronTime & "]|" & t.retryCount & "|" & t.error ); } }
+for ( t in all ) { if ( t.name == "b" ) { p( "b", t.group & "|" & t.cronTime ); } }
+bx:schedule action="list" scheduler="oracle9" group="g1" result="g1";
+p( "group g1", names( g1 ) );
+p( "file", filetasks( file ) );
+
+p( "create exists", msg( () => { bx:schedule action="create" task="a" url=url interval="3600" scheduler="oracle9"; } ) );
+p( "no url", msg( () => { bx:schedule action="update" task="x" interval="3600" scheduler="oracle9"; } ) );
+p( "both", msg( () => { bx:schedule action="update" task="x" url=url class="Foo" interval="3600" scheduler="oracle9"; } ) );
+p( "no interval", msg( () => { bx:schedule action="update" task="x" url=url scheduler="oracle9"; } ) );
+p( "short", msg( () => { bx:schedule action="update" task="x" url=url interval="30" scheduler="oracle9"; } ) );
+p( "bad interval", msg( () => { bx:schedule action="update" task="x" url=url interval="often" scheduler="oracle9"; } ) );
+p( "no task", msg( () => { bx:schedule action="update" url=url interval="3600" scheduler="oracle9"; } ) );
+p( "delete missing", msg( () => { bx:schedule action="delete" task="nope" scheduler="oracle9"; } ) );
+p( "run missing", msg( () => { bx:schedule action="run" task="nope" scheduler="oracle9"; } ) );
+p( "pause missing", msg( () => { bx:schedule action="pause" task="nope" scheduler="oracle9"; } ) );
+p( "resume missing", msg( () => { bx:schedule action="resume" task="nope" scheduler="oracle9"; } ) );
+p( "no scheduler", msg( () => { bx:schedule action="delete" task="a" scheduler="missing9"; } ) );
+
+bx:schedule action="pause" task="a" scheduler="oracle9";
+bx:schedule action="list" scheduler="oracle9" result="all";
+for ( t in all ) { p( "paused " & t.name, t.disabled ); }
+p( "file paused", filetasks( file ) );
+bx:schedule action="resume" task="a" scheduler="oracle9";
+bx:schedule action="pauseall" scheduler="oracle9" group="g1";
+bx:schedule action="list" scheduler="oracle9" result="all";
+for ( t in all ) { p( "g1 paused " & t.name, t.disabled ); }
+bx:schedule action="resumeall" scheduler="oracle9";
+bx:schedule action="pauseall" scheduler="oracle9";
+bx:schedule action="list" scheduler="oracle9" result="all";
+p( "all paused", all.filter( ( t ) => t.disabled ).len() );
+p( "file all paused", filetasks( file ) );
+bx:schedule action="resumeall" scheduler="oracle9";
+bx:schedule action="list" scheduler="oracle9" result="all";
+p( "all resumed", all.filter( ( t ) => t.disabled ).len() );
+
+bx:schedule action="delete" task="a" scheduler="oracle9";
+p( "after delete", filetasks( file ) );
+bx:schedule action="list" scheduler="oracle9" result="all";
+p( "left", names( all ) );
+
+schedulerShutdown( "oracle9" );
+fileDelete( file );
+bx:schedule action="reload" scheduler="oracle9";
+bx:schedule action="list" scheduler="oracle9" result="all";
+p( "reload without a file", all.len() );
+p( "scheduler registered after reload", schedulerList().filter( ( n ) => n == "oracle9" ).len() );
