@@ -1560,7 +1560,7 @@ function __bxScheduleUpdate(attributes, schedulerName, taskName, persist) {
     var interval = __bxScheduleAttr(attributes, "interval", "");
     var cronTime = __bxScheduleAttr(attributes, "cronTime", "");
     var isDaily = __bxScheduleAttr(attributes, "isDaily", false);
-    if (len(trim(url)) > 0 == len(trim(className)) > 0) {
+    if ((len(trim(url)) > 0) == (len(trim(className)) > 0)) {
         throw(type = "Application", message = "Exactly one of [url] or [class] is required for schedule action [update] - they are mutually exclusive");
     }
     if (!len(cronTime) && !len(interval) && !isDaily) {
