@@ -1118,6 +1118,11 @@ function __bxSchedulerLoop(schedulerName, taskName, run) {
         if (wait < 0) {
             return;
         }
+        if (wait > 250) {
+            // Sleep in short slices, so a fiber of a stopped scheduler ends soon and does not hold the process
+            sleep(250);
+            continue;
+        }
         if (wait > 0) {
             sleep(wait);
         }
