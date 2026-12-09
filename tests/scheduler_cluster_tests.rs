@@ -34,7 +34,7 @@ fn start_node(dir: &Path, name: &str, run_ms: u64) -> std::process::Child {
 shared = getSystemSetting( "CLUSTER_SHARED" );
 cacheService().createCache( "bxcluster", "BoxCacheProvider", { objectStore: "FileSystemStore", directory: shared & "/cache" } );
 s = schedulerNew( "jobs" );
-s.task( "tick" ).call( function() { fileAppend( shared & "/runs.log", getSystemSetting( "NODE_NAME" ), "utf-8", true ); } ).cron( "*/5 * * * * *" );
+s.task( "tick" ).call( function() { fileAppend( shared & "/runs.log", getSystemSetting( "NODE_NAME" ) & chr( 10 ) ); } ).cron( "*/5 * * * * *" );
 s.startup();
 sleep( val( getSystemSetting( "RUN_MS" ) ) );
 s.shutdown();
@@ -63,9 +63,10 @@ fn two_nodes_run_each_occurrence_once() {
     let total = runs.lines().count();
     // 18 seconds hold three or four fires of a 5 second cron, and a node needs about three seconds to claim.
     assert!((2..=4).contains(&total), "total runs {total}\n{runs}\n{out_a}\n{out_b}");
-    // Each run left one record for its occurrence.
+    // Each run left one record for its occurrence. One more record can belong to an occurrence that was
+    // claimed as the scheduler shut down and so never ran.
     let records = fs::read_dir(dir.join("cache")).map(|d| d.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().contains("occurrence")).count()).unwrap_or(0);
-    assert_eq!(records, total, "records {records}, runs {total}\n{runs}\n{out_a}\n{out_b}");
+    assert!((total..=total + 1).contains(&records), "records {records}, runs {total}\n{runs}\n{out_a}\n{out_b}");
     let _ = fs::remove_dir_all(dir);
 }
 
