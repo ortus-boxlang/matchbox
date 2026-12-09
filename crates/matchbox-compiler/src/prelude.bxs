@@ -1208,6 +1208,134 @@ function __bxClusterProbe(cacheName, key) {
     if (back != token) {
         throw(type = "Application", message = "The cluster coordination cache [" & cacheName & "] did not return what was written to it. A cache for clustering must be backed by a store every node can see (a shared FileSystemStore directory, a JDBC store, or a distributed provider such as Redis).");
     }
+    __bxClusterJoin();
+}
+
+/**
+ * Makes this process a node of the cluster: a fiber that publishes its record and its task load
+ * while a scheduler with clustered tasks runs, and withdraws it afterwards.
+ */
+function __bxClusterJoin() {
+    if (structKeyExists(server, "__bxClusterNode")) {
+        return;
+    }
+    var settings = __bxClusterSettings();
+    if (isNull(settings)) {
+        return;
+    }
+    var buckets = [];
+    for (var i = 1; i <= settings.windowSeconds; i++) {
+        buckets.append(0);
+    }
+    server.__bxClusterNode = { settings: settings, startedAt: __bxClusterNow(), buckets: buckets, cursor: 0 };
+    __bxClusterWriteNode(server.__bxClusterNode);
+    __bxSchedulerSpawn(__bxClusterNodeLoop, server.__bxClusterNode);
+}
+
+/**
+ * The task seconds this node has worked in the load window.
+ */
+function __bxClusterLoad(node) {
+    var total = 0;
+    for (var bucket in node.buckets) {
+        total += bucket;
+    }
+    return total;
+}
+
+/**
+ * Writes this node's record and keeps it in the member list.
+ */
+function __bxClusterWriteNode(node) {
+    var s = node.settings;
+    var store = cache(s.cache);
+    var now = __bxClusterNow();
+    store.set(s.nodeKeyPrefix & s.node, {
+        nodeId: s.node,
+        startedAt: node.startedAt,
+        heartbeatAt: now,
+        attributesUpdatedAt: now,
+        attributes: { scheduler: { taskSeconds: __bxClusterLoad(node), inFlight: __bxSchedulerRunningTotal(), windowSeconds: s.windowSeconds } }
+    }, s.nodeTtl);
+    var live = __bxClusterPeers(s).map(function(r) { return r.nodeId; });
+    live.append(s.node);
+    store.set(s.nodesKey, arrayToList(live, chr(10)), s.nodeTtl);
+}
+
+/**
+ * The records of the other live nodes: those in the member list whose heartbeat is not stale.
+ */
+function __bxClusterPeers(s) {
+    var store = cache(s.cache);
+    var found = store.get(s.nodesKey);
+    var peers = [];
+    if (!found.isPresent()) {
+        return peers;
+    }
+    var now = __bxClusterNow();
+    for (var id in listToArray(found.get(), chr(10))) {
+        id = trim(id);
+        if (!len(id) || id == s.node) {
+            continue;
+        }
+        var record = store.get(s.nodeKeyPrefix & id);
+        if (record.isPresent() && record.get().heartbeatAt + s.heartbeatSeconds * 3000 > now) {
+            peers.append(record.get());
+        }
+    }
+    return peers;
+}
+
+/**
+ * The fiber of a node: samples the task load every second, writes the record every heartbeat, and
+ * leaves the cluster when no scheduler with clustered tasks runs any more.
+ */
+function __bxClusterNodeLoop(node) {
+    var s = node.settings;
+    var tick = 0;
+    while (__bxClusterActive()) {
+        sleep(1000);
+        tick++;
+        node.cursor = node.cursor % s.windowSeconds + 1;
+        node.buckets[node.cursor] = __bxSchedulerRunningTotal();
+        if (tick % s.heartbeatSeconds == 0) {
+            try {
+                __bxClusterWriteNode(node);
+            } catch (any e) {
+            }
+        }
+    }
+    try {
+        var store = cache(s.cache);
+        store.clear(s.nodeKeyPrefix & s.node);
+        var live = __bxClusterPeers(s).map(function(r) { return r.nodeId; });
+        store.set(s.nodesKey, arrayToList(live, chr(10)), s.nodeTtl);
+    } catch (any e) {
+    }
+    structDelete(server, "__bxClusterNode");
+}
+
+/**
+ * How long this node waits before it claims an occurrence: a random moment in eager mode; in
+ * balanced mode the rank of its load among the live nodes, spread over five seconds, with some jitter.
+ */
+function __bxClusterDelay(info) {
+    if (info.mode != "balanced" || !structKeyExists(server, "__bxClusterNode")) {
+        return randRange(0, 999);
+    }
+    var node = server.__bxClusterNode;
+    var peers = __bxClusterPeers(node.settings);
+    if (!peers.len()) {
+        return randRange(0, 999);
+    }
+    var mine = __bxClusterLoad(node);
+    var below = 0;
+    for (var peer in peers) {
+        if ((peer.attributes.scheduler.taskSeconds ?: 0) < mine) {
+            below++;
+        }
+    }
+    return round(5000 * below / peers.len()) + randRange(0, 249);
 }
 
 /**
@@ -1269,7 +1397,7 @@ function __bxClusterClaim(info) {
         if (!isNull(__bxClusterRead(store, info.key))) {
             return null;
         }
-        sleep(randRange(0, 999));
+        sleep(__bxClusterDelay(info));
         if (info.overlap == "skip" && __bxClusterOverlaps(store, info)) {
             return null;
         }
