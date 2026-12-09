@@ -706,16 +706,19 @@ pub enum PlanKind {
 }
 
 /// `target` plus `amount` of `unit`, as BoxLang's `dateTimeAdd`: milliseconds are added as whole seconds.
+/// A sum past the last date a [`NaiveDateTime`] holds is that last date, so a task that runs once (its
+/// period is `bx:schedule`'s "once": half of `i64::MAX` milliseconds) has a next run and no panic.
 fn date_time_add(target: NaiveDateTime, amount: i64, unit: TimeUnit) -> NaiveDateTime {
-    match unit {
-        TimeUnit::Days => target + Duration::days(amount),
-        TimeUnit::Hours => target + Duration::hours(amount),
-        TimeUnit::Minutes => target + Duration::minutes(amount),
-        TimeUnit::Milliseconds => target + Duration::seconds(amount / 1000),
-        TimeUnit::Microseconds => target + Duration::nanoseconds(amount.saturating_mul(1000)),
-        TimeUnit::Nanoseconds => target + Duration::nanoseconds(amount),
-        TimeUnit::Seconds => target + Duration::seconds(amount),
-    }
+    let delta = match unit {
+        TimeUnit::Days => Duration::try_days(amount),
+        TimeUnit::Hours => Duration::try_hours(amount),
+        TimeUnit::Minutes => Duration::try_minutes(amount),
+        TimeUnit::Milliseconds => Duration::try_seconds(amount / 1000),
+        TimeUnit::Microseconds => Some(Duration::nanoseconds(amount.saturating_mul(1000))),
+        TimeUnit::Nanoseconds => Some(Duration::nanoseconds(amount)),
+        TimeUnit::Seconds => Duration::try_seconds(amount),
+    };
+    delta.and_then(|d| target.checked_add_signed(d)).unwrap_or(NaiveDateTime::MAX)
 }
 
 /// Fails when a daily window ends before it starts (both `HH:mm`, either may be empty).
@@ -737,6 +740,17 @@ mod tests {
 
     fn at(h: u32, m: u32, s: u32) -> DateTime<Utc> {
         NaiveDate::from_ymd_opt(2026, 12, 7).unwrap().and_hms_opt(h, m, s).unwrap().and_utc()
+    }
+
+    /// A period past the last date (`bx:schedule`'s "once") saturates instead of panicking.
+    #[test]
+    fn a_huge_period_does_not_overflow() {
+        let from = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(9, 0, 0).unwrap();
+        for unit in [TimeUnit::Days, TimeUnit::Hours, TimeUnit::Minutes, TimeUnit::Seconds, TimeUnit::Milliseconds, TimeUnit::Microseconds, TimeUnit::Nanoseconds] {
+            let later = date_time_add(from, i64::MAX / 2, unit);
+            assert!(later > from, "{unit:?}");
+        }
+        assert_eq!(date_time_add(from, i64::MAX / 2, TimeUnit::Days), NaiveDateTime::MAX);
     }
 
     /// The values oracle case 01 records from BoxLang for the plain frequency methods.
