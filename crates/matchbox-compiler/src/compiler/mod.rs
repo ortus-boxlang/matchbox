@@ -736,6 +736,29 @@ impl Compiler {
             StatementKind::Component { name, .. } if name.eq_ignore_ascii_case("thread") => {
                 bail!("The thread component is not supported yet in MatchBox")
             }
+            StatementKind::Component { name, attributes, .. } if name.eq_ignore_ascii_case("schedule") => {
+                // `bx:schedule` is the prelude function `__bxScheduleComponent`, called with the attributes.
+                // `result="name"` receives what the action returns.
+                let line = stmt.line;
+                let call = Expression::new(ExpressionKind::FunctionCall {
+                    base: Box::new(Expression::new(ExpressionKind::Identifier("__bxScheduleComponent".into()), line)),
+                    args: vec![crate::ast::Argument { name: None, value: Expression::new(ExpressionKind::Literal(Literal::Struct(attributes.to_vec())), line) }],
+                }, line);
+                let literal_text = |e: &Expression| match &e.kind {
+                    ExpressionKind::Literal(Literal::String(parts)) => match parts.as_slice() {
+                        [StringPart::Text(text)] => Some(text.clone()),
+                        _ => None,
+                    },
+                    ExpressionKind::Identifier(text) => Some(text.clone()),
+                    _ => None,
+                };
+                let result = attributes.iter().find(|(k, _)| literal_text(k).is_some_and(|t| t.eq_ignore_ascii_case("result"))).and_then(|(_, v)| literal_text(v));
+                let statement = match result {
+                    Some(variable) => Expression::new(ExpressionKind::Assignment { target: crate::ast::AssignmentTarget::Identifier(variable), value: Box::new(call) }, line),
+                    None => call,
+                };
+                self.compile_statement(&Statement::new(StatementKind::Expression(statement), line), false)
+            }
             StatementKind::Component { name, attributes, body } => {
                 self.compile_component(name, attributes, body.as_deref(), stmt.line)
             }
@@ -4157,7 +4180,10 @@ impl DependencyTracker {
             StatementKind::Expression(expr) => {
                 self.track_expression(expr);
             }
-            StatementKind::Component { attributes, body, .. } => {
+            StatementKind::Component { name, attributes, body } => {
+                if name.eq_ignore_ascii_case("schedule") {
+                    self.used_symbols.insert("__bxschedulecomponent".to_string());
+                }
                 for (key, value) in attributes { self.track_expression(key); self.track_expression(value); }
                 if let Some(body) = body { self.track_statements(body); }
             }

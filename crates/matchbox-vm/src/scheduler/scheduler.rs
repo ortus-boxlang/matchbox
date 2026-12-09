@@ -245,6 +245,32 @@ impl<T> SchedulerCore<T> {
         Some(report)
     }
 
+    /// Starts one task of a scheduler that has started, as [`SchedulerCore::startup`] does for each task:
+    /// a task added after the startup, or one that has not been scheduled yet.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the task does not exist.
+    pub fn startup_task(&mut self, name: &str, now: DateTime<Utc>) -> Result<TaskStart, String> {
+        let task = self.tasks.iter_mut().find(|t| t.name == name).ok_or_else(|| format!("Task [{name}] does not exist"))?;
+        task.accepting_submissions = true;
+        let local = task.spec.timezone.to_local(now);
+        Ok(if task.spec.disabled {
+            task.disabled = true;
+            TaskStart::Skipped { name: name.to_string(), reason: StartSkip::Disabled }
+        } else if task.scheduled_at.is_some() {
+            TaskStart::Skipped { name: name.to_string(), reason: StartSkip::AlreadyScheduled }
+        } else if !task.callable {
+            task.error = true;
+            task.error_message = format!("Task [{name}] has no callable. Register a closure, function or object with call() before starting it");
+            TaskStart::Skipped { name: name.to_string(), reason: StartSkip::NoCallable(task.error_message.clone()) }
+        } else {
+            let plan = task.spec.plan(local);
+            task.scheduled_at = Some(local);
+            TaskStart::Scheduled { name: name.to_string(), plan }
+        })
+    }
+
     /// Begins a shutdown: nothing may be registered or run from this moment. False when the
     /// scheduler has not started, which does nothing. The glue then runs `onShutdown`, cancels the
     /// scheduled tasks, waits for the running ones and calls [`SchedulerCore::complete_shutdown`].

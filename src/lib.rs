@@ -1310,7 +1310,7 @@ fn init_runtime(home: Option<&str>, config: Option<&str>, strict: bool) -> Resul
     match matchbox_utility::bootstrap::bootstrap(home, config) {
         Ok(runtime) => {
             // The scheduler reads its `cluster` and `scheduler` settings from the layered configuration.
-            matchbox_vm::bifs::scheduler::configure(&runtime.config.raw).map_err(anyhow::Error::msg)?;
+            matchbox_vm::bifs::scheduler::configure(&runtime.config.raw, &runtime.home).map_err(anyhow::Error::msg)?;
             let _ = RUNTIME_HOME.set(runtime.home.clone());
             matchbox_vm::bifs::cache::set_configured_caches(&runtime.config.raw).map_err(anyhow::Error::msg)?;
             Ok(())

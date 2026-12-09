@@ -76,6 +76,22 @@ thread_local! {
     static DRAIN: RefCell<Option<Rc<RootedValue>>> = const { RefCell::new(None) };
     /// The `scheduler` settings of the configuration.
     static SETTINGS: RefCell<SchedulerSettings> = RefCell::new(SchedulerSettings::default());
+    /// The MatchBox home, where the default tasks file lives.
+    static HOME: RefCell<std::path::PathBuf> = const { RefCell::new(std::path::PathBuf::new()) };
+}
+
+/// The file `bx:schedule` keeps its tasks in: `scheduler.tasksFile`, or `config/tasks.json` in the MatchBox home.
+pub fn tasks_file() -> std::path::PathBuf {
+    let home = HOME.with(|h| h.borrow().clone());
+    let configured = settings().tasks_file.unwrap_or_else(|| "${boxlang-home}/config/tasks.json".to_string());
+    let expanded = configured.replace("${boxlang-home}", &home.to_string_lossy()).replace("${matchbox-home}", &home.to_string_lossy());
+    let path = std::path::PathBuf::from(expanded);
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+/// `__bxSchedulerTasksFile()`: the path of the tasks file.
+fn tasks_file_bif(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    Ok(string(vm, tasks_file().to_string_lossy().to_string()))
 }
 
 /// The `scheduler` settings of the configuration.
@@ -89,7 +105,8 @@ pub fn settings() -> SchedulerSettings {
 /// # Errors
 ///
 /// Fails with the message of a setting that has a value BoxLang would reject.
-pub fn configure(config: &serde_json::Value) -> Result<(), String> {
+pub fn configure(config: &serde_json::Value, home: &std::path::Path) -> Result<(), String> {
+    HOME.with(|h| *h.borrow_mut() = home.to_path_buf());
     set_cluster_config(Some(ClusterConfig::from_json(config)?));
     let settings = SchedulerSettings::from_json(config)?;
     SETTINGS.with(|s| *s.borrow_mut() = settings);
@@ -925,6 +942,37 @@ impl BxNativeObject for SchedulerObject {
                 }
                 Ok(BxValue::new_ptr(array))
             }
+            "gettaskrecord" => {
+                let task_name = text_arg(vm, args, 0, "");
+                let (group, disabled, error, message, registered, scheduled, zone) = {
+                    let core = self.core.borrow();
+                    match core.record(&task_name) {
+                        Ok(r) => (r.group.clone(), r.disabled || r.spec.disabled, r.error, r.error_message.clone(), r.registered_at, r.scheduled_at, r.spec.timezone.clone()),
+                        Err(_) => return Ok(BxValue::new_null()),
+                    }
+                };
+                let record = vm.struct_new();
+                let name_value = string(vm, task_name.clone());
+                vm.struct_set(record, "name", name_value);
+                let group_value = string(vm, group);
+                vm.struct_set(record, "group", group_value);
+                vm.struct_set(record, "disabled", BxValue::new_bool(disabled));
+                vm.struct_set(record, "error", BxValue::new_bool(error));
+                let message_value = string(vm, message);
+                vm.struct_set(record, "errorMessage", message_value);
+                let registered_value = local_date(vm, &zone, registered);
+                vm.struct_set(record, "registeredAt", registered_value);
+                let scheduled_value = optional_date(vm, &zone, scheduled);
+                vm.struct_set(record, "scheduledAt", scheduled_value);
+                let task = object(vm, TaskObject { scheduler: self.core.clone(), name: task_name });
+                vm.struct_set(record, "task", task);
+                Ok(BxValue::new_ptr(record))
+            }
+            "startuptask" => {
+                let task_name = text_arg(vm, args, 0, "");
+                start_task(vm, &self.core, &task_name)?;
+                Ok(this)
+            }
             "hastask" => Ok(BxValue::new_bool(self.core.borrow().has_task(&text_arg(vm, args, 0, "")))),
             "removetask" => {
                 let removed = self.core.borrow_mut().remove_task(&text_arg(vm, args, 0, ""));
@@ -1013,19 +1061,40 @@ fn start_scheduler(vm: &mut dyn BxVM, core: &Shared) -> Result<(), String> {
     let Some(report) = report else { return Ok(()) };
     let loop_fn = LOOP.with(|l| l.borrow().clone()).ok_or_else(|| typed_error(vm, "Application", "The scheduler cannot start: its task loop is missing".to_string()))?;
     let loop_value = vm.read_retained_value(&loop_fn)?;
-    let chunk = vm.current_chunk().ok_or("No chunk context available")?;
     let (scheduler_name, run) = (core.borrow().name().to_string(), generation(core));
     for entry in report {
         if let TaskStart::Scheduled { name, plan } = entry {
-            {
-                let mut scheduler = core.borrow_mut();
-                let payload = &mut scheduler.record_mut(&name)?.payload;
-                payload.plan = Some(plan);
-                payload.next_due = Some(Instant::now() + std_duration(plan.unit, plan.delay));
-            }
-            let args = vec![string(vm, scheduler_name.clone()), string(vm, name), BxValue::new_number(run as f64)];
-            vm.spawn_by_value(&loop_value, args, 0, chunk.clone())?;
+            spawn_task(vm, core, &name, plan, &loop_value, &scheduler_name, run)?;
         }
+    }
+    Ok(())
+}
+
+/// Gives a planned task its fiber.
+fn spawn_task(vm: &mut dyn BxVM, core: &Shared, name: &str, plan: Plan, loop_value: &BxValue, scheduler_name: &str, run: i64) -> Result<(), String> {
+    {
+        let mut scheduler = core.borrow_mut();
+        let payload = &mut scheduler.record_mut(name)?.payload;
+        payload.plan = Some(plan);
+        payload.next_due = Some(Instant::now() + std_duration(plan.unit, plan.delay));
+    }
+    let chunk = vm.current_chunk().ok_or("No chunk context available")?;
+    let args = vec![string(vm, scheduler_name.to_string()), string(vm, name.to_string()), BxValue::new_number(run as f64)];
+    vm.spawn_by_value(loop_value, args, 0, chunk)?;
+    Ok(())
+}
+
+/// Starts one task of a scheduler that has started, which is how a task added later gets its fiber.
+fn start_task(vm: &mut dyn BxVM, core: &Shared, name: &str) -> Result<(), String> {
+    if !core.borrow().has_started() {
+        return Ok(());
+    }
+    let start = core.borrow_mut().startup_task(name, now()).map_err(|message| typed_error(vm, "Application", message))?;
+    if let TaskStart::Scheduled { plan, .. } = start {
+        let loop_fn = LOOP.with(|l| l.borrow().clone()).ok_or_else(|| typed_error(vm, "Application", "The scheduler cannot start: its task loop is missing".to_string()))?;
+        let loop_value = vm.read_retained_value(&loop_fn)?;
+        let (scheduler_name, run) = (core.borrow().name().to_string(), generation(core));
+        spawn_task(vm, core, name, plan, &loop_value, &scheduler_name, run)?;
     }
     Ok(())
 }
@@ -1184,6 +1253,15 @@ fn driver_start(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
     };
     finish_begin(vm, &core, &name, job, begin);
     Ok(BxValue::new_ptr(job))
+}
+
+/// `__bxInjectVariable( instance, name, value )`: puts a value in the `variables` scope of an object, as
+/// BoxLang does with the `scheduler` of a class that `bx:schedule` runs.
+fn inject_variable(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let (Some(&instance), Some(&value)) = (args.first(), args.get(2)) else { return Err("__bxInjectVariable() expects (instance, name, value)".to_string()) };
+    let name = text_arg(vm, args, 1, "");
+    vm.set_instance_variable_value(instance, &name, value)?;
+    Ok(BxValue::new_null())
 }
 
 /// `__bxClusterNow()`: the milliseconds since the epoch, which every node reads the same way.
@@ -1443,6 +1521,8 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulerstart".to_string(), NativeBif::positional(driver_start));
     bifs.insert("__bxschedulerspawn".to_string(), NativeBif::positional(driver_spawn));
     bifs.insert("__bxclusternow".to_string(), NativeBif::positional(cluster_now));
+    bifs.insert("__bxschedulertasksfile".to_string(), NativeBif::positional(tasks_file_bif));
+    bifs.insert("__bxinjectvariable".to_string(), NativeBif::positional(inject_variable));
     bifs.insert("__bxschedulerclass".to_string(), NativeBif::positional(scheduler_class));
     bifs.insert("__bxschedulerstopped".to_string(), NativeBif::positional(scheduler_stopped));
     bifs.insert("schedulerget".to_string(), NativeBif::positional(scheduler_get));
