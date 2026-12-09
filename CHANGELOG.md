@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Functions of a script are declared before it runs.** A call can come before the `function` declaration at the top level of a script, as in BoxLang (imports are processed first). Functions declared inside another function are still declared where they appear.
 - **The `transaction` and `connection` objects of the transaction events have BoxLang's methods** (`getDataSource()`, `getIsolationLevel()`, `getSavepoints()`, `getConnection()`, `commit()`, `rollback()`, `setSavepoint()`, `releaseSavepoint()`; `getAutoCommit()`, `getTransactionIsolation()`, `isClosed()` and the like). `onTransactionSetSavepoint` now fires before the savepoint exists, as in BoxLang.
 - **A query of queries reports `recordCount` 0 in `result`, event data and transformer metadata**, as BoxLang does. The query itself and `executedQuery.getRecordCount()` have the real count.
 - **`break` and `continue` leave a `try` properly.** Leaving a `try` or `catch` with `break` or `continue` now pops its handler and runs its `finally` statements, innermost first, as BoxLang does (before, the `finally` was skipped and the handler stayed active). Inside `transaction { }` they end only the block, and the loop around it goes on.
