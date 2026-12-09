@@ -848,8 +848,7 @@ impl BxNativeObject for BxQuery {
             .collect::<Vec<_>>();
         Some(traits::QueryResult {
             columns: self.columns.clone(),
-            rows,
-        })
+            rows, ..Default::default() })
     }
 
     #[cfg(not(target_arch = "wasm32"))]

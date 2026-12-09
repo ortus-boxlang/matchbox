@@ -469,7 +469,7 @@ fn directory_entries_to_query(entries: &[PathBuf]) -> QueryResult {
             ]
         })
         .collect();
-    QueryResult { columns, rows }
+    QueryResult { columns, rows, ..Default::default() }
 }
 
 /// Returns the attribute letters for `path`.

@@ -17,8 +17,7 @@ fn table(columns: &[&str], rows: Vec<Vec<SqlValue>>) -> QueryResult {
                 col_type: QueryColumnType::Varchar,
             })
             .collect(),
-        rows,
-    }
+        rows, ..Default::default() }
 }
 
 fn assert_sql_value(actual: &SqlValue, expected: &SqlValue, sql: &str) {

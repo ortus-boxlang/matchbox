@@ -36,11 +36,16 @@ pub struct QueryColumn {
     pub col_type: QueryColumnType,
 }
 
-#[derive(Debug, Clone)]
+/// What a statement returned: the rows of a query, or how many rows a statement changed.
+#[derive(Debug, Clone, Default)]
 pub struct QueryResult {
     pub columns: Vec<QueryColumn>,
     /// Row-major: `rows[row_idx][col_idx]`
     pub rows: Vec<Vec<SqlValue>>,
+    /// Rows changed by an `INSERT`, `UPDATE` or `DELETE`; `None` for a statement that returns rows.
+    pub update_count: Option<usize>,
+    /// The key the database generated for an `INSERT`, when the driver can tell.
+    pub generated_key: Option<SqlValue>,
 }
 
 /// The settings of one datasource, as `datasourceRegister()`, `this.datasources` or `matchbox.toml` give them.

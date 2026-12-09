@@ -343,16 +343,19 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     let driver = if is_qoq {
         None
     } else {
-        Some(registry::get(&datasource_name).ok_or_else(|| {
-        if datasource_name.eq_ignore_ascii_case("default") {
-            "No default datasource is registered. Use datasourceRegister() first.".to_string()
-        } else {
-            format!(
-                "Datasource with name [{}] not found. Use datasourceRegister() first.",
-                datasource_name
-            )
+        match registry::get(&datasource_name) {
+            Some(driver) => Some(driver),
+            None => {
+                let message = if datasource_name.eq_ignore_ascii_case("default") {
+                    "No default datasource is registered. Use datasourceRegister() first.".to_string()
+                } else {
+                    format!("Datasource with name [{}] not found. Use datasourceRegister() first.", datasource_name)
+                };
+                // BoxLang reports a datasource it does not know as a `database` exception.
+                let _ = vm.raise_typed_exception("database", &message, "");
+                return Err(message);
+            }
         }
-    })?)
     };
 
     let configured_cache_key = cache_key.clone();
@@ -438,8 +441,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                 // BoxLang rethrows the original error even when a listener fails.
                 let _ = announce_query_event(vm, "onQueryExecuteError", &fields);
             }
-            // BoxLang throws a failed statement as an `Application` exception.
-            let _ = vm.raise_typed_exception("Application", &error, "");
+            // BoxLang throws a failed statement as a `database` exception, and a failed query of queries as `Application`.
+            let _ = vm.raise_typed_exception(if is_qoq { "Application" } else { "database" }, &error, "");
             return Err(error);
         }
     };
@@ -456,6 +459,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     } else {
         None
     };
+    let update_count = result.update_count;
+    let generated_key = result.generated_key.clone();
     let mut query = BxQuery::from_result(result);
     if query.columns.is_empty() {
         if let Some(cache) = QUERY_CACHE.get() {
@@ -484,6 +489,9 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
             cache_timeout,
             cache_provider.as_deref(),
             cache_last_access_timeout,
+            &datasource_name,
+            update_count,
+            generated_key.as_ref(),
         );
         if let Some(result_name) = result_name {
             vm.insert_global(result_name, BxValue::new_ptr(metadata));
@@ -1626,73 +1634,113 @@ fn query_result_to_array(vm: &mut dyn BxVM, query: BxQuery) -> Result<BxValue, S
     Ok(BxValue::new_ptr(arr_id))
 }
 
+/// The `result` details of a statement, with the keys BoxLang gives: `sql` with its values filled in,
+/// `sqlParameters`, `recordCount`, `columnList`, `columnMetadata`, `executionTime`, `cached`, `type`, `hashcode`
+/// and the cache settings. A statement that changed rows also has `updateCount` and `updateCounts`, and an
+/// insert `generatedKey` and `generatedKeys`.
 #[cfg(feature = "bif-datasource")]
+#[allow(clippy::too_many_arguments)]
 fn query_result_metadata(
     vm: &mut dyn BxVM,
     sql: &str,
     params: &[QueryParam],
     query: &BxQuery,
     cached: bool,
-    cache_enabled: bool,
+    _cache_enabled: bool,
     cache_key: Option<&str>,
     cache_timeout: Option<f64>,
-    cache_provider: Option<&str>,
+    _cache_provider: Option<&str>,
     cache_last_access_timeout: Option<f64>,
+    datasource: &str,
+    update_count: Option<usize>,
+    generated_key: Option<&SqlValue>,
 ) -> usize {
     let metadata_id = vm.struct_new();
-    let rendered_sql = BxValue::new_ptr(vm.string_new(render_sql(sql, params)));
+    let rendered = render_sql(sql, params);
+    let rendered_sql = BxValue::new_ptr(vm.string_new(rendered.clone()));
     vm.struct_set(metadata_id, "sql", rendered_sql);
     let parameter_array = vm.array_new();
     for parameter in params {
         let value = sql_to_bx(vm, &parameter.value);
         vm.array_push(parameter_array, value);
     }
-    vm.struct_set(
-        metadata_id,
-        "sqlParameters",
-        BxValue::new_ptr(parameter_array),
-    );
-    vm.struct_set(
-        metadata_id,
-        "recordCount",
-        BxValue::new_number(query.record_count as f64),
-    );
-    let column_list = query
-        .columns
-        .iter()
-        .map(|column| column.name.to_ascii_uppercase())
-        .collect::<Vec<_>>()
-        .join(",");
+    vm.struct_set(metadata_id, "sqlParameters", BxValue::new_ptr(parameter_array));
+    vm.struct_set(metadata_id, "recordCount", BxValue::new_number(query.record_count as f64));
+    let column_list = query.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>().join(",");
     let column_list = BxValue::new_ptr(vm.string_new(column_list));
     vm.struct_set(metadata_id, "columnList", column_list);
+    let column_metadata = vm.struct_new();
+    for (index, column) in query.columns.iter().enumerate() {
+        let (jdbc_type, bx_type) = column_type_details(&column.col_type);
+        let info = vm.struct_new();
+        vm.struct_set(info, "decimals", BxValue::new_null());
+        vm.struct_set(info, "index", BxValue::new_number(index as f64));
+        vm.struct_set(info, "maxLength", BxValue::new_number(2_147_483_647.0));
+        let name = BxValue::new_ptr(vm.string_new(column.name.clone()));
+        vm.struct_set(info, "name", name);
+        vm.struct_set(info, "nullable", BxValue::new_bool(true));
+        vm.struct_set(info, "readOnly", BxValue::new_bool(false));
+        vm.struct_set(info, "sqltype", BxValue::new_number(jdbc_type as f64));
+        let bx_type = BxValue::new_ptr(vm.string_new(bx_type.to_string()));
+        vm.struct_set(info, "type", bx_type);
+        vm.struct_set(column_metadata, &column.name, BxValue::new_ptr(info));
+    }
+    vm.struct_set(metadata_id, "columnMetadata", BxValue::new_ptr(column_metadata));
     vm.struct_set(metadata_id, "executionTime", BxValue::new_number(0.0));
     vm.struct_set(metadata_id, "cached", BxValue::new_bool(cached));
     let kind = BxValue::new_ptr(vm.string_new("Query".to_string()));
     vm.struct_set(metadata_id, "type", kind);
-    if cache_enabled {
-        let provider = cache_provider.unwrap_or("default");
-        let provider = BxValue::new_ptr(vm.string_new(provider.to_string()));
-        vm.struct_set(metadata_id, "cacheProvider", provider);
-        if let Some(cache_key) = cache_key {
-            let cache_key = BxValue::new_ptr(vm.string_new(cache_key.to_string()));
-            vm.struct_set(metadata_id, "cacheKey", cache_key);
-        }
-        if let Some(cache_timeout) = cache_timeout {
-            vm.struct_set(
-                metadata_id,
-                "cacheTimeout",
-                BxValue::new_number(cache_timeout),
-            );
-        }
-        if let Some(timeout) = cache_last_access_timeout {
-            vm.struct_set(
-                metadata_id,
-                "cacheLastAccessTimeout",
-                BxValue::new_number(timeout),
-            );
+    vm.struct_set(metadata_id, "hashcode", BxValue::new_number(java_string_hash(&rendered) as f64));
+    // BoxLang names the entry `BL_QUERY_<hash of the statement>-<hash of the datasource>` when no key was given.
+    let cache_key = match cache_key {
+        Some(key) => key.to_string(),
+        None => format!("BL_QUERY_{}-{}", java_string_hash(&rendered), java_string_hash(datasource)),
+    };
+    let cache_key = BxValue::new_ptr(vm.string_new(cache_key));
+    vm.struct_set(metadata_id, "cacheKey", cache_key);
+    // BoxLang leaves the provider unset in the details even when the call names one.
+    vm.struct_set(metadata_id, "cacheProvider", BxValue::new_null());
+    vm.struct_set(metadata_id, "cacheTimeout", BxValue::new_number(cache_timeout.unwrap_or(0.0)));
+    vm.struct_set(metadata_id, "cacheLastAccessTimeout", BxValue::new_number(cache_last_access_timeout.unwrap_or(0.0)));
+    if let Some(count) = update_count {
+        vm.struct_set(metadata_id, "updateCount", BxValue::new_number(count as f64));
+        let counts = vm.array_new();
+        vm.array_push(counts, BxValue::new_number(count as f64));
+        vm.struct_set(metadata_id, "updateCounts", BxValue::new_ptr(counts));
+        if let Some(key) = generated_key {
+            let key = sql_to_bx(vm, key);
+            vm.struct_set(metadata_id, "generatedKey", key);
+            let keys = vm.array_new();
+            let row = vm.array_new();
+            vm.array_push(row, key);
+            vm.array_push(keys, BxValue::new_ptr(row));
+            vm.struct_set(metadata_id, "generatedKeys", BxValue::new_ptr(keys));
         }
     }
     metadata_id
+}
+
+/// The JDBC type code and BoxLang's name for a column type, as `result.columnMetadata` reports them.
+#[cfg(feature = "bif-datasource")]
+fn column_type_details(column_type: &QueryColumnType) -> (i32, &'static str) {
+    match column_type {
+        QueryColumnType::Integer => (4, "integer"),
+        QueryColumnType::BigInt => (-5, "bigint"),
+        QueryColumnType::Double => (7, "numeric"),
+        QueryColumnType::Decimal => (3, "numeric"),
+        QueryColumnType::Boolean => (16, "boolean"),
+        QueryColumnType::Date => (91, "date"),
+        QueryColumnType::Timestamp => (93, "timestamp"),
+        QueryColumnType::Blob => (2004, "binary"),
+        QueryColumnType::Null => (0, "null"),
+        QueryColumnType::Varchar | QueryColumnType::Other(_) => (12, "string"),
+    }
+}
+
+/// Java's `String.hashCode()`: BoxLang's `hashcode` and generated cache keys are built from it.
+#[cfg(feature = "bif-datasource")]
+fn java_string_hash(text: &str) -> i32 {
+    text.encode_utf16().fold(0i32, |hash, unit| hash.wrapping_mul(31).wrapping_add(i32::from(unit)))
 }
 
 #[cfg(feature = "bif-datasource")]
@@ -1720,10 +1768,11 @@ fn render_sql(sql: &str, params: &[QueryParam]) -> String {
 fn sql_literal(value: &SqlValue) -> String {
     match value {
         SqlValue::Null => "NULL".to_string(),
-        SqlValue::Bool(value) => value.to_string().to_ascii_uppercase(),
-        SqlValue::Int(value) => value.to_string(),
-        SqlValue::Float(value) => value.to_string(),
-        SqlValue::Text(value) => format!("'{}'", value.replace('\'', "''")),
+        SqlValue::Bool(value) => format!("'{value}'"),
+        SqlValue::Int(value) => format!("'{value}'"),
+        SqlValue::Float(value) => format!("'{value}'"),
+        // BoxLang puts the text between quotes as it is, without doubling a quote inside it.
+        SqlValue::Text(value) => format!("'{value}'"),
         SqlValue::Bytes(value) => format!("'{}'", String::from_utf8_lossy(value)),
     }
 }

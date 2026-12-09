@@ -159,7 +159,7 @@ fn json_to_query(vm: &mut dyn BxVM, value: &JsonValue) -> Option<BxValue> {
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let query = BxQuery::from_result(QueryResult { columns, rows });
+    let query = BxQuery::from_result(QueryResult { columns, rows, ..Default::default() });
     let id = vm.native_object_new(Rc::new(RefCell::new(query)));
     Some(BxValue::new_ptr(id))
 }

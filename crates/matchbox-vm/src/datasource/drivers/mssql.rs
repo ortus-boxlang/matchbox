@@ -120,7 +120,8 @@ impl DbDriver for MssqlDriver {
         let result = self.runtime.block_on(async {
             if !returns_rows {
                 let done = connection.execute(sql.as_str(), &refs).await.map_err(|e| format!("Query failed: {e}"))?;
-                return Ok(QueryResult { columns: vec![], rows: vec![vec![]; done.total() as usize] });
+                let total = done.total() as usize;
+                return Ok(QueryResult { columns: vec![], rows: vec![vec![]; total], update_count: Some(total), ..Default::default() });
             }
             let mut stream = connection.query(sql.as_str(), &refs).await.map_err(|e| format!("Query failed: {e}"))?;
             let columns: Vec<QueryColumn> = stream
@@ -132,7 +133,7 @@ impl DbDriver for MssqlDriver {
                 .map(|c| QueryColumn { name: c.name().to_string(), col_type: column_type(c.column_type()) })
                 .collect();
             let rows = stream.into_first_result().await.map_err(|e| format!("Query failed: {e}"))?;
-            Ok(QueryResult { columns, rows: rows.into_iter().map(|row| row.into_iter().map(from_sql).collect()).collect() })
+            Ok(QueryResult { columns, rows: rows.into_iter().map(|row| row.into_iter().map(from_sql).collect()).collect(), ..Default::default() })
         });
         // A connection that failed may be broken, so only a good one goes back.
         if result.is_ok() {
