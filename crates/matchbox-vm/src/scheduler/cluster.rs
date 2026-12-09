@@ -218,9 +218,10 @@ pub fn period_seconds(spec: &TaskSpec) -> u64 {
 ///
 /// ```
 /// use chrono::{TimeZone, Utc};
-/// use matchbox_vm::scheduler::{cluster::occurrence_id, task::TaskSpec};
+/// use matchbox_vm::scheduler::{cluster::occurrence_id, task::TaskSpec, time::{TimeUnit, ZoneId}};
 /// let mut spec = TaskSpec::new("t", "", ZoneId::utc());
 /// spec.period = 10;
+/// spec.time_unit = TimeUnit::Seconds;
 /// let due = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 25).unwrap();
 /// assert_eq!(occurrence_id(&spec, due, None), (due.timestamp_millis() / 10_000).to_string());
 /// ```
