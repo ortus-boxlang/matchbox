@@ -1,0 +1,5 @@
+cron fired = true
+failing kept running = true
+every failure counted = true
+hooks each tick = true true
+failure stats = true

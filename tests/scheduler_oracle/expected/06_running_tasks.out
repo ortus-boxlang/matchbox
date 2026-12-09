@@ -1,0 +1,12 @@
+started = true
+scheduled = delayed,disabled,fast,never,once,spaced
+fast ran = true
+once ran once = 1
+delayed not yet = 0
+disabled = 0
+constrained = 0
+spaced ran = true
+stats = true true false
+stopped = true
+after shutdown = false
+delayed never ran = 0

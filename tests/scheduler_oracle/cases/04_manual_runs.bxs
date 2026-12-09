@@ -1,0 +1,62 @@
+// Running tasks by hand: the hooks and their order, results, counters, failures, skipped runs and forced runs.
+function p( label, value ) { println( label & " = " & value ); }
+s = schedulerNew( "oracle4" );
+order = [];
+t = s.task( "work" ).call( () => { order.append( "body" ); return 42; } )
+	.before( ( task ) => order.append( "before" ) )
+	.after( ( task, result ) => order.append( "after:" & result.get() ) )
+	.onSuccess( ( task, result ) => order.append( "success:" & result.get() ) )
+	.onFailure( ( task, e ) => order.append( "failure" ) );
+p( "never run", t.getStats().neverRun );
+t.run();
+p( "order", order.toList( "," ) );
+stats = t.getStats();
+p( "runs", stats.totalRuns & "/" & stats.totalSuccess & "/" & stats.totalFailures );
+p( "never run after", stats.neverRun );
+p( "last result", t.getLastResult().get() );
+t.run();
+p( "runs again", t.getStats().totalRuns );
+// a failing body
+order = [];
+bad = s.task( "bad" ).call( () => { order.append( "body" ); throw( message="boom" ); } )
+	.after( ( task, result ) => order.append( "after" ) )
+	.onSuccess( ( task, result ) => order.append( "success" ) )
+	.onFailure( ( task, e ) => order.append( "failure" ) );
+bad.run();
+p( "failure order", order.toList( "," ) );
+p( "failure counters", bad.getStats().totalRuns & "/" & bad.getStats().totalSuccess & "/" & bad.getStats().totalFailures );
+// a disabled task does not run, unless forced
+order = [];
+off = s.task( "off" ).call( () => order.append( "ran" ) ).disable();
+off.run();
+p( "disabled run", order.len() );
+off.run( true );
+p( "forced run", order.len() );
+// a constraint skips the tick too
+order = [];
+never = s.task( "never" ).call( () => order.append( "ran" ) ).setWeekdays( true ).setWeekends( true );
+never.run();
+p( "constrained run", order.len() );
+never.run( true );
+p( "forced past the constraint", order.len() );
+// when()
+order = [];
+gate = false;
+gated = s.task( "gated" ).call( () => order.append( "ran" ) ).when( ( task ) => gate );
+gated.run();
+p( "gate closed", order.len() );
+gate = true;
+gated.run();
+p( "gate open", order.len() );
+// meta
+m = s.task( "meta" ).call( () => 1 );
+m.setMeta( { owner: "ops" } );
+p( "meta", m.getMeta().owner );
+// scheduler
+p( "registered", s.getRegisteredTasks().toList( "," ) );
+p( "has task", s.hasTask( "work" ) & " " & s.hasTask( "nope" ) );
+try { s.removeTask( "nope" ); } catch( any e ) { p( "remove missing", e.message ); }
+s.removeTask( "meta" );
+p( "after remove", s.getRegisteredTasks().toList( "," ) );
+p( "started", s.hasStarted() );
+p( "stats names", s.getTaskStats().keyList().listSort( "text" ) );

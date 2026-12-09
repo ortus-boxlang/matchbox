@@ -1,0 +1,16 @@
+class Counter {
+    function init() { variables.n = 0; }
+    function run() { variables.n++; return variables.n; }
+    function work() { variables.n += 10; }
+    function count() { return variables.n; }
+}
+byDefault = new Counter();
+named = new Counter();
+s = schedulerNew( "objecttasks", "UTC" );
+s.task( "default" ).call( byDefault ).every( 100, "milliseconds" );
+s.task( "named" ).call( named, "work" ).every( 100, "milliseconds" );
+s.startup();
+sleep( 450 );
+s.shutdown();
+assert( byDefault.count() >= 3 && byDefault.count() <= 6 );
+assert( named.count() >= 30 && named.count() mod 10 == 0 );
