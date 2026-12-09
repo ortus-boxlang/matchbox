@@ -124,12 +124,118 @@ pub fn last_business_day(time: &str, add_month: bool, now: NaiveDateTime) -> Nai
     at_time(last - Duration::days(back), time)
 }
 
+/// Reads a date and time like Java's `LocalDateTime.parse`: `yyyy-MM-dd'T'HH:mm`, optionally with
+/// `:ss` and a fraction, strictly (February 30 and hour 24 are errors).
+///
+/// # Errors
+///
+/// Fails with Java's messages: `Text '...' could not be parsed at index N`, `... could not be
+/// parsed: Invalid value for MonthOfYear (valid values 1 - 12): 13`, `Invalid date 'FEBRUARY 30'` and
+/// `... unparsed text found at index N`.
+///
+/// # Examples
+///
+/// ```
+/// use matchbox_vm::scheduler::calendar::parse_local_date_time;
+/// assert!(parse_local_date_time("2026-12-31T23:59").is_ok());
+/// assert_eq!(parse_local_date_time("2026-12-31T9:05").unwrap_err(), "Text '2026-12-31T9:05' could not be parsed at index 11");
+/// ```
+pub fn parse_local_date_time(text: &str) -> Result<NaiveDateTime, String> {
+    let bytes = text.as_bytes();
+    let at_index = |i: usize| format!("Text '{text}' could not be parsed at index {i}");
+    let mut pos = 0;
+    // The year: four to ten digits.
+    let year_start = pos;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() && pos - year_start < 10 {
+        pos += 1;
+    }
+    if pos - year_start < 4 {
+        return Err(at_index(year_start));
+    }
+    let year: i32 = text[year_start..pos].parse().map_err(|_| at_index(year_start))?;
+    // Reads a separator, then a two digit number.
+    let mut field = |separator: u8, pos: &mut usize| -> Result<u32, String> {
+        if bytes.get(*pos) != Some(&separator) {
+            return Err(at_index(*pos));
+        }
+        let start = *pos + 1;
+        match (bytes.get(start), bytes.get(start + 1)) {
+            (Some(a), Some(b)) if a.is_ascii_digit() && b.is_ascii_digit() => {
+                *pos = start + 2;
+                Ok(u32::from(a - b'0') * 10 + u32::from(b - b'0'))
+            }
+            _ => Err(at_index(start)),
+        }
+    };
+    let month = field(b'-', &mut pos)?;
+    let day = field(b'-', &mut pos)?;
+    let hour = field(b'T', &mut pos)?;
+    let minute = field(b':', &mut pos)?;
+    let mut second = 0;
+    let mut nanos = 0u32;
+    if bytes.get(pos) == Some(&b':') {
+        second = field(b':', &mut pos)?;
+        if bytes.get(pos) == Some(&b'.') {
+            let start = pos + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() && end - start < 9 {
+                end += 1;
+            }
+            if end == start {
+                return Err(at_index(start));
+            }
+            nanos = format!("{:0<9}", &text[start..end]).parse().unwrap_or(0);
+            pos = end;
+        }
+    }
+    if pos < bytes.len() {
+        return Err(format!("Text '{text}' could not be parsed, unparsed text found at index {pos}"));
+    }
+    let range = |name: &str, value: u32, low: u32, high: &str, max: u32| -> Result<(), String> {
+        if value < low || value > max {
+            return Err(format!("Text '{text}' could not be parsed: Invalid value for {name} (valid values {low} - {high}): {value}"));
+        }
+        Ok(())
+    };
+    range("MonthOfYear", month, 1, "12", 12)?;
+    range("DayOfMonth", day, 1, "28/31", 31)?;
+    range("HourOfDay", hour, 0, "23", 23)?;
+    range("MinuteOfHour", minute, 0, "59", 59)?;
+    range("SecondOfMinute", second, 0, "59", 59)?;
+    let date = NaiveDate::from_ymd_opt(year, month, day).ok_or_else(|| {
+        if month == 2 && day == 29 {
+            format!("Text '{text}' could not be parsed: Invalid date 'February 29' as '{year}' is not a leap year")
+        } else {
+            format!("Text '{text}' could not be parsed: Invalid date '{} {day}'", MONTH_NAMES[(month - 1) as usize])
+        }
+    })?;
+    date.and_hms_nano_opt(hour, minute, second, nanos).ok_or_else(|| at_index(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> NaiveDateTime {
         NaiveDate::from_ymd_opt(y, mo, d).unwrap().and_hms_opt(h, mi, 0).unwrap()
+    }
+
+    #[test]
+    fn parses_like_localdatetime() {
+        assert_eq!(parse_local_date_time("2026-12-31T23:59:59").unwrap(), at(2026, 12, 31, 23, 59) + Duration::seconds(59));
+        assert_eq!(parse_local_date_time("2026-12-31T00:00:00.5").unwrap().nanosecond(), 500_000_000);
+        for (text, error) in [
+            ("2026-12-31T9:05", "Text '2026-12-31T9:05' could not be parsed at index 11"),
+            ("2026-13-01T00:00", "Text '2026-13-01T00:00' could not be parsed: Invalid value for MonthOfYear (valid values 1 - 12): 13"),
+            ("2026-02-30T00:00", "Text '2026-02-30T00:00' could not be parsed: Invalid date 'FEBRUARY 30'"),
+            ("2026-12-31T25:00", "Text '2026-12-31T25:00' could not be parsed: Invalid value for HourOfDay (valid values 0 - 23): 25"),
+            ("12/31/2026T00:00", "Text '12/31/2026T00:00' could not be parsed at index 0"),
+            ("tomorrowT00:00", "Text 'tomorrowT00:00' could not be parsed at index 0"),
+            ("T00:00", "Text 'T00:00' could not be parsed at index 0"),
+            ("2026-12-31T10:00T00:00", "Text '2026-12-31T10:00T00:00' could not be parsed, unparsed text found at index 16"),
+        ] {
+            assert_eq!(parse_local_date_time(text).unwrap_err(), error);
+        }
     }
 
     #[test]
