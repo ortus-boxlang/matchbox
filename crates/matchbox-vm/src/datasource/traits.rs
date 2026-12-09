@@ -90,6 +90,40 @@ impl DatasourceConfig {
     }
 }
 
+/// What `bx:dbInfo` asks a driver for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InfoKind {
+    /// The databases and schemas of the connection.
+    DbNames,
+    /// The tables, views and system tables.
+    Tables,
+    /// The columns of the tables that match.
+    Columns,
+    /// The foreign keys that point at a table, as JDBC's exported keys do.
+    ForeignKeys,
+    /// The indexes of a table.
+    Index,
+    /// The stored procedures.
+    Procedures,
+    /// The versions of the database and the driver.
+    Version,
+}
+
+/// One `bx:dbInfo` request.
+#[derive(Debug, Clone)]
+pub struct InfoRequest {
+    /// What to list.
+    pub kind: InfoKind,
+    /// The `table` attribute: a name, or a pattern with `%` and `_`.
+    pub table: Option<String>,
+    /// The `pattern` attribute, which filters table and procedure names.
+    pub pattern: Option<String>,
+    /// The `filter` attribute: a table type (`TABLE`, `VIEW`, `SYSTEM TABLE` or `GLOBAL TEMPORARY`).
+    pub filter: Option<String>,
+    /// The `dbname` attribute.
+    pub dbname: Option<String>,
+}
+
 /// One connection to a database, checked out of a driver. It is what a transaction pins, and what a
 /// statement with a `timeout` runs on, so the statement can be interrupted from another thread.
 pub trait DbConnection: Send {
@@ -126,6 +160,16 @@ pub trait DbDriver: Send + Sync {
     ///
     /// Fails when no connection can be opened.
     fn connect(&self) -> Result<Box<dyn DbConnection>, String>;
+
+    /// The metadata `bx:dbInfo` shows, in the shape of the JDBC `DatabaseMetaData` method of that name.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a message when the table does not exist or the driver cannot read the metadata. The default
+    /// is for a driver that cannot.
+    fn database_info(&self, _request: &InfoRequest) -> Result<QueryResult, String> {
+        Err(format!("The {} driver does not support dbInfo", self.name()))
+    }
 
     /// Runs one statement on a connection of its own.
     ///

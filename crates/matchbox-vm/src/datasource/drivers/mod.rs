@@ -1,6 +1,8 @@
 //! The database drivers MatchBox has built in, and [`create`], which picks one from a datasource's `driver` setting.
 
 #[cfg(feature = "bif-datasource")]
+pub mod info_sql;
+#[cfg(feature = "bif-datasource")]
 pub mod mssql;
 #[cfg(feature = "bif-datasource")]
 pub mod mysql;
@@ -8,6 +10,8 @@ pub mod mysql;
 pub mod postgres;
 #[cfg(feature = "bif-datasource")]
 pub mod sqlite;
+#[cfg(feature = "bif-datasource")]
+pub mod sqlite_info;
 
 #[cfg(feature = "bif-datasource")]
 use super::traits::{DatasourceConfig, DbDriver};
@@ -90,6 +94,48 @@ pub(crate) mod live {
             assert_eq!(run("UPDATE mb_driver_test SET name = 'x'", vec![]).unwrap().rows.len(), 2, "{engine}");
             assert!(run("SELECT * FROM no_such_table", vec![]).is_err(), "{engine}");
             run("DROP TABLE mb_driver_test", vec![]).unwrap();
+        }
+    }
+
+    /// `bx:dbInfo` against each live server: a table with a primary key, a table that references it, and an index.
+    #[test]
+    fn live_database_info() {
+        use crate::datasource::traits::{InfoKind, InfoRequest};
+        for engine in ENGINES {
+            let Some(config) = config(engine) else { continue };
+            let driver = create(&config).unwrap_or_else(|e| panic!("{engine}: {e}"));
+            let run = |sql: &str| driver.execute(sql, &[]).unwrap_or_else(|e| panic!("{engine}: {sql}: {e}"));
+            run("DROP TABLE IF EXISTS mb_info_child");
+            run("DROP TABLE IF EXISTS mb_info_parent");
+            run("CREATE TABLE mb_info_parent (id INT PRIMARY KEY, name VARCHAR(50) NOT NULL)");
+            run("CREATE TABLE mb_info_child (id INT PRIMARY KEY, pid INT NOT NULL, CONSTRAINT mb_info_fk FOREIGN KEY (pid) REFERENCES mb_info_parent (id))");
+            run("CREATE INDEX mb_info_idx ON mb_info_child (pid)");
+            let ask = |kind: InfoKind, table: Option<&str>, pattern: Option<&str>| {
+                driver.database_info(&InfoRequest { kind, table: table.map(str::to_string), pattern: pattern.map(str::to_string), filter: None, dbname: None })
+            };
+            // The values of a column, by name, lower case.
+            let values = |found: &crate::datasource::traits::QueryResult, column: &str| -> Vec<String> {
+                let index = found.columns.iter().position(|c| c.name.eq_ignore_ascii_case(column)).unwrap_or_else(|| panic!("{engine}: no column {column}"));
+                found.rows.iter().map(|row| match &row[index] { SqlValue::Text(t) => t.to_lowercase(), other => format!("{other:?}").to_lowercase() }).collect()
+            };
+            let tables = ask(InfoKind::Tables, None, Some("mb_info_%")).unwrap_or_else(|e| panic!("{engine}: tables: {e}"));
+            assert_eq!(values(&tables, "TABLE_NAME"), ["mb_info_child", "mb_info_parent"], "{engine}: tables");
+            let columns = ask(InfoKind::Columns, Some("mb_info_child"), None).unwrap_or_else(|e| panic!("{engine}: columns: {e}"));
+            assert_eq!(values(&columns, "COLUMN_NAME"), ["id", "pid"], "{engine}: columns");
+            assert_eq!(values(&columns, "IS_PRIMARYKEY"), ["bool(true)", "bool(false)"], "{engine}: primary key");
+            assert_eq!(values(&columns, "REFERENCED_PRIMARYKEY_TABLE"), ["n/a", "mb_info_parent"], "{engine}: referenced table");
+            let keys = ask(InfoKind::ForeignKeys, Some("mb_info_parent"), None).unwrap_or_else(|e| panic!("{engine}: foreignkeys: {e}"));
+            assert_eq!(values(&keys, "FKTABLE_NAME"), ["mb_info_child"], "{engine}: foreign keys");
+            assert_eq!(values(&keys, "FKCOLUMN_NAME"), ["pid"], "{engine}: foreign key column");
+            let indexes = ask(InfoKind::Index, Some("mb_info_child"), None).unwrap_or_else(|e| panic!("{engine}: index: {e}"));
+            assert!(values(&indexes, "INDEX_NAME").iter().any(|name| name == "mb_info_idx"), "{engine}: index {:?}", values(&indexes, "INDEX_NAME"));
+            let version = ask(InfoKind::Version, None, None).unwrap_or_else(|e| panic!("{engine}: version: {e}"));
+            assert_eq!(version.rows.len(), 1, "{engine}: version");
+            assert!(!ask(InfoKind::DbNames, None, None).unwrap_or_else(|e| panic!("{engine}: dbnames: {e}")).rows.is_empty(), "{engine}: dbnames");
+            assert!(ask(InfoKind::Procedures, None, None).is_ok(), "{engine}: procedures");
+            assert!(ask(InfoKind::Columns, Some("mb_info_nope"), None).is_err(), "{engine}: a missing table is an error");
+            run("DROP TABLE mb_info_child");
+            run("DROP TABLE mb_info_parent");
         }
     }
 }

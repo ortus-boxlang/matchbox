@@ -90,6 +90,10 @@ impl DbDriver for MysqlDriver {
         }
     }
 
+    fn database_info(&self, request: &crate::datasource::traits::InfoRequest) -> Result<QueryResult, String> {
+        super::info_sql::run(self, super::info_sql::Dialect::MySql, request)
+    }
+
     fn connect(&self) -> Result<Box<dyn DbConnection>, String> {
         let conn = self.pool.get_conn().map_err(|e| format!("Failed to get connection: {e}"))?;
         Ok(Box::new(MysqlConnection { pool: self.pool.clone(), conn }))

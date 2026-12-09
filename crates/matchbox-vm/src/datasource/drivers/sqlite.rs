@@ -106,6 +106,11 @@ impl DbDriver for SqliteDriver {
     fn connect(&self) -> Result<Box<dyn DbConnection>, String> {
         Ok(Box::new(SqliteConnection { conn: self.conn.clone() }))
     }
+
+    fn database_info(&self, request: &crate::datasource::traits::InfoRequest) -> Result<QueryResult, String> {
+        let conn = self.conn.lock().map_err(|_| "SQLite connection lock failed".to_string())?;
+        super::sqlite_info::run(&conn, request)
+    }
 }
 
 /// A handle on the one SQLite connection. Statements from every handle run one at a time.

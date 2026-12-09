@@ -87,3 +87,10 @@ pub fn get_with_credentials(name: &str, username: &str, password: &str) -> Resul
     registry().lock().unwrap().credentials.insert(key, driver.clone());
     Ok(Some(driver))
 }
+
+/// The names of the registered datasources, in alphabetical order.
+pub fn names() -> Vec<String> {
+    let mut names: Vec<String> = registry().lock().unwrap().entries.keys().cloned().collect();
+    names.sort();
+    names
+}
