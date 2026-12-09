@@ -1231,6 +1231,7 @@ fn claim_info(vm: &mut dyn BxVM, core: &Shared, name: &str, due: DateTime<Utc>, 
     set_text(vm, "node", config.node_id.clone());
     set_text(vm, "cache", config.cache_name.clone());
     set_text(vm, "overlap", overlap.to_ascii_lowercase());
+    set_text(vm, "mode", config.mode.name().to_string());
     vm.struct_set(info, "heartbeatSeconds", BxValue::new_number(config.heartbeat_seconds as f64));
     vm.struct_set(info, "ttl", BxValue::new_number(config.record_ttl_seconds() as f64));
     BxValue::new_ptr(info)
@@ -1253,6 +1254,53 @@ fn driver_start(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
     };
     finish_begin(vm, &core, &name, job, begin);
     Ok(BxValue::new_ptr(job))
+}
+
+/// `__bxClusterSettings()`: what the node loop of the prelude needs (the node, the cache and the keys), or null when this node is not clustered.
+fn cluster_settings(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let Some(config) = cluster_config().filter(|c| c.enabled) else { return Ok(BxValue::new_null()) };
+    let settings = vm.struct_new();
+    let mut set_text = |vm: &mut dyn BxVM, key: &str, value: String| {
+        let v = string(vm, value);
+        vm.struct_set(settings, key, v);
+    };
+    set_text(vm, "node", config.node_id.clone());
+    set_text(vm, "cache", config.cache_name.clone());
+    set_text(vm, "nodeKeyPrefix", cluster::node_key(&config, ""));
+    set_text(vm, "nodesKey", cluster::nodes_key(&config));
+    set_text(vm, "mode", config.mode.name().to_string());
+    vm.struct_set(settings, "heartbeatSeconds", BxValue::new_number(config.heartbeat_seconds as f64));
+    vm.struct_set(settings, "windowSeconds", BxValue::new_number(cluster::LOAD_WINDOW_SECONDS as f64));
+    vm.struct_set(settings, "nodeTtl", BxValue::new_number((config.heartbeat_seconds * 6) as f64));
+    Ok(BxValue::new_ptr(settings))
+}
+
+/// `__bxSchedulerRunningTotal()`: how many runs are in progress in all schedulers, the load a node publishes.
+fn running_total(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let total: usize = SCHEDULERS.with(|all| {
+        all.borrow()
+            .iter()
+            .map(|(_, core)| {
+                let scheduler = core.borrow();
+                scheduler.registered_tasks().iter().filter_map(|n| scheduler.record(n).ok()).map(|r| r.running).sum::<usize>()
+            })
+            .sum()
+    });
+    Ok(BxValue::new_number(total as f64))
+}
+
+/// `__bxClusterActive()`: whether a scheduler that runs a clustered task is running, which is when a node takes part in the cluster.
+fn cluster_active(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let Some(config) = cluster_config().filter(|c| c.enabled) else { return Ok(BxValue::new_bool(false)) };
+    let active = SCHEDULERS.with(|all| {
+        all.borrow().iter().any(|(_, core)| {
+            let scheduler = core.borrow();
+            scheduler.has_started()
+                && !scheduler.is_shutting_down()
+                && scheduler.registered_tasks().iter().filter_map(|n| scheduler.record(n).ok()).any(|r| cluster::is_clustered(r.spec.cluster, Some(&config)))
+        })
+    });
+    Ok(BxValue::new_bool(active))
 }
 
 /// `__bxInjectVariable( instance, name, value )`: puts a value in the `variables` scope of an object, as
@@ -1523,6 +1571,9 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxclusternow".to_string(), NativeBif::positional(cluster_now));
     bifs.insert("__bxschedulertasksfile".to_string(), NativeBif::positional(tasks_file_bif));
     bifs.insert("__bxinjectvariable".to_string(), NativeBif::positional(inject_variable));
+    bifs.insert("__bxclustersettings".to_string(), NativeBif::positional(cluster_settings));
+    bifs.insert("__bxschedulerrunningtotal".to_string(), NativeBif::positional(running_total));
+    bifs.insert("__bxclusteractive".to_string(), NativeBif::positional(cluster_active));
     bifs.insert("__bxschedulerclass".to_string(), NativeBif::positional(scheduler_class));
     bifs.insert("__bxschedulerstopped".to_string(), NativeBif::positional(scheduler_stopped));
     bifs.insert("schedulerget".to_string(), NativeBif::positional(scheduler_get));
