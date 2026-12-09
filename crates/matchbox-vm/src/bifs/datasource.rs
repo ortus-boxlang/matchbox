@@ -500,7 +500,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
             sql: sql.clone(),
             params: params.clone(),
             columns: query.columns.clone(),
-            record_count: query.record_count,
+            // BoxLang reports 0 here for a query of queries.
+            record_count: if is_qoq { 0 } else { query.record_count },
             cached,
             cache_key: configured_cache_key.clone(),
             cache_timeout,
