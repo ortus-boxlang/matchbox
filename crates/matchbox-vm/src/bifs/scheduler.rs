@@ -8,6 +8,7 @@
 use crate::scheduler::record::{RunOutcome, RunStart};
 use crate::scheduler::cluster::{self, ClusterConfig};
 use crate::scheduler::scheduler::{SchedulerCore, StartSkip, TaskStart};
+use crate::scheduler::settings::SchedulerSettings;
 use crate::scheduler::task::{Plan, PlanKind, TaskSpec, WhenGate};
 use crate::scheduler::time::{Clock, SystemClock, TimeUnit, ZoneId};
 use crate::types::{BxNativeObject, BxVM, BxValue, NativeBif};
@@ -71,6 +72,23 @@ thread_local! {
     static CLUSTER: RefCell<Option<ClusterConfig>> = const { RefCell::new(None) };
     /// The script function that proves the coordination cache works, handed over by `schedulerNew`.
     static PROBE: RefCell<Option<Rc<RootedValue>>> = const { RefCell::new(None) };
+    /// The script function that waits for the runs in progress when a scheduler shuts down.
+    static DRAIN: RefCell<Option<Rc<RootedValue>>> = const { RefCell::new(None) };
+    /// The `scheduler` settings of the configuration.
+    static SETTINGS: RefCell<SchedulerSettings> = RefCell::new(SchedulerSettings::default());
+}
+
+/// Hands the `cluster`, `scheduler` and `caches` settings of the merged `boxlang.json` to the
+/// scheduler and the cache. The command line calls this once at startup.
+///
+/// # Errors
+///
+/// Fails with the message of a setting that has a value BoxLang would reject.
+pub fn configure(config: &serde_json::Value) -> Result<(), String> {
+    set_cluster_config(Some(ClusterConfig::from_json(config)?));
+    let settings = SchedulerSettings::from_json(config)?;
+    SETTINGS.with(|s| *s.borrow_mut() = settings);
+    Ok(())
 }
 
 /// Sets the cluster settings that tasks use to decide whether to coordinate through a cache. The
@@ -934,7 +952,8 @@ impl BxNativeObject for SchedulerObject {
                 if self.core.borrow().has_started() {
                     call_target(vm, &self.core, "onShutdown", vec![])?;
                 }
-                shutdown_scheduler(vm, &self.core, flag(0))?;
+                let timeout = args.get(1).filter(|v| !v.is_null()).map(|_| number_arg(vm, args, 1, 0.0).max(0.0) as u64);
+                shutdown_scheduler(vm, &self.core, flag(0), timeout)?;
                 Ok(this)
             }
             "restart" => {
@@ -1009,12 +1028,18 @@ fn start_scheduler(vm: &mut dyn BxVM, core: &Shared) -> Result<(), String> {
 /// The task a fiber of the driver is for, `None` when the fiber should stop: the scheduler was
 /// shut down or restarted since, or the task was removed.
 fn live_task(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<Option<(Shared, String)>, String> {
+    find_task(vm, args, false)
+}
+
+/// The scheduler and task of a driver call, `None` when they are gone. A run that ends while the
+/// scheduler drains (`during_shutdown`) still counts: its outcome is recorded.
+fn find_task(vm: &mut dyn BxVM, args: &[BxValue], during_shutdown: bool) -> Result<Option<(Shared, String)>, String> {
     let (scheduler_name, task_name) = (text_arg(vm, args, 0, ""), text_arg(vm, args, 1, ""));
     let run = number_arg(vm, args, 2, 0.0) as i64;
     let Some(core) = SCHEDULERS.with(|all| all.borrow().iter().find(|(n, _)| n == &scheduler_name).map(|(_, c)| c.clone())) else { return Ok(None) };
     let live = {
         let scheduler = core.borrow();
-        scheduler.has_started() && !scheduler.is_shutting_down() && scheduler.started_at().map(|t| t.timestamp_micros()) == Some(run) && scheduler.has_task(&task_name)
+        scheduler.has_started() && (during_shutdown || !scheduler.is_shutting_down()) && scheduler.started_at().map(|t| t.timestamp_micros()) == Some(run) && scheduler.has_task(&task_name)
     };
     Ok(if live { Some((core, task_name)) } else { None })
 }
@@ -1173,7 +1198,7 @@ fn driver_spawn(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
 /// `__bxSchedulerEnd( scheduler, task, run, completed, failed, result, error )`: the second half of
 /// a tick. A body that neither completed nor failed was aborted.
 fn driver_end(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    let Some((core, name)) = live_task(vm, args)? else { return Ok(BxValue::new_null()) };
+    let Some((core, name)) = find_task(vm, args, true)? else { return Ok(BxValue::new_null()) };
     let flag = |i: usize| args.get(i).is_some_and(|v| v.is_bool() && v.as_bool());
     let outcome = if flag(3) { RunOutcome::Success } else if flag(4) { RunOutcome::Failure } else { RunOutcome::Abort };
     let result = args.get(5).copied().unwrap_or_else(BxValue::new_null);
@@ -1188,12 +1213,66 @@ fn driver_end(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     Ok(BxValue::new_null())
 }
 
-/// Shuts a scheduler down.
-fn shutdown_scheduler(_vm: &mut dyn BxVM, core: &Shared, _force: bool) -> Result<(), String> {
-    if core.borrow_mut().begin_shutdown() {
+/// Shuts a scheduler down, as BoxLang does: no new work from this moment, the scheduled ticks stop,
+/// and the runs in progress get `timeout` seconds (`shutdownGraceSeconds` when none is given) to
+/// finish, then `shutdownInterruptGraceSeconds` more. A forced shutdown waits for nothing. A call
+/// cannot wait for the runs, which are fibers that need the VM, so when there are runs in progress
+/// a fiber of the prelude waits and then completes the shutdown: `hasStarted()` stays true until it does.
+/// A run cannot be interrupted: after the grace it is left to finish and its outcome is not recorded.
+fn shutdown_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool, timeout: Option<u64>) -> Result<(), String> {
+    if !core.borrow_mut().begin_shutdown() {
+        return Ok(());
+    }
+    let running: usize = {
+        let scheduler = core.borrow();
+        scheduler.registered_tasks().iter().filter_map(|n| scheduler.record(n).ok()).map(|r| r.running).sum()
+    };
+    let drain = DRAIN.with(|d| d.borrow().clone());
+    let Some(drain) = drain.filter(|_| !force && running > 0) else {
+        core.borrow_mut().complete_shutdown();
+        return Ok(());
+    };
+    let settings = SETTINGS.with(|s| *s.borrow());
+    let grace = timeout.unwrap_or(settings.shutdown_grace_seconds);
+    let function = vm.read_retained_value(&drain)?;
+    let chunk = vm.current_chunk().ok_or("No chunk context available")?;
+    let name = core.borrow().name().to_string();
+    let args = vec![
+        string(vm, name),
+        BxValue::new_number(generation(core) as f64),
+        BxValue::new_number((grace * 1_000) as f64),
+        BxValue::new_number((settings.shutdown_interrupt_grace_seconds * 1_000) as f64),
+    ];
+    vm.spawn_by_value(&function, args, 0, chunk)?;
+    Ok(())
+}
+
+/// The scheduler of a drain call, when it is still the shutdown the drain was started for.
+fn draining(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<Option<Shared>, String> {
+    let name = text_arg(vm, args, 0, "");
+    let run = number_arg(vm, args, 1, 0.0) as i64;
+    let Some(core) = SCHEDULERS.with(|all| all.borrow().iter().find(|(n, _)| *n == name).map(|(_, c)| c.clone())) else { return Ok(None) };
+    let same = {
+        let scheduler = core.borrow();
+        scheduler.has_started() && scheduler.is_shutting_down() && scheduler.started_at().map(|t| t.timestamp_micros()) == Some(run)
+    };
+    Ok(same.then_some(core))
+}
+
+/// `__bxSchedulerRunning( scheduler, run )`: how many runs are in progress while the scheduler drains, 0 when it does not.
+fn drain_running(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let Some(core) = draining(vm, args)? else { return Ok(BxValue::new_number(0.0)) };
+    let scheduler = core.borrow();
+    let running: usize = scheduler.registered_tasks().iter().filter_map(|n| scheduler.record(n).ok()).map(|r| r.running).sum();
+    Ok(BxValue::new_number(running as f64))
+}
+
+/// `__bxSchedulerFinish( scheduler, run )`: ends the shutdown that the drain waited for.
+fn drain_finish(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    if let Some(core) = draining(vm, args)? {
         core.borrow_mut().complete_shutdown();
     }
-    Ok(())
+    Ok(BxValue::new_null())
 }
 
 /// Restarts a scheduler: shuts it down if it runs, reopens it, forgets its tasks (a scheduler class
@@ -1202,7 +1281,7 @@ fn restart_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool) -> Result<()
     if core.borrow().has_started() {
         call_target(vm, core, "onShutdown", vec![])?;
     }
-    shutdown_scheduler(vm, core, force)?;
+    shutdown_scheduler(vm, core, true, None)?;
     {
         let mut scheduler = core.borrow_mut();
         scheduler.reopen();
@@ -1255,6 +1334,9 @@ fn scheduler_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
     }
     if let Some(function) = root(vm, args, 4)? {
         PROBE.with(|p| *p.borrow_mut() = Some(function));
+    }
+    if let Some(function) = root(vm, args, 5)? {
+        DRAIN.with(|d| *d.borrow_mut() = Some(function));
     }
     let name = text_arg(vm, args, 0, "");
     if name.is_empty() {
@@ -1339,7 +1421,8 @@ fn scheduler_lifecycle(vm: &mut dyn BxVM, args: &[BxValue], restart: bool) -> Re
     if restart {
         restart_scheduler(vm, &core, force)?;
     } else {
-        shutdown_scheduler(vm, &core, force)?;
+        let timeout = args.get(2).filter(|v| !v.is_null()).map(|_| number_arg(vm, args, 2, 0.0).max(0.0) as u64);
+        shutdown_scheduler(vm, &core, force, timeout)?;
     }
     Ok(object(vm, SchedulerObject { core }))
 }
@@ -1350,6 +1433,8 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulerwait".to_string(), NativeBif::positional(driver_wait));
     bifs.insert("__bxschedulerbegin".to_string(), NativeBif::positional(driver_begin));
     bifs.insert("__bxschedulerend".to_string(), NativeBif::positional(driver_end));
+    bifs.insert("__bxschedulerrunning".to_string(), NativeBif::positional(drain_running));
+    bifs.insert("__bxschedulerfinish".to_string(), NativeBif::positional(drain_finish));
     bifs.insert("__bxschedulerstart".to_string(), NativeBif::positional(driver_start));
     bifs.insert("__bxschedulerspawn".to_string(), NativeBif::positional(driver_spawn));
     bifs.insert("__bxclusternow".to_string(), NativeBif::positional(cluster_now));

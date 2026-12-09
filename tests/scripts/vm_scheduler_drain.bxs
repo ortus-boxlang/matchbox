@@ -1,0 +1,31 @@
+// A shutdown waits for the run in progress: the scheduler stays started until the run ends, and its outcome is recorded.
+ran = { body: 0, success: 0 };
+s = schedulerNew( "drain" );
+s.task( "slow" )
+    .call( function() { sleep( 300 ); ran.body++; } )
+    .onSuccess( function( task, result ) { ran.success++; } )
+    .every( 10, "seconds" );
+s.startup();
+sleep( 100 );
+s.shutdown();
+assert( s.isShuttingDown() );
+assert( s.hasStarted() );
+sleep( 600 );
+assert( !s.hasStarted() );
+assert( ran.body == 1 );
+assert( ran.success == 1 );
+
+// Nothing runs: the shutdown is immediate.
+idle = schedulerNew( "idle" );
+idle.task( "later" ).call( function() {} ).delay( 1, "hours" ).every( 1, "hours" );
+idle.startup();
+idle.shutdown();
+assert( !idle.hasStarted() );
+
+// A forced shutdown does not wait.
+forced = schedulerNew( "forced" );
+forced.task( "slow" ).call( function() { sleep( 300 ); } ).every( 10, "seconds" );
+forced.startup();
+sleep( 100 );
+forced.shutdown( true );
+assert( !forced.hasStarted() );
