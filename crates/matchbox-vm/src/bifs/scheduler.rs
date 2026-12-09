@@ -1309,6 +1309,13 @@ fn cluster_active(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, Stri
     Ok(BxValue::new_bool(active))
 }
 
+/// `__bxSchedulerRemove( name )`: forgets a scheduler, which `reload` does before it registers the scheduler anew.
+fn scheduler_remove(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = text_arg(vm, args, 0, "");
+    SCHEDULERS.with(|all| all.borrow_mut().retain(|(n, _)| !n.eq_ignore_ascii_case(&name)));
+    Ok(BxValue::new_null())
+}
+
 /// `__bxInjectVariable( instance, name, value )`: puts a value in the `variables` scope of an object, as
 /// BoxLang does with the `scheduler` of a class that `bx:schedule` runs.
 fn inject_variable(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -1577,6 +1584,7 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxclusternow".to_string(), NativeBif::positional(cluster_now));
     bifs.insert("__bxschedulertasksfile".to_string(), NativeBif::positional(tasks_file_bif));
     bifs.insert("__bxinjectvariable".to_string(), NativeBif::positional(inject_variable));
+    bifs.insert("__bxschedulerremove".to_string(), NativeBif::positional(scheduler_remove));
     bifs.insert("__bxclustersettings".to_string(), NativeBif::positional(cluster_settings));
     bifs.insert("__bxschedulerrunningtotal".to_string(), NativeBif::positional(running_total));
     bifs.insert("__bxclusteractive".to_string(), NativeBif::positional(cluster_active));
