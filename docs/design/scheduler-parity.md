@@ -158,3 +158,7 @@ Callbacks (`before`, `after`, `onSuccess`, `onFailure`, `when`), the task body, 
 ## S12: the report
 
 `src/schedule_report.rs` prints `matchbox schedule` (text), `--json` (BoxLang's key set, pretty printed the way its printer does, `"key" : value`) and `--help`. It reads `SchedulerSettings` (`scheduler/settings.rs`: executor, cacheName, tasksFile, reloadOnChange, schedulers, and the shutdown grace) and `tasks.json` as a plain JSON array. BoxLang also registers the persisted tasks in a started scheduler named `bxschedule` when its runtime starts, which the report then lists. That needs the persisted task runtime (URL and class tasks), which is S13.
+
+## S13: bx:schedule
+
+The compiler turns `bx:schedule` into a call of the prelude function `__bxScheduleComponent( attributes )` (and an assignment for `result`), and the dependency tracker keeps the function and what it calls only in programs that use the tag. The tasks are ordinary scheduler tasks in the scheduler `bxschedule`: a URL task calls `http()`, a class task calls the method of an instance with `scheduler` injected (`__bxInjectVariable`). The tasks file is a JSON array of records (BoxLang's keys) read and written in script. Not ported: BoxLang encrypts credentials with a key of its runtime, MatchBox keeps them in memory, the `port` attribute, `retryCount` retries, template (`path`) tasks, and loading the tasks when the runtime starts.

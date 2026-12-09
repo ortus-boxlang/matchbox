@@ -173,7 +173,8 @@ schedulerShutdown( "bxschedule" );
         "Interval in seconds must be >= 60. Got: 30",
         "Task [nope] does not exist in scheduler [bxschedule]",
         "The [task] attribute is required for this schedule action",
-        "deleted 0 0",
+        // A failed update leaves its task registered, unsaved, as BoxLang does: only [x] is left.
+        "deleted 1 0",
     ] {
         assert!(text.contains(line), "missing {line:?} in\n{text}");
     }

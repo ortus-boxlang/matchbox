@@ -1457,7 +1457,7 @@ function __bxScheduleComponent(attributes) {
                 var s = schedulerGet(schedulerName);
                 for (var name in s.getRegisteredTasks()) {
                     var task = __bxScheduleTask(s, name);
-                    if (len(group) && task.getGroup() != group) {
+                    if (len(group) && s.getTaskRecord(name).group != group) {
                         continue;
                     }
                     if (action == "pauseall") {
@@ -1495,7 +1495,7 @@ function __bxScheduleAttr(attributes, key, fallback) {
  * The task `name` of a scheduler, the object whose methods change it.
  */
 function __bxScheduleTask(scheduler, name) {
-    return scheduler.task(name);
+    return scheduler.getTaskRecord(name).task;
 }
 
 function __bxScheduleHasScheduler(name) {
@@ -1526,24 +1526,24 @@ function __bxScheduleList(schedulerName, group) {
     }
     var s = schedulerGet(schedulerName);
     for (var name in s.getRegisteredTasks()) {
-        var task = s.task(name);
-        if (len(group) && task.getGroup() != group) {
+        var record = s.getTaskRecord(name);
+        if (len(group) && record.group != group) {
             continue;
         }
-        var meta = task.getMeta();
+        var meta = record.task.getMeta();
         list.append({
             name: name,
-            group: task.getGroup(),
-            disabled: task.isDisabled(),
+            group: record.group,
+            disabled: record.disabled,
             url: meta.url ?: "",
             class: meta.class ?: "",
             method: meta.method ?: "",
-            cronTime: task.getCronExpression() ?: "",
+            cronTime: record.task.getCronExpression() ?: "",
             retryCount: meta.retryCount ?: 3,
-            scheduledAt: "",
-            registeredAt: "",
-            error: false,
-            errorMessage: ""
+            scheduledAt: record.scheduledAt,
+            registeredAt: record.registeredAt,
+            error: record.error,
+            errorMessage: record.errorMessage
         });
     }
     return list;
@@ -1838,7 +1838,7 @@ function __bxScheduleRegisterRecords(schedulerName) {
         try {
             __bxScheduleUpdate(record, schedulerName, record.task, false);
             if (record.paused ?: false) {
-                schedulerGet(schedulerName).task(record.task).disable();
+                __bxScheduleTask(schedulerGet(schedulerName), record.task).disable();
             }
         } catch (any e) {
             writeLog(text = "Could not load task [" & (record.task ?: "") & "] from the tasks file: " & e.message, type = "warning", log = "scheduler");

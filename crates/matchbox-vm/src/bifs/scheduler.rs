@@ -942,6 +942,32 @@ impl BxNativeObject for SchedulerObject {
                 }
                 Ok(BxValue::new_ptr(array))
             }
+            "gettaskrecord" => {
+                let task_name = text_arg(vm, args, 0, "");
+                let (group, disabled, error, message, registered, scheduled, zone) = {
+                    let core = self.core.borrow();
+                    match core.record(&task_name) {
+                        Ok(r) => (r.group.clone(), r.disabled || r.spec.disabled, r.error, r.error_message.clone(), r.registered_at, r.scheduled_at, r.spec.timezone.clone()),
+                        Err(_) => return Ok(BxValue::new_null()),
+                    }
+                };
+                let record = vm.struct_new();
+                let name_value = string(vm, task_name.clone());
+                vm.struct_set(record, "name", name_value);
+                let group_value = string(vm, group);
+                vm.struct_set(record, "group", group_value);
+                vm.struct_set(record, "disabled", BxValue::new_bool(disabled));
+                vm.struct_set(record, "error", BxValue::new_bool(error));
+                let message_value = string(vm, message);
+                vm.struct_set(record, "errorMessage", message_value);
+                let registered_value = local_date(vm, &zone, registered);
+                vm.struct_set(record, "registeredAt", registered_value);
+                let scheduled_value = optional_date(vm, &zone, scheduled);
+                vm.struct_set(record, "scheduledAt", scheduled_value);
+                let task = object(vm, TaskObject { scheduler: self.core.clone(), name: task_name });
+                vm.struct_set(record, "task", task);
+                Ok(BxValue::new_ptr(record))
+            }
             "startuptask" => {
                 let task_name = text_arg(vm, args, 0, "");
                 start_task(vm, &self.core, &task_name)?;
