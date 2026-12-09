@@ -6,5 +6,7 @@
 
 pub mod calendar;
 pub mod cron;
+pub mod record;
+pub mod scheduler;
 pub mod task;
 pub mod time;

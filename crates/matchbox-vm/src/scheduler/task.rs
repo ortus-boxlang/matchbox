@@ -73,6 +73,12 @@ pub struct TaskSpec {
     pub start_time: String,
     /// The `HH:mm` a daily window closes at, empty for none.
     pub end_time: String,
+    /// What decides each tick: nothing, the user's `when` predicate, or the cron gate. `cron()` and
+    /// `when()` replace each other, as in BoxLang.
+    pub when: WhenGate,
+    /// Set by `every` and by a `delay` above zero: the next run is to be worked out again from scratch
+    /// ([`TaskRecord::sync_first_run`](super::record::TaskRecord::sync_first_run) clears it).
+    pub first_run_pending: bool,
     /// True when the task is disabled: it stays scheduled but does not run.
     pub disabled: bool,
     /// Whether the task takes part in cluster coordination, `None` until `onOneServer` or `setCluster`.
@@ -117,6 +123,8 @@ impl TaskSpec {
             first_business_day: false,
             last_business_day: false,
             task_time: String::new(),
+            when: WhenGate::None,
+            first_run_pending: false,
             start_on: None,
             end_on: None,
             start_time: String::new(),
@@ -140,6 +148,7 @@ impl TaskSpec {
         }
         self.period = period;
         self.time_unit = unit;
+        self.first_run_pending = true;
         Ok(())
     }
 
@@ -180,6 +189,14 @@ impl TaskSpec {
             self.initial_delay = delay;
             self.initial_delay_unit = Some(unit);
         }
+        if self.initial_delay > 0 {
+            self.first_run_pending = true;
+        }
+    }
+
+    /// Gates every tick on a predicate of the script (`when`). It replaces the cron gate.
+    pub fn when_user(&mut self) {
+        self.when = WhenGate::User;
     }
 
     /// `delay` with the unit as text.
@@ -219,6 +236,7 @@ impl TaskSpec {
         self.delay(initial_ms, TimeUnit::Milliseconds, false);
         self.every(poll_seconds, TimeUnit::Seconds)?;
         self.cron = Some(CronGate { expression: parsed, poll_seconds, checkpoint: Some(now) });
+        self.when = WhenGate::Cron;
         Ok(())
     }
 
@@ -646,6 +664,17 @@ impl TaskSpec {
     pub fn local(&self, now: DateTime<Utc>) -> NaiveDateTime {
         self.timezone.to_local(now)
     }
+}
+
+/// What gates a tick, besides the constraints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenGate {
+    /// Nothing.
+    None,
+    /// The script's `when` predicate.
+    User,
+    /// The task's cron expression.
+    Cron,
 }
 
 /// What the executor is asked to do for a task.

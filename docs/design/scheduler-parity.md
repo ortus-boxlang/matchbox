@@ -68,7 +68,7 @@ Same harness as the cache: `tests/scheduler_oracle/{cases,expected}` with script
 | S1 | Time core (done) | `time.rs`: `TimeUnit`, `validate_time`, `ZoneId`, `Clock`; `timezones` feature (`chrono-tz`), on by default, in the `js` feature, off for ESP32 |
 | S2 | Cron (done) | `cron.rs`, a port of `CronExpression`, tested against 189 results BoxLang's own class wrote (`tests/scheduler_oracle/cron_fixture.txt`, made by `gen_cron_fixture.bxs`) |
 | S3 | Task engine | `task.rs`, in five steps S3a to S3e (see "S3: the task engine") |
-| S4 | Scheduler core | `scheduler.rs`, lifecycle, hooks, stats, timezone |
+| S4 (done) | Scheduler core | `scheduler.rs` (`SchedulerCore<T>`: registration with BoxLang's errors, `startup` returning what each task asks of the executor, `begin_shutdown` and `complete_shutdown`, restart helpers) and `record.rs` (`TaskRecord<T>`, the stats, and the run protocol `begin_run` and `finish_run`: disabled, constraints, the `when` or cron gate, the counters and the next run). Hooks, the task body and the cluster claim stay in the glue |
 | S5 | VM glue and BIFs | `ScheduledTask` and `Scheduler` objects, `scheduler*` BIFs, the `scheduled-tasks` executor really running tasks |
 | S6 | Fiber driver | `driver.rs`, graceful shutdown, `shutdownGraceSeconds`, the browser pump |
 | S7 | CLI and `bx:schedule` | `matchbox schedule`, `--report`, the component |
