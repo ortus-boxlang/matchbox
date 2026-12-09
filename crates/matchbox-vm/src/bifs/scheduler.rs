@@ -6,6 +6,7 @@
 //! way BoxLang does.
 
 use crate::scheduler::record::{RunOutcome, RunStart};
+use crate::scheduler::cluster::{self, ClusterConfig};
 use crate::scheduler::scheduler::{SchedulerCore, StartSkip, TaskStart};
 use crate::scheduler::task::{Plan, PlanKind, TaskSpec, WhenGate};
 use crate::scheduler::time::{Clock, SystemClock, TimeUnit, ZoneId};
@@ -66,6 +67,19 @@ thread_local! {
     /// renamed while the class configures it). It receives the `onStartup`, `onShutdown` and
     /// `*AnyTask*` hooks.
     static TARGETS: RefCell<Vec<(usize, Rc<RootedValue>)>> = const { RefCell::new(Vec::new()) };
+    /// The cluster settings of `boxlang.json`, `None` when this node is not configured.
+    static CLUSTER: RefCell<Option<ClusterConfig>> = const { RefCell::new(None) };
+}
+
+/// Sets the cluster settings that tasks use to decide whether to coordinate through a cache. The
+/// command line calls this with what it read from `boxlang.json`.
+pub fn set_cluster_config(config: Option<ClusterConfig>) {
+    CLUSTER.with(|c| *c.borrow_mut() = config);
+}
+
+/// The cluster settings of this process, `None` when there are none.
+fn cluster_config() -> Option<ClusterConfig> {
+    CLUSTER.with(|c| c.borrow().clone())
 }
 
 /// The class BoxLang's messages name when a method with a checked exception fails.
@@ -651,10 +665,23 @@ enum Begin {
     },
 }
 
-/// The first half of a run: decides whether the tick runs and calls the `before` hooks. The body is
-/// called by the caller, which is what lets a task that sleeps yield to the others when it is
-/// called from a fiber. A `before` that fails is a failed run.
-fn run_begin(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool, due: Option<NaiveDateTime>) -> Result<Begin, String> {
+/// What [`run_check`] decided: the tick is skipped, or it passed the constraints and the gate.
+enum Check {
+    /// The tick does not run.
+    Skip,
+    /// The tick may run. `fire_time` is the cron fire time it stands for.
+    Go {
+        /// The task as a script value, for the hooks.
+        task: BxValue,
+        /// The local time a cron or calendar task fired for.
+        fire_time: Option<NaiveDateTime>,
+    },
+}
+
+/// The first part of a run: decides whether the tick passes the checks (disabled, constraints, the
+/// `when` or cron gate) without counting it. A clustered task claims its occurrence between this
+/// and [`run_commit`].
+fn run_check(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool, due: Option<NaiveDateTime>) -> Result<Check, String> {
     let task = BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(TaskObject { scheduler: scheduler.clone(), name: name.to_string() }))));
     let started = now();
     // The script's `when` runs before the decision, but only when the decision would reach it.
@@ -670,14 +697,22 @@ fn run_begin(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool, due
     };
     let start = {
         let mut core = scheduler.borrow_mut();
-        core.record_mut(name)?.begin_run(started, due, force, &mut || when_value)
+        core.record_mut(name)?.check_run(started, due, force, &mut || when_value)
     };
-    if matches!(start, RunStart::Skip(_)) {
-        return Ok(Begin::Skip);
-    }
+    Ok(match start {
+        RunStart::Skip(_) => Check::Skip,
+        RunStart::Run { fire_time } => Check::Go { task, fire_time },
+    })
+}
+
+/// The second part of a run: counts the tick as started and calls the `before` hooks. The body is
+/// called by the caller, which is what lets a task that sleeps yield to the others when it is
+/// called from a fiber. A `before` that fails is a failed run.
+fn run_commit(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, task: BxValue) -> Result<Begin, String> {
     let (body, before, method) = {
         let mut core = scheduler.borrow_mut();
         let record = core.record_mut(name)?;
+        record.commit_run();
         record.payload.run_started = Some(Instant::now());
         (record.payload.body.clone(), record.payload.before.clone(), record.payload.method.clone())
     };
@@ -692,6 +727,15 @@ fn run_begin(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool, due
         None => None,
     };
     Ok(Begin::Run { task, body, method })
+}
+
+/// A whole first half of a run for a task that does not coordinate: the checks, then the count and
+/// the `before` hooks.
+fn run_begin(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, force: bool, due: Option<NaiveDateTime>) -> Result<Begin, String> {
+    match run_check(vm, scheduler, name, force, due)? {
+        Check::Skip => Ok(Begin::Skip),
+        Check::Go { task, .. } => run_commit(vm, scheduler, name, task),
+    }
 }
 
 /// The error of a failed run as the failure hooks get it: a struct with its message.
@@ -913,6 +957,13 @@ fn generation(core: &Shared) -> i64 {
 
 /// Starts a scheduler: plans its tasks and gives each one a fiber that sleeps until the task is due.
 fn start_scheduler(vm: &mut dyn BxVM, core: &Shared) -> Result<(), String> {
+    if !core.borrow().has_started() {
+        let config = cluster_config();
+        let scheduler = core.borrow();
+        for name in scheduler.registered_tasks() {
+            cluster::validate_task(&scheduler.record(&name)?.spec, scheduler.name(), config.as_ref()).map_err(|message| typed_error(vm, "Application", message))?;
+        }
+    }
     let report = core.borrow_mut().startup(now());
     let Some(report) = report else { return Ok(()) };
     let loop_fn = LOOP.with(|l| l.borrow().clone()).ok_or_else(|| typed_error(vm, "Application", "The scheduler cannot start: its task loop is missing".to_string()))?;
@@ -991,14 +1042,38 @@ fn driver_begin(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
             PlanKind::FixedDelay { .. } => None,
         };
     }
-    let begin = run_begin(vm, &core, &name, false, Some(due_local))?;
-    if let (Begin::Skip, PlanKind::FixedDelay { spaced }) = (&begin, plan.kind) {
-        if let Ok(record) = core.borrow_mut().record_mut(&name) {
-            record.payload.next_due = Some(Instant::now() + std_duration(plan.unit, spaced));
-        }
-    }
+    let config = cluster_config().filter(|c| c.enabled);
+    let flag = core.borrow().record(&name)?.spec.cluster;
+    let begin = match &config {
+        Some(config) if cluster::is_clustered(flag, Some(config)) => match run_check(vm, &core, &name, false, Some(due_local))? {
+            Check::Skip => Begin::Skip,
+            Check::Go { fire_time, .. } => {
+                // The tick passed the checks: the script claims the occurrence, then starts the run.
+                let due_utc = now() - chrono::Duration::from_std(late).unwrap_or_default();
+                let claim = claim_info(vm, &core, &name, due_utc, fire_time, config);
+                vm.struct_set(job, "run", BxValue::new_bool(false));
+                vm.struct_set(job, "claim", claim);
+                return Ok(BxValue::new_ptr(job));
+            }
+        },
+        _ => run_begin(vm, &core, &name, false, Some(due_local))?,
+    };
+    finish_begin(vm, &core, &name, job, begin);
+    Ok(BxValue::new_ptr(job))
+}
+
+/// Fills the answer of a tick: `run`, and the body to call. A skipped fixed-delay task waits its delay again.
+fn finish_begin(vm: &mut dyn BxVM, core: &Shared, name: &str, job: usize, begin: Begin) {
     match begin {
-        Begin::Skip => vm.struct_set(job, "run", BxValue::new_bool(false)),
+        Begin::Skip => {
+            let plan = core.borrow().record(name).ok().and_then(|r| r.payload.plan);
+            if let Some(Plan { kind: PlanKind::FixedDelay { spaced }, unit, .. }) = plan
+                && let Ok(record) = core.borrow_mut().record_mut(name)
+            {
+                record.payload.next_due = Some(Instant::now() + std_duration(unit, spaced));
+            }
+            vm.struct_set(job, "run", BxValue::new_bool(false));
+        }
         Begin::Run { body, method, .. } => {
             vm.struct_set(job, "run", BxValue::new_bool(true));
             match body {
@@ -1012,7 +1087,65 @@ fn driver_begin(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
             }
         }
     }
+}
+
+/// What the script needs to claim one occurrence of a clustered task.
+fn claim_info(vm: &mut dyn BxVM, core: &Shared, name: &str, due: DateTime<Utc>, fire_time: Option<NaiveDateTime>, config: &ClusterConfig) -> BxValue {
+    let scheduler = core.borrow().name().to_string();
+    let (occurrence, overlap) = {
+        let guard = core.borrow();
+        let spec = &guard.record(name).expect("task exists").spec;
+        (cluster::occurrence_id(spec, due, fire_time), spec.overlap.clone().filter(|o| !o.trim().is_empty()).unwrap_or_else(|| config.overlap.clone()))
+    };
+    let info = vm.struct_new();
+    let mut set_text = |vm: &mut dyn BxVM, key: &str, value: String| {
+        let v = string(vm, value);
+        vm.struct_set(info, key, v);
+    };
+    set_text(vm, "scheduler", scheduler.clone());
+    set_text(vm, "task", name.to_string());
+    set_text(vm, "occurrence", occurrence.clone());
+    set_text(vm, "key", cluster::task_key(config, "", &scheduler, name, Some(&occurrence)));
+    set_text(vm, "pointerKey", cluster::task_key(config, "", &scheduler, name, None));
+    set_text(vm, "node", config.node_id.clone());
+    set_text(vm, "cache", config.cache_name.clone());
+    set_text(vm, "overlap", overlap.to_ascii_lowercase());
+    vm.struct_set(info, "heartbeatSeconds", BxValue::new_number(config.heartbeat_seconds as f64));
+    vm.struct_set(info, "ttl", BxValue::new_number(config.record_ttl_seconds() as f64));
+    BxValue::new_ptr(info)
+}
+
+/// `__bxSchedulerStart( scheduler, task, run, claimed )`: the rest of a tick of a clustered task. When
+/// the node won the claim the run starts (the count, the `before` hooks), otherwise the tick is dropped.
+fn driver_start(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let job = vm.struct_new();
+    let claimed = args.get(3).is_some_and(|v| v.is_bool() && v.as_bool());
+    let Some((core, name)) = live_task(vm, args)? else {
+        vm.struct_set(job, "run", BxValue::new_bool(false));
+        return Ok(BxValue::new_ptr(job));
+    };
+    let begin = if claimed {
+        let task = BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(TaskObject { scheduler: core.clone(), name: name.clone() }))));
+        run_commit(vm, &core, &name, task)?
+    } else {
+        Begin::Skip
+    };
+    finish_begin(vm, &core, &name, job, begin);
     Ok(BxValue::new_ptr(job))
+}
+
+/// `__bxClusterNow()`: the milliseconds since the epoch, which every node reads the same way.
+fn cluster_now(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    Ok(BxValue::new_number(now().timestamp_millis() as f64))
+}
+
+/// `__bxSchedulerSpawn( function, argument )`: runs a function in a fiber of its own. A claimed run
+/// uses it for the heartbeat that keeps the claim alive while the body works.
+fn driver_spawn(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let Some(&function) = args.first() else { return Err("__bxSchedulerSpawn() expects a function".to_string()) };
+    let chunk = vm.current_chunk().ok_or("No chunk context available")?;
+    vm.spawn_by_value(&function, args[1..].to_vec(), 0, chunk)?;
+    Ok(BxValue::new_null())
 }
 
 /// `__bxSchedulerEnd( scheduler, task, run, completed, failed, result, error )`: the second half of
@@ -1192,6 +1325,9 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulerwait".to_string(), NativeBif::positional(driver_wait));
     bifs.insert("__bxschedulerbegin".to_string(), NativeBif::positional(driver_begin));
     bifs.insert("__bxschedulerend".to_string(), NativeBif::positional(driver_end));
+    bifs.insert("__bxschedulerstart".to_string(), NativeBif::positional(driver_start));
+    bifs.insert("__bxschedulerspawn".to_string(), NativeBif::positional(driver_spawn));
+    bifs.insert("__bxclusternow".to_string(), NativeBif::positional(cluster_now));
     bifs.insert("__bxschedulerclass".to_string(), NativeBif::positional(scheduler_class));
     bifs.insert("__bxschedulerstopped".to_string(), NativeBif::positional(scheduler_stopped));
     bifs.insert("schedulerget".to_string(), NativeBif::positional(scheduler_get));
