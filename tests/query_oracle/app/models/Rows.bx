@@ -1,0 +1,5 @@
+class {
+	function transform( query, metadata ) {
+		return "Rows:" & query.recordCount & ":" & queryColumnData( query, "id" ).toList( "+" );
+	}
+}
