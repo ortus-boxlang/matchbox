@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::cache::{attempt_of, object, string, typed_error};
+use super::cache::{application_name, attempt_of, object, string, typed_error};
 
 /// The script values a task keeps, rooted so the collector leaves them alone.
 #[derive(Default)]
@@ -69,6 +69,8 @@ thread_local! {
     static TARGETS: RefCell<Vec<(usize, Rc<RootedValue>)>> = const { RefCell::new(Vec::new()) };
     /// The cluster settings of `boxlang.json`, `None` when this node is not configured.
     static CLUSTER: RefCell<Option<ClusterConfig>> = const { RefCell::new(None) };
+    /// The script function that proves the coordination cache works, handed over by `schedulerNew`.
+    static PROBE: RefCell<Option<Rc<RootedValue>>> = const { RefCell::new(None) };
 }
 
 /// Sets the cluster settings that tasks use to decide whether to coordinate through a cache. The
@@ -955,13 +957,32 @@ fn generation(core: &Shared) -> i64 {
     core.borrow().started_at().map_or(0, |t| t.timestamp_micros())
 }
 
+/// Proves that the coordination cache exists and returns what is written to it, so a missing or
+/// unshared cache fails when the scheduler starts, not on a claim minutes later.
+fn probe_cache(vm: &mut dyn BxVM, config: &ClusterConfig) -> Result<(), String> {
+    let Some(probe) = PROBE.with(|p| p.borrow().clone()) else { return Ok(()) };
+    let function = vm.read_retained_value(&probe)?;
+    let chunk = vm.current_chunk().ok_or("No chunk context available")?;
+    let key = format!("bxcluster:{}:health:{}", config.name, config.node_id);
+    let args = vec![string(vm, config.cache_name.clone()), string(vm, key)];
+    vm.call_function_by_value(&function, args, chunk).map(|_| ())
+}
+
 /// Starts a scheduler: plans its tasks and gives each one a fiber that sleeps until the task is due.
 fn start_scheduler(vm: &mut dyn BxVM, core: &Shared) -> Result<(), String> {
     if !core.borrow().has_started() {
         let config = cluster_config();
-        let scheduler = core.borrow();
-        for name in scheduler.registered_tasks() {
-            cluster::validate_task(&scheduler.record(&name)?.spec, scheduler.name(), config.as_ref()).map_err(|message| typed_error(vm, "Application", message))?;
+        let mut clustered = false;
+        {
+            let scheduler = core.borrow();
+            for name in scheduler.registered_tasks() {
+                let spec = &scheduler.record(&name)?.spec;
+                cluster::validate_task(spec, scheduler.name(), config.as_ref()).map_err(|message| typed_error(vm, "Application", message))?;
+                clustered |= config.as_ref().is_some_and(|c| c.enabled && cluster::is_clustered(spec.cluster, Some(c)));
+            }
+        }
+        if let (true, Some(config)) = (clustered, &config) {
+            probe_cache(vm, config)?;
         }
     }
     let report = core.borrow_mut().startup(now());
@@ -1092,6 +1113,7 @@ fn finish_begin(vm: &mut dyn BxVM, core: &Shared, name: &str, job: usize, begin:
 /// What the script needs to claim one occurrence of a clustered task.
 fn claim_info(vm: &mut dyn BxVM, core: &Shared, name: &str, due: DateTime<Utc>, fire_time: Option<NaiveDateTime>, config: &ClusterConfig) -> BxValue {
     let scheduler = core.borrow().name().to_string();
+    let application = application_name(vm).unwrap_or_default();
     let (occurrence, overlap) = {
         let guard = core.borrow();
         let spec = &guard.record(name).expect("task exists").spec;
@@ -1105,8 +1127,8 @@ fn claim_info(vm: &mut dyn BxVM, core: &Shared, name: &str, due: DateTime<Utc>, 
     set_text(vm, "scheduler", scheduler.clone());
     set_text(vm, "task", name.to_string());
     set_text(vm, "occurrence", occurrence.clone());
-    set_text(vm, "key", cluster::task_key(config, "", &scheduler, name, Some(&occurrence)));
-    set_text(vm, "pointerKey", cluster::task_key(config, "", &scheduler, name, None));
+    set_text(vm, "key", cluster::task_key(config, &application, &scheduler, name, Some(&occurrence)));
+    set_text(vm, "pointerKey", cluster::task_key(config, &application, &scheduler, name, None));
     set_text(vm, "node", config.node_id.clone());
     set_text(vm, "cache", config.cache_name.clone());
     set_text(vm, "overlap", overlap.to_ascii_lowercase());
@@ -1230,6 +1252,9 @@ fn scheduler_class(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
 fn scheduler_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if let Some(function) = root(vm, args, 3)? {
         LOOP.with(|l| *l.borrow_mut() = Some(function));
+    }
+    if let Some(function) = root(vm, args, 4)? {
+        PROBE.with(|p| *p.borrow_mut() = Some(function));
     }
     let name = text_arg(vm, args, 0, "");
     if name.is_empty() {

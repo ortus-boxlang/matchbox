@@ -25,14 +25,16 @@ fn start_node(dir: &Path, name: &str, run_ms: u64) -> std::process::Child {
     fs::create_dir_all(&node_dir).unwrap();
     fs::write(
         node_dir.join("boxlang.json"),
-        r#"{ "cluster": { "enabled": true, "heartbeatSeconds": 1 } }"#,
+        format!(
+            r#"{{ "cluster": {{ "enabled": true, "heartbeatSeconds": 1 }}, "caches": {{ "bxcluster": {{ "provider": "BoxCacheProvider", "properties": {{ "objectStore": "FileSystemStore", "directory": "{}/cache" }} }} }} }}"#,
+            dir.display()
+        ),
     )
     .unwrap();
     fs::write(
         node_dir.join("node.bxs"),
         r#"
 shared = getSystemSetting( "CLUSTER_SHARED" );
-cacheService().createCache( "bxcluster", "BoxCacheProvider", { objectStore: "FileSystemStore", directory: shared & "/cache" } );
 s = schedulerNew( "jobs" );
 s.task( "tick" ).call( function() { fileAppend( shared & "/runs.log", getSystemSetting( "NODE_NAME" ) & chr( 10 ) ); } ).cron( "*/5 * * * * *" );
 s.startup();
@@ -106,5 +108,50 @@ fn a_clustered_task_needs_a_clustered_node() {
         "{text}\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Runs a script that starts a scheduler with one clustered task and prints the error of `startup()`.
+fn startup_error(dir: &Path, args: &[&str]) -> String {
+    fs::write(
+        dir.join("one.bxs"),
+        "s = schedulerNew( 'main' );\ns.task( 'report' ).call( function() {} ).every( 10, 'seconds' ).onOneServer();\ntry { s.startup(); println( 'started' ); } catch ( any e ) { println( e.message ); }\n",
+    )
+    .unwrap();
+    let out = matchbox().args(args).arg("one.bxs").current_dir(dir).output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+#[test]
+fn startup_needs_the_coordination_cache() {
+    let dir = scratch("nocache");
+    fs::write(dir.join("boxlang.json"), r#"{ "cluster": { "enabled": true, "cacheName": "shared" } }"#).unwrap();
+    let text = startup_error(&dir, &[]);
+    assert!(text.contains("The cluster coordination cache [shared] does not exist. Declare it under [caches] and point every node at the same data."), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn startup_needs_a_cache_that_returns_what_it_stores() {
+    let dir = scratch("blackhole");
+    fs::write(dir.join("boxlang.json"), r#"{ "cluster": { "enabled": true, "cacheName": "void" } }"#).unwrap();
+    fs::write(
+        dir.join("one.bxs"),
+        "cacheService().createCache( 'void', 'BoxCacheProvider', { objectStore: 'BlackHoleStore' } );\ns = schedulerNew( 'main' );\ns.task( 'report' ).call( function() {} ).every( 10, 'seconds' ).onOneServer();\ntry { s.startup(); println( 'started' ); } catch ( any e ) { println( e.message ); }\n",
+    )
+    .unwrap();
+    let out = matchbox().arg("one.bxs").current_dir(&dir).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("The cluster coordination cache [void] did not return what was written to it."), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cluster_settings_come_from_every_config_layer() {
+    let dir = scratch("layers");
+    let layer = dir.join("extra.json");
+    fs::write(&layer, "{ // a comment\n \"cluster\": { \"enabled\": true, \"cacheName\": \"layered\" } }").unwrap();
+    let text = startup_error(&dir, &["--bx-config", layer.to_str().unwrap()]);
+    assert!(text.contains("The cluster coordination cache [layered] does not exist."), "{text}");
     let _ = fs::remove_dir_all(dir);
 }

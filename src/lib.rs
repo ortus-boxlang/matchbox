@@ -1302,7 +1302,13 @@ fn usage_text() -> String {
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 fn init_runtime(home: Option<&str>, config: Option<&str>, strict: bool) -> Result<()> {
     match matchbox_utility::bootstrap::bootstrap(home, config) {
-        Ok(_) => Ok(()),
+        Ok(runtime) => {
+            // The scheduler reads its `cluster` and `scheduler` settings from the layered configuration.
+            let settings = matchbox_vm::scheduler::cluster::ClusterConfig::from_json(&runtime.config.raw).map_err(anyhow::Error::msg)?;
+            matchbox_vm::bifs::scheduler::set_cluster_config(Some(settings));
+            matchbox_vm::bifs::cache::set_configured_caches(&runtime.config.raw).map_err(anyhow::Error::msg)?;
+            Ok(())
+        }
         Err(e) if strict => bail!("{e}"),
         Err(e) => {
             eprintln!("[matchbox] runtime home setup failed: {e}");
@@ -1316,28 +1322,6 @@ fn init_runtime(_home: Option<&str>, _config: Option<&str>, _strict: bool) -> Re
     Ok(())
 }
 
-/// Reads the `cluster` and `scheduler` settings of `boxlang.json` in `dir`, which decide whether
-/// clustered tasks coordinate through a shared cache. A missing file leaves the node unclustered.
-///
-/// # Errors
-///
-/// Fails when the file is not valid JSON or a setting has a value BoxLang would reject.
-#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-fn load_cluster_config(dir: &Path) -> Result<()> {
-    let file = dir.join("boxlang.json");
-    if !file.is_file() {
-        return Ok(());
-    }
-    let text = fs::read_to_string(&file).with_context(|| format!("Cannot read {}", file.display()))?;
-    let json: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("Invalid {}", file.display()))?;
-    if json.get("cluster").is_none() && json.get("scheduler").is_none() {
-        return Ok(());
-    }
-    let config = matchbox_vm::scheduler::cluster::ClusterConfig::from_json(&json).map_err(anyhow::Error::msg)?;
-    matchbox_vm::bifs::scheduler::set_cluster_config(Some(config));
-    Ok(())
-}
-
 /// `matchbox schedule Scheduler.bx`: runs a scheduler class until Ctrl+C, then shuts it down.
 /// Usage mistakes (not a `.bx` file, a missing file) are one line on stderr and exit code 1, like
 /// `boxlang schedule`.
@@ -1347,7 +1331,14 @@ fn load_cluster_config(dir: &Path) -> Result<()> {
 /// Fails when the class cannot be compiled or the scheduler raises an error while running.
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 fn run_schedule(args: &[String]) -> Result<()> {
-    let Some(file) = args.iter().find(|a| !a.starts_with('-')) else {
+    let flag_value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let (home, config) = (flag_value("--bx-home"), flag_value("--bx-config"));
+    let Some(file) = args
+        .iter()
+        .enumerate()
+        .find(|(i, a)| !a.starts_with('-') && !(*i > 0 && matches!(args[*i - 1].as_str(), "--bx-home" | "--bx-config")))
+        .map(|(_, a)| a)
+    else {
         eprintln!("Usage: matchbox schedule <Scheduler.bx>");
         std::process::exit(1);
     };
@@ -1361,6 +1352,7 @@ fn run_schedule(args: &[String]) -> Result<()> {
         eprintln!("Scheduler file not found: {}", absolute.display());
         std::process::exit(1);
     }
+    init_runtime(home.as_deref(), config.as_deref(), home.is_some() || config.is_some())?;
     ctrlc::set_handler(matchbox_vm::bifs::scheduler::request_stop)?;
     process_file_with_args(
         path, false, None, Vec::new(), false, false, false, None, &[], false, None, false, false, false, false,
@@ -2175,8 +2167,6 @@ fn process_file_with_args(
             // Register datasources from matchbox.toml only when actually running.
             #[cfg(all(not(target_arch = "wasm32"), feature = "bif-datasource"))]
             register_datasources_from_config(&cwd)?;
-            #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-            load_cluster_config(&cwd)?;
 
             run_chunk_with_args(chunk, &modules_info, cli_args)?;
         }

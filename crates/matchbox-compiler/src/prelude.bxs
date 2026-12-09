@@ -1104,7 +1104,7 @@ function writeLog(text, type = "information", application = true, log = "", file
  * tasks runs as a fiber.
  */
 function schedulerNew(name, timezone = "", force = false) {
-    return __bxSchedulerNew(name, timezone, force, __bxSchedulerLoop);
+    return __bxSchedulerNew(name, timezone, force, __bxSchedulerLoop, __bxClusterProbe);
 }
 
 /**
@@ -1157,6 +1157,30 @@ function __bxSchedulerLoop(schedulerName, taskName, run) {
         } else if (claimed) {
             __bxClusterFinish(claim, "failed");
         }
+    }
+}
+
+/**
+ * Proves the coordination cache can be used: writes a token, reads it back and removes it, the same
+ * operations the claim protocol needs. Throws BoxLang's messages when it cannot.
+ */
+function __bxClusterProbe(cacheName, key) {
+    if (!cacheService().hasCache(cacheName)) {
+        throw(type = "Application", message = "The cluster coordination cache [" & cacheName & "] does not exist. Declare it under [caches] and point every node at the same data.");
+    }
+    var token = createUUID();
+    var back = "";
+    try {
+        var store = cache(cacheName);
+        store.set(key, token, 60);
+        var found = store.get(key);
+        back = found.isPresent() ? found.get() : "";
+        store.clear(key);
+    } catch (any e) {
+        throw(type = "Application", message = "The cluster coordination cache [" & cacheName & "] could not be used: " & e.message & ". Every node must point at a cache backed by a shared store.");
+    }
+    if (back != token) {
+        throw(type = "Application", message = "The cluster coordination cache [" & cacheName & "] did not return what was written to it. A cache for clustering must be backed by a store every node can see (a shared FileSystemStore directory, a JDBC store, or a distributed provider such as Redis).");
     }
 }
 
