@@ -100,10 +100,13 @@ pub(crate) mod live {
     #[test]
     fn live_statements_as_another_user() {
         use crate::datasource::registry;
-        let (user, password) = ("mb_cred", "MbCred_12345");
+        let user = "mb_cred";
         for engine in ENGINES {
             let Some(config) = config(engine) else { continue };
             let admin = create(&config).unwrap_or_else(|e| panic!("{engine}: {e}"));
+            // The new user's password is the datasource's own with a suffix, which also meets SQL Server's complexity rules.
+            let password = format!("{}_cred", config.password);
+            let password = password.as_str();
             let name = format!("mb_live_credentials_{engine}");
             registry::register(&name, admin.clone(), config.clone());
             let setup: Vec<String> = match engine {
