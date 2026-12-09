@@ -1569,9 +1569,6 @@ function __bxScheduleComponent(attributes) {
             __bxScheduleForget(schedulerName, taskName);
         } else if (action == "run" || action == "pause" || action == "resume") {
             var s = __bxScheduleExisting(schedulerName);
-            if (!s.hasTask(taskName)) {
-                throw(type = "Application", message = "Task [" & taskName & "] does not exist in scheduler [" & schedulerName & "]");
-            }
             var task = __bxScheduleTask(s, taskName);
             if (action == "run") {
                 task.run(true);
@@ -1945,14 +1942,12 @@ function __bxScheduleLoad(schedulerName) {
 }
 
 /**
- * Drops the tasks of a scheduler that came from the tasks file and registers them again from it.
+ * Shuts a scheduler down, unregisters it and registers the tasks of the tasks file again, which brings the scheduler back when there are any.
  */
 function __bxScheduleReload(schedulerName) {
     if (__bxScheduleHasScheduler(schedulerName)) {
-        var s = schedulerGet(schedulerName);
-        for (var name in s.getRegisteredTasks()) {
-            s.removeTask(name);
-        }
+        schedulerShutdown(schedulerName, true);
+        __bxSchedulerRemove(schedulerName);
     }
     __bxScheduleRegisterRecords(schedulerName);
     if (__bxScheduleHasScheduler(schedulerName)) {
