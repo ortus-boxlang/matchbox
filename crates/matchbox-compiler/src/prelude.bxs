@@ -1674,10 +1674,10 @@ function __bxScheduleUpdate(attributes, schedulerName, taskName, persist) {
     var interval = __bxScheduleAttr(attributes, "interval", "");
     var cronTime = __bxScheduleAttr(attributes, "cronTime", "");
     var isDaily = __bxScheduleAttr(attributes, "isDaily", false);
-    if ((len(trim(url)) > 0) == (len(trim(className)) > 0)) {
+    if (persist && (len(trim(url)) > 0) == (len(trim(className)) > 0)) {
         throw(type = "Application", message = "Exactly one of [url] or [class] is required for schedule action [update] - they are mutually exclusive");
     }
-    if (!len(cronTime) && !len(interval) && !isDaily) {
+    if (persist && !len(cronTime) && !len(interval) && !isDaily) {
         throw(type = "Application", message = "Either [interval], [cronTime], or [isDaily=true] is required for schedule action [update]");
     }
     if (!__bxScheduleHasScheduler(schedulerName)) {
@@ -1719,16 +1719,30 @@ function __bxScheduleUpdate(attributes, schedulerName, taskName, persist) {
 }
 
 /**
- * The function a URL task runs: a GET of the URL, which can publish the response to a file.
+ * The function a URL task runs: a GET of the URL (on `port` when one is given), which can publish the response to a file, or the template of a task that has no URL.
  */
 function __bxScheduleFetcher(attributes) {
     var url = __bxScheduleAttr(attributes, "url", "");
+    var port = __bxScheduleAttr(attributes, "port", "");
     var username = __bxScheduleAttr(attributes, "username", "");
     var password = __bxScheduleAttr(attributes, "password", "");
     var publish = __bxScheduleAttr(attributes, "publish", false);
     var path = __bxScheduleAttr(attributes, "path", "");
     var file = __bxScheduleAttr(attributes, "file", "");
     var overwrite = __bxScheduleAttr(attributes, "overwrite", true);
+    if (!len(trim(url))) {
+        if (!len(trim(path))) {
+            throw(type = "Application", message = "A scheduled task needs one of: a url, a path to a template, or a class to run.");
+        }
+        // A task without a url runs a template, `path` or the `file` in `path`
+        var template = len(trim(file)) ? path & "/" & file : path;
+        return function() {
+            include template;
+        };
+    }
+    if (len(port)) {
+        url = reReplace(url, "^([a-zA-Z][a-zA-Z0-9+.-]*://[^/:?##]+)(:[0-9]+)?", "\1:" & port);
+    }
     return function() {
         var options = { url: url };
         if (len(username)) {
