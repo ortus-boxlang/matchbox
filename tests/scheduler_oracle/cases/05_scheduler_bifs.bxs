@@ -1,0 +1,32 @@
+// The scheduler* BIFs: registry, errors, lifecycle state and stats.
+function p( label, value ) { println( label & " = " & value ); }
+function msg( e ) { return e.type & ": " & e.message; }
+a = schedulerNew( "alpha" );
+b = schedulerNew( "beta", "UTC" );
+p( "list", schedulerList().sort( "text" ).toList( "," ) );
+p( "get", schedulerGet( "alpha" ).getSchedulerName() );
+p( "zone", b.getTimezone().toString() );
+try { schedulerNew( "alpha" ); } catch( any e ) { p( "duplicate", msg( e ) ); }
+p( "force replaces", schedulerNew( "alpha", "UTC", true ).getTimezone().toString() );
+try { schedulerGet( "gamma" ); } catch( any e ) { p( "missing", msg( e ).reReplace( "\[.*\]$", "[...]" ) ); }
+try { schedulerNew( "bad", "Mars/Olympus" ); } catch( any e ) { p( "bad zone", e.message ); }
+p( "all", schedulerGetAll().keyList().listSort( "text" ) );
+t = b.task( "tick" ).call( () => 1 ).every( 1, "hours" );
+p( "stats keys", schedulerStats( "beta" ).keyList() );
+p( "all stats", schedulerStats().keyList().listSort( "text" ) );
+p( "started before", b.hasStarted() );
+b.startup();
+p( "started", b.hasStarted() & " " & b.isRunning() );
+p( "scheduled", t.isScheduled() );
+schedulerShutdown( "beta" );
+p( "after shutdown", b.hasStarted() & " " & b.getRegisteredTasks().len() );
+try { schedulerShutdown( "nope" ); } catch( any e ) { p( "shutdown missing", msg( e ).reReplace( "\[.*\]$", "[...]" ) ); }
+// a scheduler that was shut down takes no tasks until it is restarted
+try { b.task( "again" ); } catch( any e ) { p( "register after shutdown", msg( e ) ); }
+schedulerRestart( "beta" );
+p( "after restart", b.hasStarted() & " " & b.getRegisteredTasks().len() );
+b.task( "again" ).call( () => 1 ).every( 5, "minutes" );
+p( "registers again", b.getRegisteredTasks().toList( "," ) );
+// restarting clears the tasks, which a scheduler class registers again in configure()
+schedulerRestart( "beta" );
+p( "restart clears", b.getRegisteredTasks().len() );

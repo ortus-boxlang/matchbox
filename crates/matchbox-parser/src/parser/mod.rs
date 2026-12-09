@@ -622,7 +622,10 @@ impl<'a> Parser<'a> {
             self.expect_get(TokenKind::Identifier)?
         } else { name };
         let mut attributes = Vec::new();
-        while self.peek_is(TokenKind::Identifier) {
+        // An attribute name may be a keyword (`class="Job"`) when a value follows it.
+        while self.peek_is(TokenKind::Identifier)
+            || (self.kind(1) == Some(TokenKind::Equal) && self.peek_lexeme().is_some_and(|word| word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))
+        {
             let key = self.advance_lexeme().unwrap();
             let value = if self.peek_is(TokenKind::Equal) { self.pos += 1; self.parse_expression()? } else { Expression::new(ExpressionKind::Literal(Literal::Boolean(true)),line) };
             attributes.push((Expression::new(ExpressionKind::Literal(Literal::String(vec![StringPart::Text(key)])),line),value));

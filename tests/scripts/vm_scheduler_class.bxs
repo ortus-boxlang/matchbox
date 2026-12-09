@@ -1,0 +1,24 @@
+// A scheduler class: scheduler is injected, configure() registers the tasks, the hooks fire.
+class HookedJobs {
+    function configure() {
+        scheduler.setSchedulerName( "hookedjobs" );
+        scheduler.task( "ok" ).call( function() { return 7; } ).every( 100, "milliseconds" );
+        scheduler.task( "bad" ).call( function() { throw( "boom" ); } ).every( 100, "milliseconds" );
+    }
+    function onStartup() { server.hooks = { startup: 1, shutdown: 0, before: 0, after: 0, success: 0, failure: 0 }; }
+    function onShutdown() { server.hooks.shutdown = 1; }
+    function beforeAnyTask( task ) { server.hooks.before++; }
+    function afterAnyTask( task, result ) { server.hooks.after++; }
+    function onAnyTaskSuccess( task, result ) { server.hooks.success++; }
+    function onAnyTaskError( task, error ) { server.hooks.failure++; }
+}
+s = schedulerStart( "HookedJobs" );
+assert( s.getSchedulerName() == "hookedjobs" );
+assert( schedulerGet( "hookedjobs" ).hasStarted() );
+sleep( 450 );
+s.shutdown();
+assert( !s.hasStarted() );
+assert( server.hooks.startup == 1 && server.hooks.shutdown == 1 );
+assert( server.hooks.before >= 6 );
+assert( server.hooks.success >= 3 && server.hooks.failure >= 3 );
+assert( server.hooks.after == server.hooks.success + server.hooks.failure );

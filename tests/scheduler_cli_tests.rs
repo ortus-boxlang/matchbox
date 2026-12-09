@@ -1,0 +1,200 @@
+//! `matchbox schedule`: the usage errors, and a scheduler class that runs until it is interrupted.
+
+use std::{io::Read, process::{Command, Stdio}, time::Duration};
+
+/// The `matchbox` binary under test.
+fn matchbox() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_matchbox"))
+}
+
+#[test]
+fn rejects_a_file_that_is_not_bx() {
+    let out = matchbox().args(["schedule", "jobs.bxs"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "Scheduler must be a .bx file, found: jobs.bxs");
+}
+
+#[test]
+fn rejects_a_missing_file() {
+    let out = matchbox().args(["schedule", "missing-scheduler.bx"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("Scheduler file not found: "));
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_until_interrupted_and_shuts_down() {
+    let dir = std::env::temp_dir().join(format!("mb-schedule-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Jobs.bx"),
+        "class {\n function configure() { scheduler.task(\"tick\").call(function(){ println(\"tick ran\"); }).every(100, \"milliseconds\"); }\n function onStartup() { println(\"started\"); }\n function onShutdown() { println(\"stopped\"); }\n}\n",
+    )
+    .unwrap();
+    let mut child = matchbox().args(["schedule", "Jobs.bx"]).current_dir(&dir).stdout(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{out}");
+    for line in ["- Starting scheduler from file: [Jobs.bx]", "√ Scheduler registered successfully", "started", "tick ran", "- Shutting down scheduler...", "stopped"] {
+        assert!(out.contains(line), "missing {line:?} in {out}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A scratch directory with a `cfg.json` that points `scheduler.tasksFile` at `tasks.json` in it.
+fn report_dir(name: &str, tasks: Option<&str>) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mb-report-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    std::fs::write(dir.join("cfg.json"), format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\" }} }}", dir.join("tasks.json").display())).unwrap();
+    if let Some(text) = tasks {
+        std::fs::write(dir.join("tasks.json"), text).unwrap();
+    }
+    dir
+}
+
+/// Runs `matchbox schedule` with the config of `dir` and `extra` arguments.
+fn report(dir: &std::path::Path, extra: &[&str]) -> String {
+    let out = matchbox()
+        .args(["schedule", "--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap()])
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+#[test]
+fn the_report_says_when_there_is_no_tasks_file() {
+    let dir = report_dir("none", None);
+    let text = report(&dir, &[]);
+    for line in ["⏰ MatchBox Scheduler Report", "  • Executor          : scheduled-tasks", "  • Boot Schedulers   : (none configured)", "📡 LOADED SCHEDULERS (0)", "  (file not found — no persisted tasks configured yet)"] {
+        assert!(text.contains(line), "missing {line:?} in\n{text}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_report_lists_persisted_tasks() {
+    let dir = report_dir("tasks", Some(r#"[ { "task": "sync", "interval": "3600", "class": "Sync", "method": "run", "paused": true } ]"#));
+    let text = report(&dir, &[]);
+    assert!(text.contains("  1 task(s) defined:"), "{text}");
+    assert!(text.contains("  ▸ sync  [scheduler: bxschedule]  [schedule: interval(3600)]  [target: Class Sync::run]  [paused: true]"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_report_names_a_corrupt_tasks_file() {
+    let dir = report_dir("corrupt", Some("{ not json"));
+    let text = report(&dir, &[]);
+    assert!(text.contains("⚠ Unable to read tasks.json: Scheduled tasks file ["), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_json_report_has_boxlangs_shape_and_no_credentials() {
+    let dir = report_dir("json", Some(r#"[ { "task": "a", "url": "http://x", "username": "u", "password": "p", "proxyUser": "pu", "proxyPassword": "pp" } ]"#));
+    let text = report(&dir, &["--json"]);
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["configuration"]["executor"], "scheduled-tasks");
+    assert_eq!(json["configuration"]["bootSchedulers"], serde_json::json!([]));
+    assert_eq!(json["loadedSchedulers"], serde_json::json!([]));
+    assert_eq!(json["tasksFile"]["exists"], true);
+    assert_eq!(json["tasksFile"]["error"], serde_json::Value::Null);
+    assert_eq!(json["tasksFile"]["tasks"], serde_json::json!([{ "task": "a", "url": "http://x" }]));
+    assert!(text.contains("\"loadedSchedulers\" : [ ],"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn help_describes_the_command() {
+    let out = matchbox().args(["schedule", "--help"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success());
+    assert!(text.contains("matchbox schedule --json"), "{text}");
+    assert!(text.contains("SCHEDULER LIFECYCLE"), "{text}");
+}
+
+/// Runs a script in a directory whose configuration keeps the tasks file in it, and returns what it printed.
+fn run_component_script(name: &str, script: &str) -> (String, std::path::PathBuf) {
+    let dir = report_dir(name, None);
+    std::fs::write(dir.join("script.bxs"), script).unwrap();
+    let out = matchbox()
+        .args(["--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap(), "script.bxs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    (format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), dir)
+}
+
+#[test]
+fn bx_schedule_manages_tasks_and_the_tasks_file() {
+    let (text, dir) = run_component_script(
+        "component",
+        r#"
+class Job { function run() { server.jobRuns = ( server.jobRuns ?: 0 ) + 1; return "ok"; } }
+bx:schedule action="create" task="job" class="Job" interval="3600" group="g";
+bx:schedule action="list" result="tasks";
+println( "listed " & tasks.len() & " " & tasks[ 1 ].name & " " & tasks[ 1 ].class & " " & tasks[ 1 ].group & " " & tasks[ 1 ].disabled );
+bx:schedule action="run" task="job";
+println( "runs " & server.jobRuns );
+bx:schedule action="pause" task="job";
+bx:schedule action="list" result="tasks";
+println( "paused " & tasks[ 1 ].disabled );
+saved = deserializeJSON( fileRead( __bxSchedulerTasksFile() ) );
+println( "saved " & saved.len() & " " & saved[ 1 ].task & " " & saved[ 1 ].scheduler & " " & saved[ 1 ].paused );
+bx:schedule action="resume" task="job";
+bx:schedule action="list" result="tasks";
+println( "resumed " & tasks[ 1 ].disabled );
+try { bx:schedule action="create" task="job" class="Job" interval="3600"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="update" task="x" interval="3600"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="update" task="x" class="Job"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="update" task="x" class="Job" interval="30"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="run" task="nope"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="delete"; } catch ( any e ) { println( e.message ); }
+bx:schedule action="delete" task="job";
+bx:schedule action="list" result="tasks";
+println( "deleted " & tasks.len() & " " & deserializeJSON( fileRead( __bxSchedulerTasksFile() ) ).len() );
+schedulerShutdown( "bxschedule" );
+"#,
+    );
+    for line in [
+        "listed 1 job Job g false",
+        "runs 1",
+        "paused true",
+        "saved 1 job bxschedule true",
+        "resumed false",
+        "Task [job] already exists in scheduler [bxschedule]. Use action=\"update\" to overwrite it.",
+        "Exactly one of [url] or [class] is required for schedule action [update] - they are mutually exclusive",
+        "Either [interval], [cronTime], or [isDaily=true] is required for schedule action [update]",
+        "Interval in seconds must be >= 60. Got: 30",
+        "No task found with the name: (nope). Registered tasks are (",
+        "The [task] attribute is required for this schedule action",
+        // A failed update leaves its task registered, unsaved, as BoxLang does: only [x] is left.
+        "deleted 1 0",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in\n{text}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bx_schedule_loads_the_tasks_file() {
+    let dir = report_dir("loads", Some(r#"[ { "task": "kept", "scheduler": "bxschedule", "class": "Job", "interval": "3600", "paused": true } ]"#));
+    std::fs::write(
+        dir.join("script.bxs"),
+        "class Job { function run() {} }\nbx:schedule action=\"list\" result=\"tasks\";\nprintln( \"loaded \" & tasks.len() & \" \" & tasks[ 1 ].name & \" \" & tasks[ 1 ].disabled );\nschedulerShutdown( \"bxschedule\" );\n",
+    )
+    .unwrap();
+    let out = matchbox()
+        .args(["--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap(), "script.bxs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("loaded 1 kept true"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
