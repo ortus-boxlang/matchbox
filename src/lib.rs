@@ -1316,6 +1316,28 @@ fn init_runtime(_home: Option<&str>, _config: Option<&str>, _strict: bool) -> Re
     Ok(())
 }
 
+/// Reads the `cluster` and `scheduler` settings of `boxlang.json` in `dir`, which decide whether
+/// clustered tasks coordinate through a shared cache. A missing file leaves the node unclustered.
+///
+/// # Errors
+///
+/// Fails when the file is not valid JSON or a setting has a value BoxLang would reject.
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+fn load_cluster_config(dir: &Path) -> Result<()> {
+    let file = dir.join("boxlang.json");
+    if !file.is_file() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&file).with_context(|| format!("Cannot read {}", file.display()))?;
+    let json: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("Invalid {}", file.display()))?;
+    if json.get("cluster").is_none() && json.get("scheduler").is_none() {
+        return Ok(());
+    }
+    let config = matchbox_vm::scheduler::cluster::ClusterConfig::from_json(&json).map_err(anyhow::Error::msg)?;
+    matchbox_vm::bifs::scheduler::set_cluster_config(Some(config));
+    Ok(())
+}
+
 /// `matchbox schedule Scheduler.bx`: runs a scheduler class until Ctrl+C, then shuts it down.
 /// Usage mistakes (not a `.bx` file, a missing file) are one line on stderr and exit code 1, like
 /// `boxlang schedule`.
@@ -2153,6 +2175,8 @@ fn process_file_with_args(
             // Register datasources from matchbox.toml only when actually running.
             #[cfg(all(not(target_arch = "wasm32"), feature = "bif-datasource"))]
             register_datasources_from_config(&cwd)?;
+            #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+            load_cluster_config(&cwd)?;
 
             run_chunk_with_args(chunk, &modules_info, cli_args)?;
         }
