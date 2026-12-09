@@ -154,3 +154,7 @@ Callbacks (`before`, `after`, `onSuccess`, `onFailure`, `when`), the task body, 
 
 - **The default time zone.** BoxLang uses `ZoneId.systemDefault()`. MatchBox would read the `TZ` environment variable and then the system setting through the `iana-time-zone` crate, and fall back to UTC where there is none (WebAssembly and ESP32). Is a new small dependency fine for that?
 - **Business days** are Monday to Friday with no holiday calendar in BoxLang. The engine copies that.
+
+## S12: the report
+
+`src/schedule_report.rs` prints `matchbox schedule` (text), `--json` (BoxLang's key set, pretty printed the way its printer does, `"key" : value`) and `--help`. It reads `SchedulerSettings` (`scheduler/settings.rs`: executor, cacheName, tasksFile, reloadOnChange, schedulers, and the shutdown grace) and `tasks.json` as a plain JSON array. BoxLang also registers the persisted tasks in a started scheduler named `bxschedule` when its runtime starts, which the report then lists. That needs the persisted task runtime (URL and class tasks), which is S13.

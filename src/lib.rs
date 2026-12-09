@@ -2,6 +2,8 @@ use matchbox_compiler::{ast, compiler, parser};
 
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 mod app_descriptor;
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+mod schedule_report;
 use matchbox_utility::enable_logging;
 use matchbox_vm::{Chunk, types, vm};
 
@@ -1299,12 +1301,17 @@ fn usage_text() -> String {
 /// # Errors
 ///
 /// Returns the bootstrap error only when `strict` is true. See [`matchbox_utility::bootstrap::bootstrap_with`].
+/// The MatchBox home of this process, set when the runtime starts.
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+static RUNTIME_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 fn init_runtime(home: Option<&str>, config: Option<&str>, strict: bool) -> Result<()> {
     match matchbox_utility::bootstrap::bootstrap(home, config) {
         Ok(runtime) => {
             // The scheduler reads its `cluster` and `scheduler` settings from the layered configuration.
             matchbox_vm::bifs::scheduler::configure(&runtime.config.raw).map_err(anyhow::Error::msg)?;
+            let _ = RUNTIME_HOME.set(runtime.home.clone());
             matchbox_vm::bifs::cache::set_configured_caches(&runtime.config.raw).map_err(anyhow::Error::msg)?;
             Ok(())
         }
@@ -1332,14 +1339,28 @@ fn init_runtime(_home: Option<&str>, _config: Option<&str>, _strict: bool) -> Re
 fn run_schedule(args: &[String]) -> Result<()> {
     let flag_value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let (home, config) = (flag_value("--bx-home"), flag_value("--bx-config"));
-    let Some(file) = args
+    if args.first().is_some_and(|a| a == "--help" || a == "-h") {
+        schedule_report::print_help();
+        return Ok(());
+    }
+    let file = args
         .iter()
         .enumerate()
         .find(|(i, a)| !a.starts_with('-') && !(*i > 0 && matches!(args[*i - 1].as_str(), "--bx-home" | "--bx-config")))
-        .map(|(_, a)| a)
-    else {
-        eprintln!("Usage: matchbox schedule <Scheduler.bx>");
-        std::process::exit(1);
+        .map(|(_, a)| a);
+    let Some(file) = file else {
+        // No scheduler file: the report of the configuration, the loaded schedulers and tasks.json.
+        init_runtime(home.as_deref(), config.as_deref(), home.is_some() || config.is_some())?;
+        let landscape = schedule_report::Landscape {
+            settings: matchbox_vm::bifs::scheduler::settings(),
+            home: RUNTIME_HOME.get().cloned().unwrap_or_default(),
+        };
+        if args.iter().any(|a| a == "--json") {
+            println!("{}", schedule_report::pretty(&schedule_report::report_json(&landscape)));
+        } else {
+            schedule_report::print_report(&landscape);
+        }
+        return Ok(());
     };
     if !file.to_ascii_lowercase().ends_with(".bx") {
         eprintln!("Scheduler must be a .bx file, found: {file}");
