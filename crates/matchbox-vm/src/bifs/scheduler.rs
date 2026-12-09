@@ -78,6 +78,11 @@ thread_local! {
     static SETTINGS: RefCell<SchedulerSettings> = RefCell::new(SchedulerSettings::default());
 }
 
+/// The `scheduler` settings of the configuration.
+pub fn settings() -> SchedulerSettings {
+    SETTINGS.with(|s| s.borrow().clone())
+}
+
 /// Hands the `cluster`, `scheduler` and `caches` settings of the merged `boxlang.json` to the
 /// scheduler and the cache. The command line calls this once at startup.
 ///
@@ -1232,7 +1237,7 @@ fn shutdown_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool, timeout: Op
         core.borrow_mut().complete_shutdown();
         return Ok(());
     };
-    let settings = SETTINGS.with(|s| *s.borrow());
+    let settings = SETTINGS.with(|s| s.borrow().clone());
     let grace = timeout.unwrap_or(settings.shutdown_grace_seconds);
     let function = vm.read_retained_value(&drain)?;
     let chunk = vm.current_chunk().ok_or("No chunk context available")?;

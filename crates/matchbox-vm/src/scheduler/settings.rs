@@ -1,9 +1,19 @@
 //! The `scheduler` settings of `boxlang.json` that the executor reads. The cluster settings are in
 //! [`super::cluster`].
 
-/// How long a shutdown waits, from the `scheduler` block of `boxlang.json`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The `scheduler` block of `boxlang.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchedulerSettings {
+    /// `executor`: the name of the executor that tasks of `tasks.json` run on. MatchBox has one, so this is only reported.
+    pub executor: String,
+    /// `cacheName`: the cache the scheduler used before `cluster.cacheName` took over. Only reported.
+    pub cache_name: String,
+    /// `tasksFile`, `None` when it is not set (the default is `config/tasks.json` in the MatchBox home).
+    pub tasks_file: Option<String>,
+    /// `reloadOnChange`: whether a change to `tasks.json` reloads the schedulers.
+    pub reload_on_change: bool,
+    /// `schedulers`: paths of scheduler classes to register at startup.
+    pub schedulers: Vec<String>,
     /// `shutdownGraceSeconds`: how long a shutdown waits for runs in progress before it interrupts them.
     /// 0 skips the wait.
     pub shutdown_grace_seconds: u64,
@@ -13,7 +23,15 @@ pub struct SchedulerSettings {
 
 impl Default for SchedulerSettings {
     fn default() -> Self {
-        Self { shutdown_grace_seconds: 15, shutdown_interrupt_grace_seconds: 5 }
+        Self {
+            executor: "scheduled-tasks".to_string(),
+            cache_name: "default".to_string(),
+            tasks_file: None,
+            reload_on_change: false,
+            schedulers: Vec::new(),
+            shutdown_grace_seconds: 15,
+            shutdown_interrupt_grace_seconds: 5,
+        }
     }
 }
 
@@ -31,10 +49,24 @@ impl SchedulerSettings {
     /// let json: serde_json::Value = serde_json::from_str(r#"{"scheduler":{"shutdownGraceSeconds":2}}"#).unwrap();
     /// let settings = SchedulerSettings::from_json(&json).unwrap();
     /// assert_eq!((settings.shutdown_grace_seconds, settings.shutdown_interrupt_grace_seconds), (2, 5));
+    /// assert_eq!(settings.executor, "scheduled-tasks");
     /// ```
     pub fn from_json(json: &serde_json::Value) -> Result<Self, String> {
         let mut settings = Self::default();
         let Some(scheduler) = json.get("scheduler") else { return Ok(settings) };
+        let text = |key: &str| scheduler.get(key).and_then(serde_json::Value::as_str).map(str::to_string);
+        settings.executor = text("executor").unwrap_or(settings.executor);
+        settings.cache_name = text("cacheName").unwrap_or(settings.cache_name);
+        settings.tasks_file = text("tasksFile");
+        settings.reload_on_change = scheduler.get("reloadOnChange").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        if let Some(list) = scheduler.get("schedulers") {
+            settings.schedulers = list
+                .as_array()
+                .ok_or("scheduler.schedulers must be an array of paths")?
+                .iter()
+                .map(|p| p.as_str().map(str::to_string).ok_or("scheduler.schedulers must be an array of paths"))
+                .collect::<Result<_, _>>()?;
+        }
         for (key, target) in [
             ("shutdownGraceSeconds", &mut settings.shutdown_grace_seconds),
             ("shutdownInterruptGraceSeconds", &mut settings.shutdown_interrupt_grace_seconds),
