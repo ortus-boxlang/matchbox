@@ -110,6 +110,7 @@ mod jni {
 }
 mod binary;
 pub mod cache;
+pub mod cast;
 pub mod scheduler;
 pub(crate) mod cache_component;
 pub(crate) mod cli;
@@ -472,6 +473,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
 
     // Extra Math & Date/Time BIFs
     math_datetime::register_math_datetime_bifs(&mut bifs);
+    cast::register(&mut bifs);
 
     // CLI BIFs
     #[cfg(feature = "bif-cli")]

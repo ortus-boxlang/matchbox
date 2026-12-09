@@ -1,0 +1,35 @@
+// javaCast: the conversions, the range checks and the errors.
+function t( label, fn ) {
+	try { var v = fn(); println( label & " = " & ( isNull( v ) ? "null" : ( isArray( v ) ? "array(" & v.toList( "|" ) & ")" : ( isSimpleValue( v ) ? v : "object" ) ) ) ); }
+	catch( any e ) { println( label & " ERR " & e.type ); }
+}
+t( "int 42.9", function() { return javacast( "int", 42.9 ); } );
+t( "int -42.9", function() { return javacast( "int", -42.9 ); } );
+t( "int '7'", function() { return javacast( "int", "7" ); } );
+t( "int big", function() { return javacast( "int", 3000000000 ); } );
+t( "int text", function() { return javacast( "int", "abc" ); } );
+t( "int bool", function() { return javacast( "int", true ); } );
+t( "long", function() { return javacast( "long", 5.5 ); } );
+t( "long big", function() { return javacast( "long", 3000000000 ); } );
+t( "short", function() { return javacast( "short", 300 ); } );
+t( "short big", function() { return javacast( "short", 70000 ); } );
+t( "byte", function() { return javacast( "byte", 100 ); } );
+t( "byte big", function() { return javacast( "byte", 300 ); } );
+t( "double", function() { return javacast( "double", "1.5" ); } );
+t( "float", function() { return javacast( "float", 1.5 ); } );
+t( "boolean yes", function() { return javacast( "boolean", "yes" ); } );
+t( "boolean no", function() { return javacast( "boolean", "no" ); } );
+t( "boolean 0", function() { return javacast( "boolean", 0 ); } );
+t( "boolean 2", function() { return javacast( "boolean", 2 ); } );
+t( "boolean text", function() { return javacast( "boolean", "maybe" ); } );
+t( "string num", function() { return javacast( "string", 12 ); } );
+t( "string bool", function() { return javacast( "string", true ); } );
+t( "char", function() { return javacast( "char", "x" ); } );
+t( "bigdecimal", function() { return javacast( "bigdecimal", "2.5" ); } );
+t( "null", function() { return javacast( "null", "" ); } );
+t( "int of null", function() { return javacast( "int", javacast( "null", "" ) ); } );
+t( "int[]", function() { return javacast( "int[]", [ 1, 2 ] ); } );
+t( "array", function() { return javacast( "array", [ 1, 2 ] ); } );
+t( "array of text", function() { return javacast( "array", "a,b" ); } );
+t( "unknown type", function() { return javacast( "nonsense", 1 ); } );
+t( "case", function() { return javacast( "INT", 4.2 ); } );

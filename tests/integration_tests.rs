@@ -1829,3 +1829,9 @@ mod eval_flag {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "artifacts left behind");
     }
 }
+
+/// rustCast( type, value ): Rust's `as` between primitive types.
+#[test]
+fn cast_rust_cast() {
+    run_ds_script("cast_rust_cast.bxs");
+}
