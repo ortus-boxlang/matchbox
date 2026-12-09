@@ -46,8 +46,58 @@ pub(super) fn shared() -> bool {
 
 thread_local! {
     /// The cache service of the VM running on this thread, in the default (reference) mode.
-    static ROOTED_SERVICE: Arc<Mutex<CacheService<Held>>> =
-        Arc::new(Mutex::new(CacheService::new(free_memory_probe(), Utc::now())));
+    static ROOTED_SERVICE: Arc<Mutex<CacheService<Held>>> = Arc::new(Mutex::new(new_service()));
+}
+
+/// A cache definition read from the `caches` block of `boxlang.json`: the name, the provider and the
+/// properties as text.
+type CacheDefinition = (String, String, Vec<(String, String)>);
+
+/// The caches the configuration declares, created with every new cache service.
+static CONFIGURED_CACHES: Mutex<Vec<CacheDefinition>> = Mutex::new(Vec::new());
+
+/// Sets the caches that `boxlang.json` declares under `caches`, as BoxLang creates them when the
+/// runtime starts: `{ "name": { "provider": "BoxCacheProvider", "properties": { ... } } }`. Call
+/// this before the first cache is used.
+///
+/// # Errors
+///
+/// Fails when `caches` is not an object of objects, or `properties` is not an object.
+pub fn set_configured_caches(config: &serde_json::Value) -> Result<(), String> {
+    let mut definitions = Vec::new();
+    if let Some(caches) = config.get("caches") {
+        let caches = caches.as_object().ok_or("The caches setting must be an object")?;
+        for (name, definition) in caches {
+            let definition = definition.as_object().ok_or_else(|| format!("The definition of the cache [{name}] must be an object"))?;
+            let provider = definition.get("provider").and_then(serde_json::Value::as_str).unwrap_or("BoxCacheProvider").to_string();
+            let mut properties = Vec::new();
+            if let Some(map) = definition.get("properties") {
+                for (key, value) in map.as_object().ok_or_else(|| format!("The properties of the cache [{name}] must be an object"))? {
+                    let text = match value {
+                        serde_json::Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    properties.push((key.clone(), text));
+                }
+            }
+            definitions.push((name.clone(), provider, properties));
+        }
+    }
+    *CONFIGURED_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = definitions;
+    Ok(())
+}
+
+/// A cache service with the default caches and the caches the configuration declares. A declared
+/// cache that cannot be created is left out and reported on stderr.
+fn new_service<V: CacheValue>() -> CacheService<V> {
+    let mut service = CacheService::new(free_memory_probe(), Utc::now());
+    let definitions = CONFIGURED_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    for (name, provider, properties) in definitions {
+        if let Err(message) = service.create_cache_if_absent(&name, &provider, &properties, Utc::now()) {
+            eprintln!("The cache [{name}] declared in the configuration could not be created: {message}");
+        }
+    }
+    service
 }
 
 /// The one cache service of the process, in shared mode.
@@ -115,7 +165,7 @@ impl CacheValue for PortableValue {
     }
 
     fn service() -> Arc<Mutex<CacheService<Self>>> {
-        SHARED_SERVICE.get_or_init(|| Arc::new(Mutex::new(CacheService::new(free_memory_probe(), Utc::now())))).clone()
+        SHARED_SERVICE.get_or_init(|| Arc::new(Mutex::new(new_service()))).clone()
     }
 }
 

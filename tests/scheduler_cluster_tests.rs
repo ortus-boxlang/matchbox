@@ -25,14 +25,16 @@ fn start_node(dir: &Path, name: &str, run_ms: u64) -> std::process::Child {
     fs::create_dir_all(&node_dir).unwrap();
     fs::write(
         node_dir.join("boxlang.json"),
-        r#"{ "cluster": { "enabled": true, "heartbeatSeconds": 1 } }"#,
+        format!(
+            r#"{{ "cluster": {{ "enabled": true, "heartbeatSeconds": 1 }}, "caches": {{ "bxcluster": {{ "provider": "BoxCacheProvider", "properties": {{ "objectStore": "FileSystemStore", "directory": "{}/cache" }} }} }} }}"#,
+            dir.display()
+        ),
     )
     .unwrap();
     fs::write(
         node_dir.join("node.bxs"),
         r#"
 shared = getSystemSetting( "CLUSTER_SHARED" );
-cacheService().createCache( "bxcluster", "BoxCacheProvider", { objectStore: "FileSystemStore", directory: shared & "/cache" } );
 s = schedulerNew( "jobs" );
 s.task( "tick" ).call( function() { fileAppend( shared & "/runs.log", getSystemSetting( "NODE_NAME" ) & chr( 10 ) ); } ).cron( "*/5 * * * * *" );
 s.startup();
