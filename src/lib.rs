@@ -191,7 +191,8 @@ pub fn include_bif(
         .compile(&ast, &source)
         .map_err(|e| format!("Compile error in include {}: {}", file_path.display(), e))?;
 
-    vm.interpret_chunk(chunk)?;
+    // Run in the calling task so the template finishes before `include` returns.
+    vm.interpret_chunk_with_receiver(chunk, None)?;
     Ok(types::BxValue::new_null())
 }
 
