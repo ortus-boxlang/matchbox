@@ -1,5 +1,8 @@
 {
 	"scheduler": {
 		"tasksFile": "/tmp/mb-oracle-tasks.json"
+	},
+	"security": {
+		"secretSeed": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 	}
 }

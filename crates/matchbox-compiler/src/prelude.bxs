@@ -1858,15 +1858,65 @@ function __bxScheduleRead() {
     if (!isArray(records)) {
         throw(type = "Application", message = "Scheduled tasks file [" & path & "] is corrupted: it does not contain a JSON array.");
     }
+    for (var record in records) {
+        if (isStruct(record)) {
+            for (var key in structKeyArray(record)) {
+                if (isSimpleValue(record[key]) && left(record[key] & "", 9) == "bxsecret:") {
+                    record[key] = decrypt(mid(record[key], 10, len(record[key])), __bxScheduleSeed(), __bxSchedulerSecurity().algorithm, "Base64");
+                }
+            }
+        }
+    }
     return records;
 }
 
 /**
- * Writes the records to the tasks file. A password never reaches the file: the credentials of a
- * task live in memory for the life of the process.
+ * The key that encrypts the credentials of persisted tasks: `security.secretSeed`, or the key kept in
+ * `config/.seed` of the MatchBox home, which is created the first time it is needed.
+ */
+function __bxScheduleSeed() {
+    if (structKeyExists(server, "__bxScheduleSeed")) {
+        return server.__bxScheduleSeed;
+    }
+    var security = __bxSchedulerSecurity();
+    var seed = security.seed;
+    if (!len(seed)) {
+        if (fileExists(security.seedFile)) {
+            seed = trim(fileRead(security.seedFile));
+        } else {
+            seed = generateSecretKey(listFirst(security.algorithm, "/"));
+            directoryCreate(getDirectoryFromPath(security.seedFile), true, true);
+            fileWrite(security.seedFile, seed);
+            __bxSchedulerRestrict(security.seedFile);
+        }
+    }
+    server.__bxScheduleSeed = seed;
+    return seed;
+}
+
+/**
+ * A credential as the tasks file holds it: `bxsecret:` and the encrypted value. A value that is
+ * empty or already encrypted stays as it is.
+ */
+function __bxScheduleSeal(value) {
+    if (isNull(value) || !len(value) || left(value, 9) == "bxsecret:") {
+        return isNull(value) ? "" : value;
+    }
+    return "bxsecret:" & encrypt(value, __bxScheduleSeed(), __bxSchedulerSecurity().algorithm, "Base64");
+}
+
+/**
+ * Writes the records to the tasks file, with the credentials of each task encrypted.
  */
 function __bxScheduleWrite(records) {
     var path = __bxSchedulerTasksFile();
+    for (var record in records) {
+        for (var key in ["username", "password", "proxyUser", "proxyPassword"]) {
+            if (structKeyExists(record, key)) {
+                record[key] = __bxScheduleSeal(record[key]);
+            }
+        }
+    }
     directoryCreate(getDirectoryFromPath(path), true, true);
     fileWrite(path, serializeJSON(records));
 }
@@ -1875,13 +1925,43 @@ function __bxScheduleWrite(records) {
  * Adds or replaces the record of a task in the tasks file.
  */
 function __bxSchedulePersist(attributes, schedulerName, taskName) {
-    var record = { task: taskName, scheduler: schedulerName, paused: false };
-    var keys = "group,executor,url,class,method,interval,cronTime,startDate,startTime,endDate,endTime,repeat,exclude,port,proxyServer,proxyPort,publish,path,file,overwrite,resolveURL,retryCount,onException,onComplete,eventHandler,cluster,overlap,isDaily";
-    for (var key in listToArray(keys)) {
-        if (structKeyExists(attributes, key) && !isNull(attributes[key])) {
-            record[key] = attributes[key];
-        }
-    }
+    var record = {
+        task: taskName,
+        scheduler: schedulerName,
+        group: __bxScheduleAttr(attributes, "group", ""),
+        executor: __bxScheduleAttr(attributes, "executor", nullValue()),
+        url: __bxScheduleAttr(attributes, "url", nullValue()),
+        class: __bxScheduleAttr(attributes, "class", nullValue()),
+        method: __bxScheduleAttr(attributes, "method", "run"),
+        interval: __bxScheduleAttr(attributes, "interval", nullValue()),
+        cronTime: __bxScheduleAttr(attributes, "cronTime", nullValue()),
+        startDate: __bxScheduleAttr(attributes, "startDate", nullValue()),
+        startTime: __bxScheduleAttr(attributes, "startTime", nullValue()),
+        endDate: __bxScheduleAttr(attributes, "endDate", nullValue()),
+        endTime: __bxScheduleAttr(attributes, "endTime", nullValue()),
+        repeat: __bxScheduleAttr(attributes, "repeat", nullValue()),
+        exclude: __bxScheduleAttr(attributes, "exclude", nullValue()),
+        port: __bxScheduleAttr(attributes, "port", nullValue()),
+        username: __bxScheduleAttr(attributes, "username", ""),
+        password: __bxScheduleAttr(attributes, "password", ""),
+        proxyServer: __bxScheduleAttr(attributes, "proxyServer", nullValue()),
+        proxyPort: __bxScheduleAttr(attributes, "proxyPort", nullValue()),
+        proxyUser: __bxScheduleAttr(attributes, "proxyUser", ""),
+        proxyPassword: __bxScheduleAttr(attributes, "proxyPassword", ""),
+        publish: __bxScheduleAttr(attributes, "publish", false),
+        path: __bxScheduleAttr(attributes, "path", nullValue()),
+        file: __bxScheduleAttr(attributes, "file", nullValue()),
+        overwrite: __bxScheduleAttr(attributes, "overwrite", true),
+        resolveURL: __bxScheduleAttr(attributes, "resolveURL", false),
+        retryCount: __bxScheduleAttr(attributes, "retryCount", 3),
+        onException: __bxScheduleAttr(attributes, "onException", "refire"),
+        oncomplete: __bxScheduleAttr(attributes, "onComplete", nullValue()),
+        eventhandler: __bxScheduleAttr(attributes, "eventHandler", nullValue()),
+        cluster: __bxScheduleAttr(attributes, "cluster", nullValue()),
+        overlap: __bxScheduleAttr(attributes, "overlap", nullValue()),
+        isDaily: __bxScheduleAttr(attributes, "isDaily", false),
+        paused: false
+    };
     var records = __bxScheduleRead().filter(function(r) {
         return !(r.task == taskName && (r.scheduler ?: "bxschedule") == schedulerName);
     });

@@ -198,3 +198,64 @@ fn bx_schedule_loads_the_tasks_file() {
     assert!(text.contains("loaded 1 kept true"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The script that creates a task with credentials and prints what the tasks file holds.
+const CREDENTIAL_SCRIPT: &str = r#"
+bx:schedule action="create" task="a" url="http://127.0.0.1:9/a" interval="3600" startDate="2099-01-01" username="user" password="p@ssw0rd";
+saved = jsonDeserialize( fileRead( __bxSchedulerTasksFile() ) );
+println( "password " & saved[ 1 ].password );
+println( "username " & left( saved[ 1 ].username, 9 ) );
+bx:schedule action="reload";
+bx:schedule action="list" result="tasks";
+println( "reloaded " & tasks.len() );
+schedulerShutdown( "bxschedule" );
+"#;
+
+#[test]
+fn credentials_are_encrypted_with_the_configured_seed() {
+    let dir = report_dir("seeded", None);
+    std::fs::write(
+        dir.join("cfg.json"),
+        format!(
+            "{{ \"scheduler\": {{ \"tasksFile\": \"{}\" }}, \"security\": {{ \"secretSeed\": \"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\" }} }}",
+            dir.join("tasks.json").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("script.bxs"), CREDENTIAL_SCRIPT).unwrap();
+    let out = matchbox()
+        .args(["--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap(), "script.bxs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // The ciphertext BoxLang writes for this password and seed.
+    assert!(text.contains("password bxsecret:ZT1BJ/vp+MBBb1bn/BGleA=="), "{text}");
+    assert!(text.contains("username bxsecret:"), "{text}");
+    assert!(text.contains("reloaded 1"), "{text}");
+    let file = std::fs::read_to_string(dir.join("tasks.json")).unwrap();
+    assert!(!file.contains("p@ssw0rd"), "{file}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_key_is_created_in_the_home_when_there_is_no_seed() {
+    let dir = report_dir("unseeded", None);
+    std::fs::write(dir.join("script.bxs"), CREDENTIAL_SCRIPT).unwrap();
+    let out = matchbox()
+        .args(["--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap(), "script.bxs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("password bxsecret:"), "{text}");
+    assert!(text.contains("reloaded 1"), "{text}");
+    let seed = std::fs::read_to_string(dir.join("home/config/.seed")).unwrap();
+    assert_eq!(seed.trim().len(), 44, "a 256 bit key in Base64: {seed}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir.join("home/config/.seed")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
