@@ -162,3 +162,7 @@ Callbacks (`before`, `after`, `onSuccess`, `onFailure`, `when`), the task body, 
 ## S13: bx:schedule
 
 The compiler turns `bx:schedule` into a call of the prelude function `__bxScheduleComponent( attributes )` (and an assignment for `result`), and the dependency tracker keeps the function and what it calls only in programs that use the tag. The tasks are ordinary scheduler tasks in the scheduler `bxschedule`: a URL task calls `http()`, a class task calls the method of an instance with `scheduler` injected (`__bxInjectVariable`). The tasks file is a JSON array of records (BoxLang's keys) read and written in script. Not ported: BoxLang encrypts credentials with a key of its runtime, MatchBox keeps them in memory, the `port` attribute, `retryCount` retries, template (`path`) tasks, and loading the tasks when the runtime starts.
+
+## S14: balanced mode and node records
+
+`scheduler/cluster.rs` gained `ClusterMode`, the balanced pushback by rank (`balanced_pushback_millis`) and the node keys. The node fiber (`__bxClusterNodeLoop`, in the prelude) starts when the startup probe of a clustered scheduler succeeds (`__bxClusterJoin`), samples `__bxSchedulerRunningTotal()` every second into a 60 second window, writes the node record and the member list every heartbeat, and ends when `__bxClusterActive()` says no clustered scheduler runs. `__bxClusterDelay` gives the wait before a claim. Not ported: `sweepPeerRuns` (reporting the runs of vanished peers), hostname and IP.
