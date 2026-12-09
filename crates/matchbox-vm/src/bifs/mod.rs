@@ -120,6 +120,8 @@ mod array_callbacks;
 mod async_runtime;
 #[cfg(feature = "bif-datasource")]
 pub(crate) mod datasource;
+#[cfg(feature = "bif-datasource")]
+pub(crate) mod transaction;
 #[cfg(feature = "bif-io")]
 mod file_handle;
 mod fs;
@@ -170,12 +172,13 @@ const GATED: &[(&str, &[&str])] = &[
         "compress", "extract", "iszipfile",
     ]),
     ("bif-datasource", &[
-        "datasourceregister", "datasourceunregister", "isintransaction", "iswithintransaction", "queryaddcolumn", "queryaddrow",
+        "datasourceregister", "datasourceunregister", "isintransaction", "queryaddcolumn", "queryaddrow",
         "queryappend", "queryclear", "querycolumnarray", "querycolumncount", "querycolumndata", "querycolumnexists",
         "querycolumnlist", "querycurrentrow", "querydeletecolumn", "querydeleterow", "queryexecute", "querygetcell",
         "querygetresult", "queryinsertat", "querykeyexists", "querynew", "queryprepend", "queryrecordcount",
         "queryreverse", "queryrowdata", "queryrowswap", "querysetcell", "querysetrow", "queryslice",
-        "transactionbegin", "transactioncommit", "transactionrollback",
+        "transactioncommit", "transactionrollback", "transactionsetsavepoint", "transactionreleasesavepoint",
+        "__bxtransactionbegin", "__bxtransactionabort", "__bxtransactionend", "__bxtransactionaction",
     ]),
 ];
 
@@ -612,11 +615,15 @@ pub fn register_all() -> HashMap<String, NativeBif> {
         bifs.insert("querysetrow".to_string(), NativeBif { func: datasource::query_set_row, params: params!["query", "rownumber" = Int(0), "rowdata"] });
         bifs.insert("querycurrentrow".to_string(), NativeBif { func: datasource::query_current_row, params: params!["query"] });
         bifs.insert("querygetresult".to_string(), NativeBif { func: datasource::query_get_result, params: params!["query"] });
-        bifs.insert("transactionbegin".to_string(), NativeBif::positional(datasource::transaction_begin));
-        bifs.insert("transactioncommit".to_string(), NativeBif { func: datasource::transaction_commit, params: params![] });
-        bifs.insert("transactionrollback".to_string(), NativeBif { func: datasource::transaction_rollback, params: params!["savepoint"] });
-        bifs.insert("iswithintransaction".to_string(), NativeBif { func: datasource::is_within_transaction, params: params![] });
-        bifs.insert("isintransaction".to_string(), NativeBif { func: datasource::is_in_transaction, params: params![] });
+        bifs.insert("transactioncommit".to_string(), NativeBif { func: transaction::transaction_commit, params: params![] });
+        bifs.insert("transactionrollback".to_string(), NativeBif { func: transaction::transaction_rollback, params: params!["savepoint"] });
+        bifs.insert("transactionsetsavepoint".to_string(), NativeBif { func: transaction::transaction_set_savepoint, params: params!["savepoint"] });
+        bifs.insert("transactionreleasesavepoint".to_string(), NativeBif { func: transaction::transaction_release_savepoint, params: params!["savepoint"] });
+        bifs.insert("isintransaction".to_string(), NativeBif { func: transaction::is_in_transaction, params: params![] });
+        bifs.insert("__bxtransactionbegin".to_string(), NativeBif { func: transaction::transaction_block_begin, params: params!["attributes"] });
+        bifs.insert("__bxtransactionabort".to_string(), NativeBif { func: transaction::transaction_block_abort, params: params![] });
+        bifs.insert("__bxtransactionend".to_string(), NativeBif { func: transaction::transaction_block_end, params: params![] });
+        bifs.insert("__bxtransactionaction".to_string(), NativeBif { func: transaction::transaction_action, params: params!["attributes"] });
     }
 
     // Extra module registrations

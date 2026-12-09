@@ -1,0 +1,40 @@
+--- empty
+EVENT onTransactionBegin context,transaction
+EVENT onTransactionCommit connection,context,transaction conn=false
+EVENT onTransactionEnd connection,context,transaction conn=false
+EVENT onTransactionRelease connection,context,transaction conn=false
+--- insert
+EVENT onTransactionBegin context,transaction
+EVENT onTransactionAcquire connection,context,transaction conn=true
+EVENT onTransactionCommit connection,context,transaction conn=true
+EVENT onTransactionEnd connection,context,transaction conn=true
+EVENT onTransactionRelease connection,context,transaction conn=true
+--- rollback
+EVENT onTransactionBegin context,transaction
+EVENT onTransactionAcquire connection,context,transaction conn=true
+EVENT onTransactionRollback connection,context,savepoint,transaction sp=null conn=true
+EVENT onTransactionCommit connection,context,transaction conn=true
+EVENT onTransactionEnd connection,context,transaction conn=true
+EVENT onTransactionRelease connection,context,transaction conn=true
+--- savepoint
+EVENT onTransactionBegin context,transaction
+EVENT onTransactionAcquire connection,context,transaction conn=true
+EVENT onTransactionSetSavepoint connection,context,savepoint,transaction sp=s1 conn=true
+EVENT onTransactionRollback connection,context,savepoint,transaction sp=s1 conn=true
+EVENT onTransactionReleaseSavepoint connection,context,savepoint,transaction sp=s1 conn=true
+EVENT onTransactionCommit connection,context,transaction conn=true
+EVENT onTransactionCommit connection,context,transaction conn=true
+EVENT onTransactionEnd connection,context,transaction conn=true
+EVENT onTransactionRelease connection,context,transaction conn=true
+--- iso+ds
+EVENT onTransactionBegin context,transaction
+EVENT onTransactionAcquire connection,context,transaction conn=true
+EVENT onTransactionCommit connection,context,transaction conn=true
+EVENT onTransactionEnd connection,context,transaction conn=true
+EVENT onTransactionRelease connection,context,transaction conn=true
+--- throw
+EVENT onTransactionBegin context,transaction
+EVENT onTransactionAcquire connection,context,transaction conn=true
+EVENT onTransactionRollback connection,context,savepoint,transaction sp=null conn=true
+EVENT onTransactionEnd connection,context,transaction conn=true
+EVENT onTransactionRelease connection,context,transaction conn=true
