@@ -76,6 +76,8 @@ thread_local! {
     static DRAIN: RefCell<Option<Rc<RootedValue>>> = const { RefCell::new(None) };
     /// The `scheduler` settings of the configuration.
     static SETTINGS: RefCell<SchedulerSettings> = RefCell::new(SchedulerSettings::default());
+    /// The task load of this node over the last minute, published in its node record.
+    static LOAD: RefCell<cluster::LoadWindow> = RefCell::new(cluster::LoadWindow::default());
     /// The MatchBox home, where the default tasks file lives.
     static HOME: RefCell<std::path::PathBuf> = const { RefCell::new(std::path::PathBuf::new()) };
 }
@@ -1262,6 +1264,18 @@ fn driver_start(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
     Ok(BxValue::new_ptr(job))
 }
 
+/// `__bxClusterSample()`: adds the runs in progress to the load window, once a second.
+fn cluster_sample(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let running = running_total(vm, args)?;
+    LOAD.with(|l| l.borrow_mut().sample(running.as_number() as u64));
+    Ok(BxValue::new_null())
+}
+
+/// `__bxClusterLoad()`: the task seconds of the load window.
+fn cluster_load(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    Ok(BxValue::new_number(LOAD.with(|l| l.borrow().task_seconds()) as f64))
+}
+
 /// `__bxClusterSettings()`: what the node loop of the prelude needs (the node, the cache and the keys), or null when this node is not clustered.
 fn cluster_settings(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     let Some(config) = cluster_config().filter(|c| c.enabled) else { return Ok(BxValue::new_null()) };
@@ -1588,6 +1602,8 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxclustersettings".to_string(), NativeBif::positional(cluster_settings));
     bifs.insert("__bxschedulerrunningtotal".to_string(), NativeBif::positional(running_total));
     bifs.insert("__bxclusteractive".to_string(), NativeBif::positional(cluster_active));
+    bifs.insert("__bxclustersample".to_string(), NativeBif::positional(cluster_sample));
+    bifs.insert("__bxclusterload".to_string(), NativeBif::positional(cluster_load));
     bifs.insert("__bxschedulerclass".to_string(), NativeBif::positional(scheduler_class));
     bifs.insert("__bxschedulerstopped".to_string(), NativeBif::positional(scheduler_stopped));
     bifs.insert("schedulerget".to_string(), NativeBif::positional(scheduler_get));
