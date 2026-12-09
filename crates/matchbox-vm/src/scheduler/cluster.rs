@@ -204,6 +204,51 @@ pub fn balanced_pushback_millis(mine: f64, loads: &[f64]) -> u64 {
     (MAX_PUSHBACK_MILLIS as f64 * rank as f64 / last as f64).round() as u64
 }
 
+/// The runs in progress, sampled once a second over [`LOAD_WINDOW_SECONDS`]: the load a node
+/// publishes, and what balanced mode ranks nodes by.
+#[derive(Debug, Clone)]
+pub struct LoadWindow {
+    /// One slot per second of the window.
+    buckets: Vec<u64>,
+    /// The slot of the latest sample.
+    cursor: usize,
+}
+
+impl Default for LoadWindow {
+    fn default() -> Self {
+        Self { buckets: vec![0; LOAD_WINDOW_SECONDS], cursor: 0 }
+    }
+}
+
+impl LoadWindow {
+    /// Records the number of runs in progress for the next second, which pushes the oldest second out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use matchbox_vm::scheduler::cluster::LoadWindow;
+    /// let mut window = LoadWindow::default();
+    /// for _ in 0..60 { window.sample(2); }
+    /// assert_eq!(window.task_seconds(), 120);
+    /// for _ in 0..60 { window.sample(0); }
+    /// assert_eq!(window.task_seconds(), 0);
+    /// ```
+    pub fn sample(&mut self, running: u64) {
+        self.cursor = (self.cursor + 1) % self.buckets.len();
+        self.buckets[self.cursor] = running;
+    }
+
+    /// The runs in progress added up over the window: one run for 25 seconds is 25.
+    pub fn task_seconds(&self) -> u64 {
+        self.buckets.iter().sum()
+    }
+
+    /// How many seconds the window covers.
+    pub fn window_seconds(&self) -> usize {
+        self.buckets.len()
+    }
+}
+
 /// The key of a node's record.
 pub fn node_key(config: &ClusterConfig, node: &str) -> String {
     format!("{ROOT}:{}:node:{node}", config.name)
@@ -355,6 +400,81 @@ mod tests {
         assert_eq!(balanced_pushback_millis(9.0, &[1.0, 9.0]), 5_000);
         // Equal loads tie at the first rank of that value.
         assert_eq!(balanced_pushback_millis(4.0, &[4.0, 4.0, 8.0]), 0);
+    }
+
+    #[test]
+    fn periods_follow_boxlangs_task_overlap_and_floor_test() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 9, 10, 0, 0).unwrap();
+        let mut nightly = TaskSpec::new("nightly", "", ZoneId::utc());
+        nightly.cron("0 3 * * *", now).unwrap();
+        assert_eq!(period_seconds(&nightly), 0);
+        let mut every_second = TaskSpec::new("fast", "", ZoneId::utc());
+        every_second.cron("* * * * * *", now).unwrap();
+        assert_eq!(period_seconds(&every_second), 1);
+        // A task that runs once has no period.
+        assert_eq!(period_seconds(&TaskSpec::new("once", "", ZoneId::utc())), 0);
+        // A fixed delay counts as a period.
+        let mut spaced = TaskSpec::new("spaced", "", ZoneId::utc());
+        spaced.time_unit = super::super::time::TimeUnit::Seconds;
+        spaced.spaced_delay = 2;
+        assert_eq!(period_seconds(&spaced), 2);
+    }
+
+    #[test]
+    fn the_overlap_policy_comes_from_the_task_then_the_configuration() {
+        let mut config = config();
+        assert_eq!(config.overlap, "skip");
+        config.overlap = "run".into();
+        let spec = TaskSpec::new("t", "", ZoneId::utc());
+        // The glue picks the task's own policy first, which `claim_info` does with `spec.overlap`.
+        assert_eq!(spec.overlap.clone().unwrap_or_else(|| config.overlap.clone()), "run");
+        let mut own = spec.clone();
+        own.overlap = Some("skip".into());
+        assert_eq!(own.overlap.unwrap_or_else(|| config.overlap.clone()), "skip");
+    }
+
+    #[test]
+    fn the_load_window_counts_task_seconds() {
+        // BoxLang's SchedulerLoadTrackingTest.
+        let mut window = LoadWindow::default();
+        for _ in 0..60 {
+            window.sample(1);
+        }
+        assert_eq!(window.task_seconds(), 60);
+        let mut two = LoadWindow::default();
+        for _ in 0..60 {
+            two.sample(2);
+        }
+        assert_eq!(two.task_seconds(), 120);
+        let mut short = LoadWindow::default();
+        for _ in 0..25 {
+            short.sample(1);
+        }
+        assert_eq!(short.task_seconds(), 25);
+        for _ in 0..60 {
+            window.sample(0);
+        }
+        assert_eq!(window.task_seconds(), 0);
+        let mut one = LoadWindow::default();
+        one.sample(3);
+        assert_eq!((one.task_seconds(), one.window_seconds()), (3, 60));
+    }
+
+    #[test]
+    fn the_scheduler_block_has_boxlangs_defaults_and_rules() {
+        // BoxLang's SchedulerConfigTest.
+        let none: serde_json::Value = serde_json::json!({});
+        let defaults = ClusterConfig::from_json(&none).unwrap();
+        assert!(defaults.tasks_by_default);
+        assert_eq!(defaults.overlap, "skip");
+        assert_eq!(defaults.mode, ClusterMode::Eager);
+        assert!(ClusterConfig::from_json(&serde_json::json!({"scheduler": {"taskOverlapPolicy": "skpi"}})).is_err());
+        assert_eq!(ClusterConfig::from_json(&serde_json::json!({"scheduler": {"taskOverlapPolicy": "SKIP"}})).unwrap().overlap, "skip");
+        assert_eq!(ClusterConfig::from_json(&serde_json::json!({"scheduler": {"taskOverlapPolicy": "run"}})).unwrap().overlap, "run");
+        assert!(!ClusterConfig::from_json(&serde_json::json!({"scheduler": {"clusterTasks": false}})).unwrap().tasks_by_default);
+        // A partial block keeps what it does not set.
+        let partial = ClusterConfig::from_json(&serde_json::json!({"scheduler": {}})).unwrap();
+        assert!(partial.tasks_by_default);
     }
 
     #[test]

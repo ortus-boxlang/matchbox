@@ -171,7 +171,7 @@ schedulerShutdown( "bxschedule" );
         "Exactly one of [url] or [class] is required for schedule action [update] - they are mutually exclusive",
         "Either [interval], [cronTime], or [isDaily=true] is required for schedule action [update]",
         "Interval in seconds must be >= 60. Got: 30",
-        "Task [nope] does not exist in scheduler [bxschedule]",
+        "No task found with the name: (nope). Registered tasks are (",
         "The [task] attribute is required for this schedule action",
         // A failed update leaves its task registered, unsaved, as BoxLang does: only [x] is left.
         "deleted 1 0",

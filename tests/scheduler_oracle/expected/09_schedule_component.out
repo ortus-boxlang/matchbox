@@ -1,0 +1,36 @@
+empty = 0
+all = a,b,c,d
+a = g1|false|http://127.0.0.1:9/job|run|[]|3|false
+b = g2|0 0 1 1 *
+group g1 = a,c
+file = a:oracle9:false,b:oracle9:false,c:oracle9:false,d:oracle9:false
+create exists = Task [a] already exists in scheduler [oracle9]. Use action="update" to overwrite it.
+no url = Exactly one of [url] or [class] is required for schedule action [update] - they are mutually exclusive
+both = Exactly one of [url] or [class] is required for schedule action [update] - they are mutually exclusive
+no interval = Either [interval], [cronTime], or [isDaily=true] is required for schedule action [update]
+short = Interval in seconds must be >= 60. Got: 30
+bad interval = Invalid interval value [often]. Must be 'once', 'daily', 'weekly', 'monthly', or a number of seconds >= 60.
+no task = The [task] attribute is required for this schedule action
+delete missing = Task [nope] does not exist in scheduler [oracle9]
+run missing = No task found with the name: (nope). Registered tasks are ([a, b, c, d, x])
+pause missing = No task found with the name: (nope). Registered tasks are ([a, b, c, d, x])
+resume missing = No task found with the name: (nope). Registered tasks are ([a, b, c, d, x])
+no scheduler = Scheduler [missing9] does not exist
+paused a = true
+paused b = false
+paused c = false
+paused d = false
+paused x = false
+file paused = a:oracle9:true,b:oracle9:false,c:oracle9:false,d:oracle9:false
+g1 paused a = true
+g1 paused b = false
+g1 paused c = true
+g1 paused d = false
+g1 paused x = false
+all paused = 5
+file all paused = a:oracle9:true,b:oracle9:true,c:oracle9:true,d:oracle9:true
+all resumed = 0
+after delete = b:oracle9:false,c:oracle9:false,d:oracle9:false
+left = b,c,d,x
+reload without a file = 0
+scheduler registered after reload = 0

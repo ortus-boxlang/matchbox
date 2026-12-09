@@ -1,0 +1,88 @@
+// The scheduler object as BoxLang's SchedulerTest and SchedulersTest use it.
+function p( label, value ) { println( label & " = " & value ); }
+function msg( fn ) { try { fn(); return "no error"; } catch ( any e ) { return e.message; } }
+function typ( fn ) { try { fn(); return "no error"; } catch ( any e ) { return e.type; } }
+
+s = schedulerNew( "oracle8", "UTC" );
+p( "name", s.getSchedulerName() );
+p( "started before", s.hasStarted() );
+
+// A task needs a name.
+for ( bad in [ "", "   " ] ) {
+	p( "no name [" & bad & "]", msg( () => s.task( bad ) ) );
+}
+p( "none registered", s.getRegisteredTasks().len() );
+
+// A task registered again replaces the first.
+first = s.task( "same" ).call( () => 1 ).every( 1, "hours" );
+second = s.task( "same" ).call( () => 2 ).every( 2, "hours" );
+p( "one task", s.getRegisteredTasks().toList() );
+p( "replaced", s.getTaskRecord( "same" ).task.getPeriod() );
+
+// Records.
+s.task( "plain" );
+s.task( "grouped", "admin" );
+r = s.getTaskRecord( "plain" );
+p( "record plain", r.name & "|" & r.group & "|" & r.disabled & "|" & r.error & "|[" & r.errorMessage & "]|" & isNull( r.scheduledAt ) & "|" & !isNull( r.registeredAt ) );
+r = s.getTaskRecord( "grouped" );
+p( "record grouped", r.name & "|" & r.group );
+p( "has plain", s.hasTask( "plain" ) );
+p( "has bogus", s.hasTask( "bogus" ) );
+p( "bogus record", msg( () => s.getTaskRecord( "bogus" ) ) );
+p( "bogus record type", typ( () => s.getTaskRecord( "bogus" ) ) );
+s.removeTask( "plain" );
+p( "removed", s.hasTask( "plain" ) );
+p( "bogus remove", msg( () => s.removeTask( "bogus" ) ) );
+p( "bogus remove type", typ( () => s.removeTask( "bogus" ) ) );
+
+// Timezone.
+s.setTimezone( "America/Los_Angeles" );
+p( "zone", s.getTimezone().getId() );
+
+// A task without a callable fails to start and the scheduler carries on.
+t = schedulerNew( "oracle8b", "UTC" );
+t.task( "empty" ).every( 1, "hours" );
+t.task( "fine" ).call( () => 1 ).every( 1, "hours" );
+t.startup();
+e = t.getTaskRecord( "empty" );
+p( "empty error", e.error & "|" & e.errorMessage & "|" & isNull( e.scheduledAt ) );
+f = t.getTaskRecord( "fine" );
+p( "fine", f.error & "|" & !isNull( f.scheduledAt ) );
+t.shutdown();
+
+// Life-cycle hooks and a disabled task.
+log = [];
+u = schedulerNew( "oracle8c", "UTC" );
+u.task( "test1" ).call( () => 1 )
+	.before( ( task ) => { log.append( "before " & task.getName() ); } )
+	.after( ( task, result ) => { log.append( "after " & result.get() ); } )
+	.onSuccess( ( task, result ) => { log.append( "success " & result.get() ); } )
+	.every( 1, "hours" );
+u.task( "test3" ).call( () => 3 ).disable().every( 1, "hours" );
+sleep( 100 );
+p( "started" , u.hasStarted() );
+u.startup();
+p( "started after", u.hasStarted() );
+sleep( 400 );
+rec1 = u.getTaskRecord( "test1" );
+rec3 = u.getTaskRecord( "test3" );
+p( "record1", !isNull( rec1.scheduledAt ) );
+p( "record3", rec3.disabled & "|" & isNull( rec3.scheduledAt ) );
+stats = u.getTaskStats();
+p( "neverRun", stats.test1.neverRun & " " & stats.test3.neverRun );
+u.shutdown();
+p( "stopped", u.hasStarted() );
+p( "log", log.toList( "," ) );
+
+// The BIFs say the same thing about an unknown scheduler and hand back the scheduler.
+messages = [];
+for ( fn in [ () => schedulerGet( "nope" ), () => schedulerStats( "nope" ), () => schedulerShutdown( "nope" ), () => schedulerRestart( "nope" ) ] ) {
+	messages.append( msg( fn ) );
+}
+for ( m in messages ) { p( "unknown", left( m, 62 ) ); }
+p( "same messages", messages[ 1 ] == messages[ 2 ] && messages[ 1 ] == messages[ 3 ] && messages[ 1 ] == messages[ 4 ] );
+v = schedulerNew( "oracle8d", "UTC" );
+restarted = schedulerRestart( "oracle8d" );
+stopped = schedulerShutdown( "oracle8d", true );
+p( "restart returns", restarted.getSchedulerName() );
+p( "shutdown returns", stopped.getSchedulerName() );

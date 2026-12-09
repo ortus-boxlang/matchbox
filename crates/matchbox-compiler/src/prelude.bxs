@@ -1118,6 +1118,11 @@ function __bxSchedulerLoop(schedulerName, taskName, run) {
         if (wait < 0) {
             return;
         }
+        if (wait > 250) {
+            // Sleep in short slices, so a fiber of a stopped scheduler ends soon and does not hold the process
+            sleep(250);
+            continue;
+        }
         if (wait > 0) {
             sleep(wait);
         }
@@ -1223,24 +1228,9 @@ function __bxClusterJoin() {
     if (isNull(settings)) {
         return;
     }
-    var buckets = [];
-    for (var i = 1; i <= settings.windowSeconds; i++) {
-        buckets.append(0);
-    }
-    server.__bxClusterNode = { settings: settings, startedAt: __bxClusterNow(), buckets: buckets, cursor: 0 };
+    server.__bxClusterNode = { settings: settings, startedAt: __bxClusterNow() };
     __bxClusterWriteNode(server.__bxClusterNode);
     __bxSchedulerSpawn(__bxClusterNodeLoop, server.__bxClusterNode);
-}
-
-/**
- * The task seconds this node has worked in the load window.
- */
-function __bxClusterLoad(node) {
-    var total = 0;
-    for (var bucket in node.buckets) {
-        total += bucket;
-    }
-    return total;
 }
 
 /**
@@ -1255,7 +1245,7 @@ function __bxClusterWriteNode(node) {
         startedAt: node.startedAt,
         heartbeatAt: now,
         attributesUpdatedAt: now,
-        attributes: { scheduler: { taskSeconds: __bxClusterLoad(node), inFlight: __bxSchedulerRunningTotal(), windowSeconds: s.windowSeconds } }
+        attributes: { scheduler: { taskSeconds: __bxClusterLoad(), inFlight: __bxSchedulerRunningTotal(), windowSeconds: s.windowSeconds } }
     }, s.nodeTtl);
     var live = __bxClusterPeers(s).map(function(r) { return r.nodeId; });
     live.append(s.node);
@@ -1296,8 +1286,7 @@ function __bxClusterNodeLoop(node) {
     while (__bxClusterActive()) {
         sleep(1000);
         tick++;
-        node.cursor = node.cursor % s.windowSeconds + 1;
-        node.buckets[node.cursor] = __bxSchedulerRunningTotal();
+        __bxClusterSample();
         if (tick % s.heartbeatSeconds == 0) {
             try {
                 __bxClusterWriteNode(node);
@@ -1328,7 +1317,7 @@ function __bxClusterDelay(info) {
     if (!peers.len()) {
         return randRange(0, 999);
     }
-    var mine = __bxClusterLoad(node);
+    var mine = __bxClusterLoad();
     var below = 0;
     for (var peer in peers) {
         if ((peer.attributes.scheduler.taskSeconds ?: 0) < mine) {
@@ -1564,9 +1553,6 @@ function __bxScheduleComponent(attributes) {
             __bxScheduleForget(schedulerName, taskName);
         } else if (action == "run" || action == "pause" || action == "resume") {
             var s = __bxScheduleExisting(schedulerName);
-            if (!s.hasTask(taskName)) {
-                throw(type = "Application", message = "Task [" & taskName & "] does not exist in scheduler [" & schedulerName & "]");
-            }
             var task = __bxScheduleTask(s, taskName);
             if (action == "run") {
                 task.run(true);
@@ -1940,14 +1926,12 @@ function __bxScheduleLoad(schedulerName) {
 }
 
 /**
- * Drops the tasks of a scheduler that came from the tasks file and registers them again from it.
+ * Shuts a scheduler down, unregisters it and registers the tasks of the tasks file again, which brings the scheduler back when there are any.
  */
 function __bxScheduleReload(schedulerName) {
     if (__bxScheduleHasScheduler(schedulerName)) {
-        var s = schedulerGet(schedulerName);
-        for (var name in s.getRegisteredTasks()) {
-            s.removeTask(name);
-        }
+        schedulerShutdown(schedulerName, true);
+        __bxSchedulerRemove(schedulerName);
     }
     __bxScheduleRegisterRecords(schedulerName);
     if (__bxScheduleHasScheduler(schedulerName)) {

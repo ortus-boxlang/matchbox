@@ -76,6 +76,8 @@ thread_local! {
     static DRAIN: RefCell<Option<Rc<RootedValue>>> = const { RefCell::new(None) };
     /// The `scheduler` settings of the configuration.
     static SETTINGS: RefCell<SchedulerSettings> = RefCell::new(SchedulerSettings::default());
+    /// The task load of this node over the last minute, published in its node record.
+    static LOAD: RefCell<cluster::LoadWindow> = RefCell::new(cluster::LoadWindow::default());
     /// The MatchBox home, where the default tasks file lives.
     static HOME: RefCell<std::path::PathBuf> = const { RefCell::new(std::path::PathBuf::new()) };
 }
@@ -948,7 +950,10 @@ impl BxNativeObject for SchedulerObject {
                     let core = self.core.borrow();
                     match core.record(&task_name) {
                         Ok(r) => (r.group.clone(), r.disabled || r.spec.disabled, r.error, r.error_message.clone(), r.registered_at, r.scheduled_at, r.spec.timezone.clone()),
-                        Err(_) => return Ok(BxValue::new_null()),
+                        Err(message) => {
+                            drop(core);
+                            return Err(typed_error(vm, "Application", message));
+                        }
                     }
                 };
                 let record = vm.struct_new();
@@ -958,6 +963,9 @@ impl BxNativeObject for SchedulerObject {
                 vm.struct_set(record, "group", group_value);
                 vm.struct_set(record, "disabled", BxValue::new_bool(disabled));
                 vm.struct_set(record, "error", BxValue::new_bool(error));
+                vm.struct_set(record, "future", BxValue::new_null());
+                let empty = string(vm, String::new());
+                vm.struct_set(record, "stacktrace", empty);
                 let message_value = string(vm, message);
                 vm.struct_set(record, "errorMessage", message_value);
                 let registered_value = local_date(vm, &zone, registered);
@@ -1256,6 +1264,18 @@ fn driver_start(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
     Ok(BxValue::new_ptr(job))
 }
 
+/// `__bxClusterSample()`: adds the runs in progress to the load window, once a second.
+fn cluster_sample(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let running = running_total(vm, args)?;
+    LOAD.with(|l| l.borrow_mut().sample(running.as_number() as u64));
+    Ok(BxValue::new_null())
+}
+
+/// `__bxClusterLoad()`: the task seconds of the load window.
+fn cluster_load(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    Ok(BxValue::new_number(LOAD.with(|l| l.borrow().task_seconds()) as f64))
+}
+
 /// `__bxClusterSettings()`: what the node loop of the prelude needs (the node, the cache and the keys), or null when this node is not clustered.
 fn cluster_settings(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     let Some(config) = cluster_config().filter(|c| c.enabled) else { return Ok(BxValue::new_null()) };
@@ -1301,6 +1321,13 @@ fn cluster_active(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, Stri
         })
     });
     Ok(BxValue::new_bool(active))
+}
+
+/// `__bxSchedulerRemove( name )`: forgets a scheduler, which `reload` does before it registers the scheduler anew.
+fn scheduler_remove(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = text_arg(vm, args, 0, "");
+    SCHEDULERS.with(|all| all.borrow_mut().retain(|(n, _)| !n.eq_ignore_ascii_case(&name)));
+    Ok(BxValue::new_null())
 }
 
 /// `__bxInjectVariable( instance, name, value )`: puts a value in the `variables` scope of an object, as
@@ -1571,9 +1598,12 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxclusternow".to_string(), NativeBif::positional(cluster_now));
     bifs.insert("__bxschedulertasksfile".to_string(), NativeBif::positional(tasks_file_bif));
     bifs.insert("__bxinjectvariable".to_string(), NativeBif::positional(inject_variable));
+    bifs.insert("__bxschedulerremove".to_string(), NativeBif::positional(scheduler_remove));
     bifs.insert("__bxclustersettings".to_string(), NativeBif::positional(cluster_settings));
     bifs.insert("__bxschedulerrunningtotal".to_string(), NativeBif::positional(running_total));
     bifs.insert("__bxclusteractive".to_string(), NativeBif::positional(cluster_active));
+    bifs.insert("__bxclustersample".to_string(), NativeBif::positional(cluster_sample));
+    bifs.insert("__bxclusterload".to_string(), NativeBif::positional(cluster_load));
     bifs.insert("__bxschedulerclass".to_string(), NativeBif::positional(scheduler_class));
     bifs.insert("__bxschedulerstopped".to_string(), NativeBif::positional(scheduler_stopped));
     bifs.insert("schedulerget".to_string(), NativeBif::positional(scheduler_get));
