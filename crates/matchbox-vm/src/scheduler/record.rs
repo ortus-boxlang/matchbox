@@ -142,6 +142,16 @@ impl<T> TaskRecord<T> {
     /// run. A forced run skips every check, including the cron gate, so it does not move the cron
     /// window. `user_when` runs the script's `when` predicate and is only called when the task has one.
     pub fn begin_run(&mut self, now: DateTime<Utc>, due: Option<NaiveDateTime>, force: bool, user_when: &mut dyn FnMut() -> bool) -> RunStart {
+        let start = self.check_run(now, due, force, user_when);
+        if matches!(start, RunStart::Run { .. }) {
+            self.commit_run();
+        }
+        start
+    }
+
+    /// The decision of [`TaskRecord::begin_run`] without its effect on the counters: a clustered task
+    /// is checked, then claims the occurrence, and only commits when it won the claim.
+    pub fn check_run(&mut self, now: DateTime<Utc>, due: Option<NaiveDateTime>, force: bool, user_when: &mut dyn FnMut() -> bool) -> RunStart {
         if !force && !self.accepting_submissions {
             return RunStart::Skip(SkipReason::NotAccepting);
         }
@@ -172,9 +182,13 @@ impl<T> TaskRecord<T> {
                 return RunStart::Skip(SkipReason::Constrained);
             }
         }
+        RunStart::Run { fire_time }
+    }
+
+    /// Counts a run that [`TaskRecord::check_run`] allowed as started.
+    pub fn commit_run(&mut self) {
         self.state.never_run = false;
         self.running += 1;
-        RunStart::Run { fire_time }
     }
 
     /// Records the end of a run that [`TaskRecord::begin_run`] allowed: the counters, the time it took and the next run.
