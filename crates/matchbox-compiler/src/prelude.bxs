@@ -1394,3 +1394,454 @@ function __bxSchedulerHost(className, file) {
     println("- Shutting down scheduler...");
     sched.shutdown();
 }
+
+/**
+ * `bx:schedule`: creates, changes, runs and lists scheduled tasks, and keeps them in the tasks file
+ * (`scheduler.tasksFile`), as BoxLang's component does. The compiler turns the tag into a call of
+ * this function with the attributes, so only programs that use the tag carry it.
+ */
+function __bxScheduleComponent(attributes) {
+    var action = lCase(__bxScheduleAttr(attributes, "action", ""));
+    var valid = "create,update,modify,delete,run,pause,resume,list,pauseall,resumeall,reload";
+    if (!len(action)) {
+        throw(type = "Application", message = "The attribute [action] is required for the component [schedule]");
+    }
+    if (!listFindNoCase(valid, action)) {
+        throw(type = "Application", message = "The attribute [action] must be one of: " & replace(valid, ",", ", ", "all"));
+    }
+    if (action == "modify") {
+        action = "update";
+    }
+    var schedulerName = __bxScheduleAttr(attributes, "scheduler", "bxschedule");
+    var taskName = __bxScheduleAttr(attributes, "task", "");
+    if (!listFindNoCase("list,pauseall,resumeall,reload", action) && !len(trim(taskName))) {
+        throw(type = "Application", message = "The [task] attribute is required for this schedule action");
+    }
+    var result = null;
+    if (action == "reload") {
+        __bxScheduleReload(schedulerName);
+    } else {
+        __bxScheduleLoad(schedulerName);
+        if (action == "create" || action == "update") {
+            if (action == "create" && __bxScheduleHasTask(schedulerName, taskName)) {
+                throw(type = "Application", message = "Task [" & taskName & "] already exists in scheduler [" & schedulerName & "]. Use action=""update"" to overwrite it.");
+            }
+            __bxScheduleUpdate(attributes, schedulerName, taskName, true);
+        } else if (action == "delete") {
+            var s = __bxScheduleExisting(schedulerName);
+            if (!s.hasTask(taskName)) {
+                throw(type = "Application", message = "Task [" & taskName & "] does not exist in scheduler [" & schedulerName & "]");
+            }
+            s.removeTask(taskName);
+            __bxScheduleForget(schedulerName, taskName);
+        } else if (action == "run" || action == "pause" || action == "resume") {
+            var s = __bxScheduleExisting(schedulerName);
+            if (!s.hasTask(taskName)) {
+                throw(type = "Application", message = "Task [" & taskName & "] does not exist in scheduler [" & schedulerName & "]");
+            }
+            var task = __bxScheduleTask(s, taskName);
+            if (action == "run") {
+                task.run(true);
+            } else if (action == "pause") {
+                task.disable();
+                __bxSchedulePaused(schedulerName, taskName, true);
+            } else {
+                task.enable();
+                __bxSchedulePaused(schedulerName, taskName, false);
+            }
+        } else if (action == "list") {
+            result = __bxScheduleList(schedulerName, __bxScheduleAttr(attributes, "group", ""));
+        } else if (action == "pauseall" || action == "resumeall") {
+            if (__bxScheduleHasScheduler(schedulerName)) {
+                var group = __bxScheduleAttr(attributes, "group", "");
+                var s = schedulerGet(schedulerName);
+                for (var name in s.getRegisteredTasks()) {
+                    var task = __bxScheduleTask(s, name);
+                    if (len(group) && task.getGroup() != group) {
+                        continue;
+                    }
+                    if (action == "pauseall") {
+                        task.disable();
+                    } else {
+                        task.enable();
+                    }
+                    __bxSchedulePaused(schedulerName, name, action == "pauseall");
+                }
+            }
+        }
+    }
+    if (action != "list" && action != "reload" && __bxScheduleHasScheduler(schedulerName)) {
+        schedulerGet(schedulerName).startup();
+    }
+    var resultName = __bxScheduleAttr(attributes, "result", "");
+    if (action == "list" && !len(resultName)) {
+        writeOutput(serializeJSON(result));
+        return null;
+    }
+    return result;
+}
+
+/**
+ * An attribute of the tag, `fallback` when it is missing or null.
+ */
+function __bxScheduleAttr(attributes, key, fallback) {
+    if (structKeyExists(attributes, key) && !isNull(attributes[key])) {
+        return attributes[key];
+    }
+    return fallback;
+}
+
+/**
+ * The task `name` of a scheduler, the object whose methods change it.
+ */
+function __bxScheduleTask(scheduler, name) {
+    return scheduler.task(name);
+}
+
+function __bxScheduleHasScheduler(name) {
+    return arrayFindNoCase(schedulerList(), name) > 0;
+}
+
+function __bxScheduleHasTask(schedulerName, taskName) {
+    return __bxScheduleHasScheduler(schedulerName) && schedulerGet(schedulerName).hasTask(taskName);
+}
+
+/**
+ * A scheduler that exists, or BoxLang's error.
+ */
+function __bxScheduleExisting(name) {
+    if (!__bxScheduleHasScheduler(name)) {
+        throw(type = "Application", message = "Scheduler [" & name & "] does not exist");
+    }
+    return schedulerGet(name);
+}
+
+/**
+ * The tasks of a scheduler as the `list` action answers them.
+ */
+function __bxScheduleList(schedulerName, group) {
+    var list = [];
+    if (!__bxScheduleHasScheduler(schedulerName)) {
+        return list;
+    }
+    var s = schedulerGet(schedulerName);
+    for (var name in s.getRegisteredTasks()) {
+        var task = s.task(name);
+        if (len(group) && task.getGroup() != group) {
+            continue;
+        }
+        var meta = task.getMeta();
+        list.append({
+            name: name,
+            group: task.getGroup(),
+            disabled: task.isDisabled(),
+            url: meta.url ?: "",
+            class: meta.class ?: "",
+            method: meta.method ?: "",
+            cronTime: task.getCronExpression() ?: "",
+            retryCount: meta.retryCount ?: 3,
+            scheduledAt: "",
+            registeredAt: "",
+            error: false,
+            errorMessage: ""
+        });
+    }
+    return list;
+}
+
+/**
+ * Registers or replaces a task from the attributes of the tag or of a record of the tasks file.
+ * `persist` writes it to the tasks file.
+ */
+function __bxScheduleUpdate(attributes, schedulerName, taskName, persist) {
+    var group = __bxScheduleAttr(attributes, "group", "");
+    var url = __bxScheduleAttr(attributes, "url", "");
+    var className = __bxScheduleAttr(attributes, "class", "");
+    var interval = __bxScheduleAttr(attributes, "interval", "");
+    var cronTime = __bxScheduleAttr(attributes, "cronTime", "");
+    var isDaily = __bxScheduleAttr(attributes, "isDaily", false);
+    if (len(trim(url)) > 0 == len(trim(className)) > 0) {
+        throw(type = "Application", message = "Exactly one of [url] or [class] is required for schedule action [update] - they are mutually exclusive");
+    }
+    if (!len(cronTime) && !len(interval) && !isDaily) {
+        throw(type = "Application", message = "Either [interval], [cronTime], or [isDaily=true] is required for schedule action [update]");
+    }
+    if (!__bxScheduleHasScheduler(schedulerName)) {
+        schedulerNew(schedulerName);
+    }
+    var s = schedulerGet(schedulerName);
+    if (s.hasTask(taskName)) {
+        s.removeTask(taskName);
+    }
+    var task = s.task(taskName, group);
+    var method = __bxScheduleAttr(attributes, "method", "run");
+    var instance = null;
+    if (len(className)) {
+        instance = new "#className#"();
+        __bxInjectVariable(instance, "scheduler", s);
+        task.call(instance, method);
+        if (structKeyExists(instance, "before")) {
+            task.before(function(t) { instance.before(); });
+        }
+        if (structKeyExists(instance, "after")) {
+            task.after(function(t, result) { instance.after(result.orElse(null)); });
+        }
+        if (structKeyExists(instance, "onSuccess")) {
+            task.onSuccess(function(t, result) { instance.onSuccess(result.orElse(null)); });
+        }
+        if (structKeyExists(instance, "onError")) {
+            task.onFailure(function(t, error) { instance.onError(error); });
+        }
+    } else {
+        task.call(__bxScheduleFetcher(attributes));
+    }
+    __bxScheduleApply(task, attributes);
+    if (s.hasStarted()) {
+        s.startupTask(taskName);
+    }
+    if (persist) {
+        __bxSchedulePersist(attributes, schedulerName, taskName);
+    }
+}
+
+/**
+ * The function a URL task runs: a GET of the URL, which can publish the response to a file.
+ */
+function __bxScheduleFetcher(attributes) {
+    var url = __bxScheduleAttr(attributes, "url", "");
+    var username = __bxScheduleAttr(attributes, "username", "");
+    var password = __bxScheduleAttr(attributes, "password", "");
+    var publish = __bxScheduleAttr(attributes, "publish", false);
+    var path = __bxScheduleAttr(attributes, "path", "");
+    var file = __bxScheduleAttr(attributes, "file", "");
+    var overwrite = __bxScheduleAttr(attributes, "overwrite", true);
+    return function() {
+        var options = { url: url };
+        if (len(username)) {
+            options.headers = { Authorization: "Basic " & toBase64(username & ":" & password) };
+        }
+        var response = deserializeJSON(http(options).get());
+        if (publish && len(path) && len(file)) {
+            var target = path & "/" & file;
+            if (overwrite || !fileExists(target)) {
+                directoryCreate(path, true, true);
+                fileWrite(target, response.body ?: "");
+            }
+        }
+        return response;
+    };
+}
+
+/**
+ * Applies the schedule of the attributes to a task: cron, interval, constraints, repeat, exclusions and the failure handling.
+ */
+function __bxScheduleApply(task, attributes) {
+    var cronTime = __bxScheduleAttr(attributes, "cronTime", "");
+    var interval = __bxScheduleAttr(attributes, "interval", "");
+    var isDaily = __bxScheduleAttr(attributes, "isDaily", false);
+    var startDate = __bxScheduleAttr(attributes, "startDate", "");
+    var startTime = __bxScheduleAttr(attributes, "startTime", "");
+    var endDate = __bxScheduleAttr(attributes, "endDate", "");
+    var endTime = __bxScheduleAttr(attributes, "endTime", "");
+    var repeat = __bxScheduleAttr(attributes, "repeat", 0);
+    var exclude = __bxScheduleAttr(attributes, "exclude", "");
+    var onException = __bxScheduleAttr(attributes, "onException", "refire");
+    var onComplete = __bxScheduleAttr(attributes, "onComplete", "");
+    var eventHandler = __bxScheduleAttr(attributes, "eventHandler", "");
+    if (structKeyExists(attributes, "cluster") && !isNull(attributes.cluster) && len(attributes.cluster)) {
+        task.setCluster(attributes.cluster);
+    }
+    if (len(__bxScheduleAttr(attributes, "overlap", ""))) {
+        task.setOverlap(attributes.overlap);
+    }
+    var daily = isDaily || lCase(interval) == "daily";
+    if (len(cronTime)) {
+        task.cron(cronTime);
+    } else if (daily) {
+        if (len(startTime)) {
+            task.everyDayAt(startTime);
+        } else {
+            task.everyDay();
+        }
+    } else if (len(interval)) {
+        var kind = lCase(interval);
+        if (kind == "once") {
+            task.every(4611686018427387903, "milliseconds");
+            var date = len(startDate) ? startDate : dateFormat(now(), "yyyy-mm-dd");
+            var time = len(startTime) ? startTime : "00:00";
+            task.startOn(date, time);
+            task.endOn(date, time == "00:00" ? "00:01" : time);
+        } else if (kind == "weekly") {
+            task.everyWeek();
+        } else if (kind == "monthly") {
+            task.everyMonth();
+        } else {
+            if (!isNumeric(interval) || interval != int(interval)) {
+                throw(type = "Application", message = "Invalid interval value [" & interval & "]. Must be 'once', 'daily', 'weekly', 'monthly', or a number of seconds >= 60.");
+            }
+            if (interval < 60) {
+                throw(type = "Application", message = "Interval in seconds must be >= 60. Got: " & interval);
+            }
+            task.every(interval, "seconds");
+        }
+    }
+    if (!len(cronTime) && !daily) {
+        if (len(startDate)) {
+            task.startOn(startDate, len(startTime) ? startTime : "00:00");
+        }
+        if (len(endDate)) {
+            task.endOn(endDate, len(endTime) ? endTime : "00:00");
+        }
+    }
+    if (isNumeric(repeat) && repeat > 0) {
+        var runs = { count: 0 };
+        task.after(function(t, result) {
+            runs.count++;
+            if (runs.count >= repeat) {
+                t.disable();
+            }
+        });
+    }
+    if (len(exclude)) {
+        var skipped = listToArray(exclude);
+        task.when(function(t) {
+            var today = dateFormat(now(), "yyyy-mm-dd");
+            for (var entry in skipped) {
+                if (trim(entry) == today) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    }
+    if (lCase(onException) == "pause") {
+        task.onFailure(function(t, error) { t.disable(); });
+    } else if (lCase(onException) == "invokehandler" && len(eventHandler)) {
+        task.onFailure(function(t, error) {
+            try { http({ url: eventHandler }).get(); } catch (any e) { }
+        });
+    }
+    if (len(onComplete)) {
+        task.after(function(t, result) {
+            try { http({ url: onComplete }).get(); } catch (any e) { }
+        });
+    }
+    task.setMetaKey("retryCount", __bxScheduleAttr(attributes, "retryCount", 3));
+    task.setMetaKey("url", __bxScheduleAttr(attributes, "url", ""));
+    task.setMetaKey("class", __bxScheduleAttr(attributes, "class", ""));
+    task.setMetaKey("method", __bxScheduleAttr(attributes, "method", "run"));
+}
+
+/**
+ * The records of the tasks file, an empty array when there is none.
+ */
+function __bxScheduleRead() {
+    var path = __bxSchedulerTasksFile();
+    if (!fileExists(path)) {
+        return [];
+    }
+    var records = deserializeJSON(fileRead(path));
+    if (!isArray(records)) {
+        throw(type = "Application", message = "Scheduled tasks file [" & path & "] is corrupted: it does not contain a JSON array.");
+    }
+    return records;
+}
+
+/**
+ * Writes the records to the tasks file. A password never reaches the file: the credentials of a
+ * task live in memory for the life of the process.
+ */
+function __bxScheduleWrite(records) {
+    var path = __bxSchedulerTasksFile();
+    directoryCreate(getDirectoryFromPath(path), true, true);
+    fileWrite(path, serializeJSON(records));
+}
+
+/**
+ * Adds or replaces the record of a task in the tasks file.
+ */
+function __bxSchedulePersist(attributes, schedulerName, taskName) {
+    var record = { task: taskName, scheduler: schedulerName, paused: false };
+    var keys = "group,executor,url,class,method,interval,cronTime,startDate,startTime,endDate,endTime,repeat,exclude,port,proxyServer,proxyPort,publish,path,file,overwrite,resolveURL,retryCount,onException,onComplete,eventHandler,cluster,overlap,isDaily";
+    for (var key in listToArray(keys)) {
+        if (structKeyExists(attributes, key) && !isNull(attributes[key])) {
+            record[key] = attributes[key];
+        }
+    }
+    var records = __bxScheduleRead().filter(function(r) {
+        return !(r.task == taskName && (r.scheduler ?: "bxschedule") == schedulerName);
+    });
+    records.append(record);
+    __bxScheduleWrite(records);
+}
+
+/**
+ * Removes the record of a task from the tasks file.
+ */
+function __bxScheduleForget(schedulerName, taskName) {
+    __bxScheduleWrite(__bxScheduleRead().filter(function(r) {
+        return !(r.task == taskName && (r.scheduler ?: "bxschedule") == schedulerName);
+    }));
+}
+
+/**
+ * Records in the tasks file whether a task is paused.
+ */
+function __bxSchedulePaused(schedulerName, taskName, paused) {
+    var records = __bxScheduleRead();
+    for (var record in records) {
+        if (record.task == taskName && (record.scheduler ?: "bxschedule") == schedulerName) {
+            record.paused = paused;
+        }
+    }
+    __bxScheduleWrite(records);
+}
+
+/**
+ * Registers the tasks of the tasks file that belong to a scheduler, once per process.
+ */
+function __bxScheduleLoad(schedulerName) {
+    if (!structKeyExists(server, "__bxScheduleLoaded")) {
+        server.__bxScheduleLoaded = {};
+    }
+    if (structKeyExists(server.__bxScheduleLoaded, schedulerName)) {
+        return;
+    }
+    server.__bxScheduleLoaded[schedulerName] = true;
+    __bxScheduleRegisterRecords(schedulerName);
+}
+
+/**
+ * Drops the tasks of a scheduler that came from the tasks file and registers them again from it.
+ */
+function __bxScheduleReload(schedulerName) {
+    if (__bxScheduleHasScheduler(schedulerName)) {
+        var s = schedulerGet(schedulerName);
+        for (var name in s.getRegisteredTasks()) {
+            s.removeTask(name);
+        }
+    }
+    __bxScheduleRegisterRecords(schedulerName);
+    if (__bxScheduleHasScheduler(schedulerName)) {
+        schedulerGet(schedulerName).startup();
+    }
+}
+
+/**
+ * Registers every record of the tasks file for `schedulerName`. A task that fails to register is skipped with a warning.
+ */
+function __bxScheduleRegisterRecords(schedulerName) {
+    for (var record in __bxScheduleRead()) {
+        if (!isStruct(record) || (record.scheduler ?: "bxschedule") != schedulerName) {
+            continue;
+        }
+        try {
+            __bxScheduleUpdate(record, schedulerName, record.task, false);
+            if (record.paused ?: false) {
+                schedulerGet(schedulerName).task(record.task).disable();
+            }
+        } catch (any e) {
+            writeLog(text = "Could not load task [" & (record.task ?: "") & "] from the tasks file: " & e.message, type = "warning", log = "scheduler");
+        }
+    }
+}

@@ -117,3 +117,83 @@ fn help_describes_the_command() {
     assert!(text.contains("matchbox schedule --json"), "{text}");
     assert!(text.contains("SCHEDULER LIFECYCLE"), "{text}");
 }
+
+/// Runs a script in a directory whose configuration keeps the tasks file in it, and returns what it printed.
+fn run_component_script(name: &str, script: &str) -> (String, std::path::PathBuf) {
+    let dir = report_dir(name, None);
+    std::fs::write(dir.join("script.bxs"), script).unwrap();
+    let out = matchbox()
+        .args(["--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap(), "script.bxs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    (format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), dir)
+}
+
+#[test]
+fn bx_schedule_manages_tasks_and_the_tasks_file() {
+    let (text, dir) = run_component_script(
+        "component",
+        r#"
+class Job { function run() { server.jobRuns = ( server.jobRuns ?: 0 ) + 1; return "ok"; } }
+bx:schedule action="create" task="job" class="Job" interval="3600" group="g";
+bx:schedule action="list" result="tasks";
+println( "listed " & tasks.len() & " " & tasks[ 1 ].name & " " & tasks[ 1 ].class & " " & tasks[ 1 ].group & " " & tasks[ 1 ].disabled );
+bx:schedule action="run" task="job";
+println( "runs " & server.jobRuns );
+bx:schedule action="pause" task="job";
+bx:schedule action="list" result="tasks";
+println( "paused " & tasks[ 1 ].disabled );
+saved = deserializeJSON( fileRead( __bxSchedulerTasksFile() ) );
+println( "saved " & saved.len() & " " & saved[ 1 ].task & " " & saved[ 1 ].scheduler & " " & saved[ 1 ].paused );
+bx:schedule action="resume" task="job";
+bx:schedule action="list" result="tasks";
+println( "resumed " & tasks[ 1 ].disabled );
+try { bx:schedule action="create" task="job" class="Job" interval="3600"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="update" task="x" interval="3600"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="update" task="x" class="Job"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="update" task="x" class="Job" interval="30"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="run" task="nope"; } catch ( any e ) { println( e.message ); }
+try { bx:schedule action="delete"; } catch ( any e ) { println( e.message ); }
+bx:schedule action="delete" task="job";
+bx:schedule action="list" result="tasks";
+println( "deleted " & tasks.len() & " " & deserializeJSON( fileRead( __bxSchedulerTasksFile() ) ).len() );
+schedulerShutdown( "bxschedule" );
+"#,
+    );
+    for line in [
+        "listed 1 job Job g false",
+        "runs 1",
+        "paused true",
+        "saved 1 job bxschedule true",
+        "resumed false",
+        "Task [job] already exists in scheduler [bxschedule]. Use action=\"update\" to overwrite it.",
+        "Exactly one of [url] or [class] is required for schedule action [update] - they are mutually exclusive",
+        "Either [interval], [cronTime], or [isDaily=true] is required for schedule action [update]",
+        "Interval in seconds must be >= 60. Got: 30",
+        "Task [nope] does not exist in scheduler [bxschedule]",
+        "The [task] attribute is required for this schedule action",
+        "deleted 0 0",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in\n{text}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bx_schedule_loads_the_tasks_file() {
+    let dir = report_dir("loads", Some(r#"[ { "task": "kept", "scheduler": "bxschedule", "class": "Job", "interval": "3600", "paused": true } ]"#));
+    std::fs::write(
+        dir.join("script.bxs"),
+        "class Job { function run() {} }\nbx:schedule action=\"list\" result=\"tasks\";\nprintln( \"loaded \" & tasks.len() & \" \" & tasks[ 1 ].name & \" \" & tasks[ 1 ].disabled );\nschedulerShutdown( \"bxschedule\" );\n",
+    )
+    .unwrap();
+    let out = matchbox()
+        .args(["--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap(), "script.bxs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("loaded 1 kept true"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
