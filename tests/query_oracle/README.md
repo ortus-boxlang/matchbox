@@ -10,17 +10,18 @@ python3 tests/cache_oracle/oracle.py check     # does MatchBox (target/debug/mat
 cargo test --features qoq --test query_oracle_tests
 ```
 
-The cases run `queryExecute` as a query of queries (`dbtype: "query"`) because BoxLang core has no JDBC driver: a datasource needs a driver module (`bx-sqlite`, `bx-mysql`, ...) in `~/.boxlang/modules`. The options, return types, transformers and events are the same code for both. Install `bx-sqlite` and add `config/boxlang.json` and `config/matchbox.toml` datasources to extend the cases to a real database.
+Cases 01 to 12 run `queryExecute` as a query of queries (`dbtype: "query"`), which needs no JDBC driver. Case 13 runs against a SQLite datasource declared in `config/boxlang.json` and `config/matchbox.toml`; BoxLang needs its `bx-sqlite` module for it (`install-bx-module bx-sqlite`, after the quick installer from `https://install.boxlang.io`). Each runtime uses its own database file under `/tmp`.
 
 ## What the cases cover
 
-`01_return_types` (query, array of structs, struct with `columnKey`, errors, `q.col` on each), `02_options_and_result` (`maxRows`, `result`, parameters, aggregates, cache), `03_transformers`, `04_listeners` (`onQueryBuild`, `preQueryExecute`, `postQueryExecute`, `onQueryExecuteError`), `05_query_new_and_arrays`, `06_query_functions`, `07_json_and_loops`, `08_loop_columns`, `09_events_and_cache`, `10_application_query_settings` (an `Application.bx` with `this.queryOptions` and `this.queryTransformers`, in `app/`), `11_qoq` and `12_qoq_functions` (query of queries statements and functions).
+`01_return_types` (query, array of structs, struct with `columnKey`, errors, `q.col` on each), `02_options_and_result` (`maxRows`, `result`, parameters, aggregates, cache), `03_transformers`, `04_listeners` (`onQueryBuild`, `preQueryExecute`, `postQueryExecute`, `onQueryExecuteError`), `05_query_new_and_arrays`, `06_query_functions`, `07_json_and_loops`, `08_loop_columns`, `09_events_and_cache`, `10_application_query_settings` (an `Application.bx` with `this.queryOptions` and `this.queryTransformers`, in `app/`), `11_qoq` and `12_qoq_functions` (query of queries statements and functions), `13_datasource` (SQLite: return types, parameters, `result` details of selects, updates and inserts, events, error types, caching).
 
 ## Known differences, not compared
 
-- A query of queries reports `recordCount` 0 in `result` and in the transformer metadata, and `result.sql` quotes the bound values (`id = '25'`). MatchBox reports the row count and the plain value.
-- `result` in BoxLang also holds `hashcode`, `columnMetadata`, `cacheProvider`, `cacheTimeout` and `cacheLastAccessTimeout`, and a generated `cacheKey` (`BL_QUERY_<hash>`).
-- `result.columnList` is upper case in MatchBox (a JDBC habit) and as written in BoxLang.
-- `pendingQuery`, `context` and `executedQuery` in event data are empty structs in MatchBox. A listener can change `sql` in `onQueryBuild`, not the bindings or options. A listener that throws in `onQueryBuild`, `preQueryExecute` or `postQueryExecute` does not stop the query in MatchBox; in BoxLang it fails with `Error invoking IInterceptorLambda`.
-- MatchBox's query of queries also runs a scalar subquery in `WHERE` and `LIMIT ... OFFSET` where BoxLang reports an error; code that runs on BoxLang runs the same.
-- A failed statement is an `Application` exception and an unbindable parameter a `database` exception, as in BoxLang; other errors raised inside `queryExecute` keep MatchBox's own types.
+- A query of queries reports `recordCount` 0 in `result` and in the transformer metadata. MatchBox reports the row count.
+- `result.hashcode` and the generated `cacheKey` are built like BoxLang's (Java's `String.hashCode()` of the statement with its values filled in), but BoxLang's hash of the datasource and its statement text can differ, so the numbers are not compared. `cacheTimeout` and `cacheLastAccessTimeout` are numbers of seconds in MatchBox, `java.time.Duration` objects in BoxLang (`createTimeSpan()` also returns seconds in MatchBox and a `Duration` in BoxLang).
+- `columnMetadata` takes its types from what the driver reports; SQLite's come from the declared column types.
+- `pendingQuery`, `context` and `executedQuery` in event data are empty structs in MatchBox. A listener can change `sql` in `onQueryBuild`, not the bindings or options.
+- A scalar subquery in `WHERE` and `LIMIT ... OFFSET` run in MatchBox's query of queries where BoxLang reports an error; code that runs on BoxLang runs the same.
+- A failed statement is a `database` exception (an `Application` exception for a query of queries) and an unbindable parameter a `database` exception, as in BoxLang; other errors raised inside `queryExecute` keep MatchBox's own types.
+- `transaction { }` is not in MatchBox yet; case 13 leaves it out.

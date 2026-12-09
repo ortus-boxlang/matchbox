@@ -1,0 +1,4 @@
+# The datasource the query oracle cases use, the MatchBox side of config/boxlang.json.
+[datasources.queryoracle]
+driver = "sqlite"
+database = "/tmp/matchbox_oracle_query_matchbox.db"
