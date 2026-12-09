@@ -35,6 +35,8 @@ Before preparing or running automated experiments, load `.pi/skills/matchbox-aut
 - `BIF_STATUS.md` — BIF implementation tracking
 - `crates/matchbox-vm/src/cache/` and `crates/matchbox-vm/src/bifs/cache.rs` — the BoxLang-compatible cache
 - `tests/cache_oracle/` — cache scripts with BoxLang's recorded output (`cargo test --test cache_oracle_tests`)
+- `crates/matchbox-vm/src/scheduler/` and `crates/matchbox-vm/src/bifs/scheduler.rs` — the BoxLang-compatible scheduler
+- `tests/scheduler_oracle/` — scheduler scripts with BoxLang's recorded output (`cargo test --test scheduler_oracle_tests`)
 
 ## Adding BIFs
 
@@ -47,6 +49,10 @@ Load the `add-bif` skill. It covers:
 ## Cache
 
 Load the `cache-oracle` skill before changing the cache. BoxLang's recorded output in `tests/cache_oracle/expected` defines the behavior.
+
+## Scheduler
+
+Load the `scheduler-oracle` skill before changing the scheduler. BoxLang's recorded output in `tests/scheduler_oracle/expected` defines the behavior.
 
 ## BoxLang Reference
 
