@@ -90,8 +90,49 @@ impl DatasourceConfig {
     }
 }
 
-/// The driver trait — implement per DB engine.
+/// One connection to a database, checked out of a driver. It is what a transaction pins, and what a
+/// statement with a `timeout` runs on, so the statement can be interrupted from another thread.
+pub trait DbConnection: Send {
+    /// Runs one statement on this connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the driver's message when the statement cannot be prepared or run.
+    fn execute(&mut self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String>;
+
+    /// Gives the driver the statement `timeout` of a call. Returns `true` when the driver applies it
+    /// itself, and `false` when the caller has to enforce it by calling [`DbConnection::canceller`] once
+    /// the time is up. The default leaves it to the caller.
+    fn set_query_timeout(&mut self, _timeout: std::time::Duration) -> bool {
+        false
+    }
+
+    /// A function that interrupts the statement this connection is running, safe to call from any
+    /// thread. It does nothing when the driver cannot interrupt a statement.
+    fn canceller(&self) -> Canceller;
+}
+
+/// Interrupts the statement a connection is running. See [`DbConnection::canceller`].
+pub type Canceller = Box<dyn Fn() + Send + Sync>;
+
+/// The driver trait: implement it per database engine.
 pub trait DbDriver: Send + Sync {
+    /// The driver name, such as `sqlite` or `postgresql`.
     fn name(&self) -> &str;
-    fn execute(&self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String>;
+
+    /// Checks a connection out of the driver. The connection goes back to the pool when it is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no connection can be opened.
+    fn connect(&self) -> Result<Box<dyn DbConnection>, String>;
+
+    /// Runs one statement on a connection of its own.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no connection can be opened or the statement fails.
+    fn execute(&self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
+        self.connect()?.execute(sql, params)
+    }
 }

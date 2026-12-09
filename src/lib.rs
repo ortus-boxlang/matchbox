@@ -2274,7 +2274,7 @@ fn register_datasources_from_config(project_dir: &Path) -> Result<()> {
                 .collect(),
         };
         match matchbox_vm::datasource::drivers::create(&config) {
-            Ok(driver) => matchbox_vm::datasource::registry::register(&name, driver),
+            Ok(driver) => matchbox_vm::datasource::registry::register(&name, driver, config),
             Err(error) if error.starts_with("Unknown datasource driver") => {
                 eprintln!("Warning: datasource '{name}': {error}, skipping.");
             }

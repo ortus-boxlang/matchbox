@@ -1,9 +1,9 @@
 use postgres::types::{ToSql, Type};
-use r2d2::Pool;
+use r2d2::{Pool, PooledConnection};
 use r2d2_postgres::{PostgresConnectionManager, postgres::NoTls};
 
 use crate::datasource::traits::{
-    DatasourceConfig, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue,
+    Canceller, DatasourceConfig, DbConnection, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue,
 };
 
 pub struct PostgresDriver {
@@ -43,11 +43,32 @@ impl DbDriver for PostgresDriver {
         "postgresql"
     }
 
-    fn execute(&self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
-        let mut conn = self
-            .pool
-            .get()
-            .map_err(|e| format!("Failed to get connection: {}", e))?;
+    fn connect(&self) -> Result<Box<dyn DbConnection>, String> {
+        let mut conn = self.pool.get().map_err(|e| format!("Failed to get connection: {}", e))?;
+        let token = conn.cancel_token();
+        Ok(Box::new(PostgresConnection { conn, token }))
+    }
+}
+
+/// A connection checked out of a [`PostgresDriver`] pool. It goes back to the pool when dropped.
+struct PostgresConnection {
+    /// The pooled connection.
+    conn: PooledConnection<PostgresConnectionManager<NoTls>>,
+    /// Asks the server to cancel the statement this connection runs.
+    token: postgres::CancelToken,
+}
+
+impl DbConnection for PostgresConnection {
+    /// Cancels the running statement on the server, which then fails it.
+    fn canceller(&self) -> Canceller {
+        let token = self.token.clone();
+        Box::new(move || {
+            let _ = token.cancel_query(NoTls);
+        })
+    }
+
+    fn execute(&mut self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
+        let conn = &mut self.conn;
 
         // Convert JDBC-style ? placeholders to PostgreSQL $1, $2, ...
         let converted_sql = convert_placeholders(sql);
