@@ -144,7 +144,7 @@ Callbacks (`before`, `after`, `onSuccess`, `onFailure`, `when`), the task body, 
 
 | Step | Contents | Checked against |
 | --- | --- | --- |
-| S3a | `TaskSpec`, `new`, `every`, `delay`, `spacedDelay`, `cron`, the unit setters, flags, name and group checks | oracle cases 01 to 03 (they pass in S5), unit tests |
+| S3a (done) | `TaskSpec`, `new`, `every`, `delay`, `spacedDelay`, `cron` with its gate (`cron_due`, the checkpoint), the unit setters, flags. The name check and the default time zone are the scheduler's and the glue's: the zone is a parameter, so the `iana-time-zone` question waits for S5 | oracle cases 01 to 03 (they pass in S5), unit tests |
 | S3b | the calendar helpers, `everyDayAt` to `everyYearOn`, `on<Weekday>s`, weekdays and weekends, business days | a fixture written by BoxLang's `DateTimeHelper` static functions with a fixed `now` (like the cron fixture), plus fake clock unit tests |
 | S3c | `is_constrained`, `between`, `startOn`, `endOn`, `when` | table of (spec, time) to result, from BoxLang's `isConstrained( at )`, which takes the time |
 | S3d | `plan` (no-overlap spacing, start-time aligned delay, unit normalization) and `next_run` | unit tests with a fake clock; the S5 oracle compares the reported next run within a window |
