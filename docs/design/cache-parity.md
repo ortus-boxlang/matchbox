@@ -253,3 +253,7 @@ Status: C12 and C13 built, C11 planned. Reviewed against BoxLang `development` (
 | C13 | The error suffixes, and the provider methods `isReportingEnabled` and `getCacheService` | Oracle case 29 passes (done). `getObjectStore` returns a Java `IObjectStore`, so it moves to the last task with the other interfaces |
 
 Last, by decision of the project owner: the `java:` interface and stand-in class work (`setQuiet`, the class argument of `registerProvider`).
+
+### Built-in caches (C14)
+
+BoxLang's default configuration gives `bxSessions`, `bxHttpClients`, `bxCodeSnippets` and `bxRegex` their own properties, and a cache declared in `boxlang.json` under one of those names (or `default`) replaces the built-in cache wholesale: a probe with `bxSessions: { maxObjects: 5 }` gave `defaultTimeout` 3600, `resetTimeoutOnAccess` false and the `ConcurrentStore`, none of the built-in's settings. MatchBox does the same (`CacheService::new`, `build_service`). Nothing in MatchBox uses `bxSessions`, `bxHttpClients`, `bxCodeSnippets` or `bxRegex` yet, so they hold nothing; the server keeps its sessions in its own store.

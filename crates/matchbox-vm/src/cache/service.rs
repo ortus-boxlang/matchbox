@@ -26,8 +26,20 @@ impl<T> Locked<T> for Mutex<T> {
 /// Name of the cache `cache()` returns without arguments.
 pub const DEFAULT_CACHE: &str = "default";
 
-/// The caches BoxLang registers at startup besides `default`, used for its own sessions, HTTP clients, code snippets and regexes.
-const INTERNAL_CACHES: [&str; 4] = ["bxSessions", "bxHttpClients", "bxCodeSnippets", "bxRegex"];
+/// The caches BoxLang registers at startup besides `default`, used for its own sessions, HTTP clients, code
+/// snippets and regexes, with the properties BoxLang's default configuration gives them. Everything not
+/// listed is the cache default.
+const INTERNAL_CACHES: [(&str, &[(&str, &str)]); 4] = [
+    ("bxSessions", &[("maxObjects", "100000"), ("resetTimeoutOnAccess", "true"), ("useLastAccessTimeouts", "false")]),
+    ("bxHttpClients", &[("defaultTimeout", "60"), ("defaultLastAccessTimeout", "30")]),
+    ("bxCodeSnippets", &[("maxObjects", "10000"), ("objectStore", "ConcurrentSoftReferenceStore")]),
+    ("bxRegex", &[("maxObjects", "500"), ("objectStore", "ConcurrentSoftReferenceStore")]),
+];
+
+/// True when `name` is `default` or one of BoxLang's internal caches, which a configuration may redefine.
+pub fn is_builtin_cache(name: &str) -> bool {
+    DEFAULT_CACHE.eq_ignore_ascii_case(name) || INTERNAL_CACHES.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+}
 
 /// The provider names `createCache` accepts, in the order `getRegisteredProviders` lists the first.
 const PROVIDERS: [&str; 2] = ["BoxCacheProvider", "BoxCache"];
@@ -53,8 +65,10 @@ impl<V: Clone + Persist> CacheService<V> {
     /// Never in practice: the built-in caches use default properties, which always build.
     pub fn new(free_memory_percent: Option<fn() -> f64>, now: DateTime<Utc>) -> Self {
         let mut service = Self { custom_providers: Vec::new(), caches: Vec::new(), free_memory_percent };
-        for name in std::iter::once(DEFAULT_CACHE).chain(INTERNAL_CACHES) {
-            service.create_default_cache(name, now).expect("default properties always build");
+        service.create_default_cache(DEFAULT_CACHE, now).expect("default properties always build");
+        for (name, properties) in INTERNAL_CACHES {
+            let properties: Vec<(String, String)> = properties.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect();
+            service.create_cache(name, PROVIDERS[0], &properties, now).expect("the built-in properties always build");
         }
         service
     }

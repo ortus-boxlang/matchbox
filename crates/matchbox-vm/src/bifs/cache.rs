@@ -90,10 +90,23 @@ pub fn set_configured_caches(config: &serde_json::Value) -> Result<(), String> {
 /// A cache service with the default caches and the caches the configuration declares. A declared
 /// cache that cannot be created is left out and reported on stderr.
 fn new_service<V: CacheValue>() -> CacheService<V> {
-    let mut service = CacheService::new(free_memory_probe(), Utc::now());
     let definitions = CONFIGURED_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    build_service(&definitions)
+}
+
+/// A cache service with the built-in caches and `definitions`. A definition that has the name of a built-in
+/// cache (`default`, `bxSessions`, ...) replaces it, as in BoxLang: the cache is built from the declared
+/// properties and the cache defaults, and keeps nothing of the built-in's own settings.
+fn build_service<V: CacheValue>(definitions: &[CacheDefinition]) -> CacheService<V> {
+    let mut service = CacheService::new(free_memory_probe(), Utc::now());
     for (name, provider, properties) in definitions {
-        if let Err(message) = service.create_cache_if_absent(&name, &provider, &properties, Utc::now()) {
+        if crate::cache::is_builtin_cache(name) {
+            let builtin = service.registered_caches().into_iter().find(|n| n.eq_ignore_ascii_case(name));
+            if let Some(builtin) = builtin {
+                service.shutdown_cache(&builtin);
+            }
+        }
+        if let Err(message) = service.create_cache_if_absent(name, provider, properties, Utc::now()) {
             eprintln!("The cache [{name}] declared in the configuration could not be created: {message}");
         }
     }
@@ -1529,4 +1542,47 @@ pub fn register_cache_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("systemCacheClear".to_string(), NativeBif { func: system_cache_clear, params: params!["cachename" = Str("all")] });
     bifs.insert("__bxcacheapplicationstart".to_string(), NativeBif::positional(application_start_bif));
     bifs.insert("__bxcacheapplicationend".to_string(), NativeBif::positional(application_end_bif));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cache definition with text properties, as the configuration reader builds them.
+    fn definition(name: &str, properties: &[(&str, &str)]) -> CacheDefinition {
+        (name.to_string(), "BoxCacheProvider".to_string(), properties.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect())
+    }
+
+    /// Oracle case 32: BoxLang's built-in caches have their own properties.
+    #[test]
+    fn built_in_caches_have_boxlangs_properties() {
+        let service = build_service::<Held>(&[]);
+        let max_objects = |name: &str| service.get_cache(name).unwrap().locked().config().int("maxObjects");
+        assert_eq!(max_objects("default"), Some(1000));
+        assert_eq!(max_objects("bxSessions"), Some(100_000));
+        assert_eq!(max_objects("bxRegex"), Some(500));
+        assert_eq!(service.get_cache("bxHttpClients").unwrap().locked().config().int("defaultTimeout"), Some(60));
+        assert_eq!(service.get_cache("bxCodeSnippets").unwrap().locked().config().str("objectStore"), Some("ConcurrentSoftReferenceStore"));
+    }
+
+    /// A configured cache with a built-in name replaces it and keeps none of its settings, as BoxLang does
+    /// (probe of `boxlang.json` with `bxSessions`, `bxRegex` and `default` declared).
+    #[test]
+    fn a_configured_cache_replaces_a_built_in_one() {
+        let service = build_service::<Held>(&[
+            definition("bxSessions", &[("maxObjects", "5")]),
+            definition("bxRegex", &[("defaultTimeout", "11")]),
+            definition("default", &[("maxObjects", "55")]),
+            definition("extra", &[("maxObjects", "7")]),
+        ]);
+        let config = |name: &str| service.get_cache(name).unwrap().locked().config().clone();
+        assert_eq!(config("default").int("maxObjects"), Some(55));
+        assert_eq!(config("bxSessions").int("maxObjects"), Some(5));
+        assert_eq!(config("bxSessions").int("defaultTimeout"), Some(3600), "nothing of the built-in's own properties is kept");
+        assert_eq!(config("bxRegex").int("maxObjects"), Some(1000));
+        assert_eq!(config("bxRegex").str("objectStore"), Some("ConcurrentStore"));
+        assert_eq!(config("bxRegex").int("defaultTimeout"), Some(11));
+        assert_eq!(config("extra").int("maxObjects"), Some(7));
+        assert_eq!(service.registered_caches().len(), 6, "a replaced cache is not registered twice");
+    }
 }
