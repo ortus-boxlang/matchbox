@@ -570,6 +570,9 @@ pub trait BxNativeObject: fmt::Debug {
     fn native_data(&self, _kind: &str) -> Option<*mut std::ffi::c_void> { None }
     /// Text used when the object is converted to a string, `None` for the default debug form.
     fn display_string(&self) -> Option<String> { None }
+    /// The number the object stands for in arithmetic and comparisons (a duration is its days), `None` when it is not
+    /// a number.
+    fn numeric_value(&self) -> Option<f64> { None }
     fn get_property(&self, name: &str) -> BxValue;
     /// Internal opt-in: pure, allocation-free scalar reads; no callbacks, GC
     /// values, interior mutation or VM access. Unknown fields must decline.

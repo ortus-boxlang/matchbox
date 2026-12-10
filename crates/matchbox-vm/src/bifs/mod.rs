@@ -111,6 +111,7 @@ mod jni {
 mod binary;
 pub mod cache;
 pub mod cast;
+pub mod duration;
 pub mod scheduler;
 pub(crate) mod cache_component;
 #[cfg(feature = "bif-datasource")]

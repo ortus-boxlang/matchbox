@@ -16,7 +16,7 @@ pub fn register_math_datetime_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("sqr".to_string(), NativeBif { func: sqr_bif, params: params!["value"] });
     bifs.insert("precisionevaluate".to_string(), NativeBif::positional(precision_evaluate));
     bifs.insert("createtime".to_string(), NativeBif { func: create_time, params: params!["hour" = Int(0), "minute" = Int(0), "second" = Int(0), "millisecond" = Int(0), "timezone"] });
-    bifs.insert("createtimespan".to_string(), NativeBif { func: create_time_span, params: params!["days", "hours", "minutes", "seconds", "milliseconds" = Int(0)] });
+    bifs.insert("createtimespan".to_string(), NativeBif { func: super::duration::create_time_span, params: params!["days", "hours", "minutes", "seconds", "milliseconds" = Int(0)] });
     bifs.insert("datecompare".to_string(), NativeBif { func: date_compare, params: params!["date1", "date2", "datepart"] });
     bifs.insert("dateconvert".to_string(), NativeBif { func: date_convert, params: params!["conversiontype", "date"] });
     bifs.insert("datepart".to_string(), NativeBif { func: date_part, params: params!["datepart", "date", "timezone"] });
@@ -306,24 +306,6 @@ fn create_time(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let tz = args.get(4).map(|v| vm.to_string(*v));
     let dt = datetime_from_parts(1970, 1, 1, hour, minute, second, millis, tz.as_deref())?;
     Ok(BxValue::new_ptr(vm.datetime_new(dt)))
-}
-
-fn create_time_span(_vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 4 {
-        return Err(
-            "createTimeSpan() expects at least 4 arguments: (days, hours, minutes, seconds)"
-                .to_string(),
-        );
-    }
-    let days = args[0].as_number();
-    let hours = args[1].as_number();
-    let minutes = args[2].as_number();
-    let seconds = args[3].as_number();
-    let millis = args.get(4).map(|v| v.as_number()).unwrap_or(0.0);
-    let total_millis =
-        days * 86_400_000.0 + hours * 3_600_000.0 + minutes * 60_000.0 + seconds * 1_000.0 + millis;
-    let total_seconds = total_millis / 1_000.0;
-    Ok(BxValue::new_number(total_seconds))
 }
 
 fn date_compare(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

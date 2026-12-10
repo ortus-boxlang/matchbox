@@ -78,6 +78,10 @@ impl Attributes {
     /// A duration attribute in days, as seconds.
     fn seconds(&self, vm: &dyn BxVM, name: &str) -> Result<Option<i64>, String> {
         let Some(value) = self.get(vm, name) else { return Ok(None) };
+        // A duration (`createTimeSpan()`) is its length, whatever the unit of a plain number.
+        if let Some(duration) = super::duration::of(vm, value) {
+            return Ok(Some(duration.seconds() as i64));
+        }
         let days: f64 = if value.is_number() { value.as_number() } else { vm.to_string(value).trim().parse().map_err(|_| format!("Can't cast [{}] to a double.", vm.to_string(value)))? };
         Ok(Some((days * SECONDS_IN_DAY) as i64))
     }

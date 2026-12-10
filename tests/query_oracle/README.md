@@ -18,6 +18,8 @@ Cases 01 to 12 run `queryExecute` as a query of queries (`dbtype: "query"`), whi
 
 ## Known differences, not compared
 
+- A query of queries reports `recordCount` 0 in `result` and in the transformer metadata. MatchBox reports the row count.
+- `result.hashcode` and the generated `cacheKey` are built like BoxLang's (Java's `String.hashCode()` of the statement with its values filled in), but BoxLang's hash of the datasource and its statement text can differ, so the numbers are not compared. `result.cacheTimeout` and `result.cacheLastAccessTimeout` are durations holding the value the call gave (a zero duration when it gave none). BoxLang 1.21's snapshot always reports a zero duration there, so they are not compared.
 - `result.hashcode` and the generated `cacheKey` are built like BoxLang's (Java's `String.hashCode()` of the statement with its values filled in), but BoxLang's hash of the datasource and its statement text can differ, so the numbers are not compared. `cacheTimeout` and `cacheLastAccessTimeout` are numbers of seconds in MatchBox, `java.time.Duration` objects in BoxLang (`createTimeSpan()` also returns seconds in MatchBox and a `Duration` in BoxLang).
 - `columnMetadata` takes its types from what the driver reports; SQLite's come from the declared column types.
 - `context` in event data is a plain object in MatchBox with no methods (BoxLang passes its execution context); `pendingQuery` and `executedQuery` have the methods BoxLang's have (`getOriginalSql()`, `getSQLWithParamValues()`, `getParameterValues()`, `getCacheKey()`, `getDataSource()`, `getResults()`, `getResultsAsArray()`, `getResultsAsStruct()`, `getRecordCount()`, `getQueryMeta()`, `getGeneratedKey()`).

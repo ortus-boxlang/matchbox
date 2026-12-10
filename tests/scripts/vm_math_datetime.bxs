@@ -57,7 +57,7 @@ if (timeUnits("minute", t) != 30) { throw "createTime minute failed"; }
 // createTimeSpan
 var span = createTimeSpan(1, 2, 30, 0);
 var baseDate = createDate(2025, 1, 1);
-var added = dateAdd("s", span, baseDate);
+var added = dateAdd("s", span.toSeconds(), baseDate);
 var diffSec = dateDiff("s", added, baseDate);
 if (diffSec != -95400) { throw "createTimeSpan failed: diff=" & diffSec; }
 
