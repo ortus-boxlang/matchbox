@@ -1,0 +1,10 @@
+// The caches every runtime starts with, and the properties BoxLang's default configuration gives each.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+p( "names", ts( cacheNames().sort( "text" ) ) );
+for ( n in [ "default", "bxSessions", "bxHttpClients", "bxCodeSnippets", "bxRegex" ] ) {
+	props = cache( n ).getConfig().properties;
+	line = "";
+	for ( key in props.keyArray().sort( "text" ) ) { line &= key & "=" & props[ key ] & " "; }
+	p( n, line );
+}
