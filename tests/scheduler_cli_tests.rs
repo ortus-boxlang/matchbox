@@ -369,6 +369,20 @@ fn persisted_tasks_are_started_when_the_runtime_starts() {
     .unwrap();
     let text = run_script_with_deadline(&dir);
     assert_eq!(text.lines().collect::<Vec<_>>(), vec!["bxschedule", "true", "true"], "{text}");
+    // BoxLang's scheduler service writes its lifecycle to scheduler.log.
+    let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
+    for line in [
+        "+ Starting up Scheduler Service...",
+        "+ Loading persisted schedule tasks from [",
+        "+ Registered scheduler [bxschedule]",
+        "  + Loaded persisted task [t]",
+        "+ Scheduler [bxschedule] started in [",
+        "+ Scheduler Service started in [",
+        "+ Shutting down scheduler [bxschedule]",
+        "+ Scheduler Service shutdown",
+    ] {
+        assert!(log.contains(line), "missing {line:?} in\n{log}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
