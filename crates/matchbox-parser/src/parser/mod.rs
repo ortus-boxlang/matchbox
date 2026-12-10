@@ -865,6 +865,14 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::LeftParen)?;
         let params = self.parse_params()?;
         self.expect(TokenKind::RightParen)?;
+        modifiers.return_type = return_type.clone();
+        // `function f() hint="..." output=false { ... }`: annotations between the parameters and the body.
+        while self.peek_is(TokenKind::Identifier) && self.kind(1) == Some(TokenKind::Equal) {
+            let annotation = self.advance_lexeme().unwrap_or_default();
+            self.pos += 1; // =
+            let value = self.parse_expression()?;
+            modifiers.annotations.push((annotation, Self::annotation_text(&value)));
+        }
 
         let body_start = self.pos;
         let body = if self.peek_is(TokenKind::LeftBrace) {
@@ -884,6 +892,20 @@ impl<'a> Parser<'a> {
         );
         statement.body_span = body_span;
         Ok(statement)
+    }
+
+    /// The text of an annotation value: a string without its quotes, a number or a boolean as it prints.
+    /// Any other expression is kept as `null`, since an annotation is a literal.
+    fn annotation_text(value: &Expression) -> String {
+        match &value.kind {
+            ExpressionKind::Literal(Literal::String(parts)) => parts.iter().map(|part| match part {
+                StringPart::Text(text) => text.clone(),
+                _ => String::new(),
+            }).collect(),
+            ExpressionKind::Literal(Literal::Number(number)) => if number.fract() == 0.0 { format!("{}", *number as i64) } else { number.to_string() },
+            ExpressionKind::Literal(Literal::Boolean(flag)) => flag.to_string(),
+            _ => "null".to_string(),
+        }
     }
 
     /// Parses parameter declarations, returning an error for malformed names or defaults.

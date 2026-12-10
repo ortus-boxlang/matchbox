@@ -1398,6 +1398,22 @@ impl BxVM for VM {
         }
     }
 
+    fn function_info(&self, value: BxValue) -> Option<crate::types::FunctionInfo> {
+        let GcObject::CompiledFunction(function) = self.heap.get_opt(value.as_gc_id()?)? else { return None };
+        let Some(crate::types::Constant::MethodSignatures(signatures)) = function.chunk.constants().last() else { return None };
+        Some(crate::types::FunctionInfo {
+            name: match function.kind {
+                crate::types::FunctionKind::Closure => "Closure".to_string(),
+                crate::types::FunctionKind::Lambda => "Lambda".to_string(),
+                _ => function.name.clone(),
+            },
+            kind: function.kind,
+            access: function.modifiers.access.clone(),
+            is_static: function.modifiers.is_static,
+            signature: signatures.first()?.clone(),
+        })
+    }
+
     fn struct_new(&mut self) -> usize {
         self.heap.alloc(GcObject::Struct(BxStruct {
             final_keys: None,

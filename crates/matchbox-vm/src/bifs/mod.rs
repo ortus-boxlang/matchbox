@@ -2657,6 +2657,9 @@ fn get_metadata_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     if args.len() != 1 {
         return Err("getMetadata() expects exactly 1 argument".to_string());
     }
+    if let Some(info) = vm.function_info(args[0]) {
+        return Ok(function_metadata(vm, info));
+    }
     let metadata = vm.struct_new();
     let class_name = if vm.is_array_value(args[0]) {
         "array".to_string()
@@ -2674,6 +2677,85 @@ fn get_metadata_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     let class_value = BxValue::new_ptr(vm.string_new(class_name));
     vm.struct_set(metadata, "class", class_value);
     Ok(BxValue::new_ptr(metadata))
+}
+
+/// The struct `getMetadata()` returns for a function: `access`, `annotations`, `closure`, `documentation`, `lambda`,
+/// `name`, `nameAsKey`, `output`, `parameters`, `returnType` and `static`, as BoxLang reports them.
+fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionInfo) -> BxValue {
+    let text = |vm: &mut dyn BxVM, value: &str| BxValue::new_ptr(vm.string_new(value.to_string()));
+    let annotations = |vm: &mut dyn BxVM, declared: &[(String, String)]| {
+        let annotations = vm.struct_new();
+        for (name, value) in declared {
+            let value = match value.as_str() {
+                "true" => BxValue::new_bool(true),
+                "false" => BxValue::new_bool(false),
+                other => text(vm, other),
+            };
+            vm.struct_set(annotations, name, value);
+        }
+        BxValue::new_ptr(annotations)
+    };
+    let signature = &info.signature;
+    let metadata = vm.struct_new();
+    let access = text(vm, info.access.as_deref().unwrap_or("public"));
+    vm.struct_set(metadata, "access", access);
+    let declared = annotations(vm, &signature.annotations);
+    vm.struct_set(metadata, "annotations", declared);
+    vm.struct_set(metadata, "closure", BxValue::new_bool(info.kind == crate::types::FunctionKind::Closure));
+    let documentation = BxValue::new_ptr(vm.struct_new());
+    vm.struct_set(metadata, "documentation", documentation);
+    vm.struct_set(metadata, "lambda", BxValue::new_bool(info.kind == crate::types::FunctionKind::Lambda));
+    let name = text(vm, &info.name);
+    vm.struct_set(metadata, "name", name);
+    let name_as_key = text(vm, &info.name);
+    vm.struct_set(metadata, "nameAsKey", name_as_key);
+    // `output` is true unless the function says `output=false`.
+    let output = signature.annotations.iter().find(|(name, _)| name.eq_ignore_ascii_case("output")).map_or(true, |(_, value)| !value.eq_ignore_ascii_case("false"));
+    vm.struct_set(metadata, "output", BxValue::new_bool(output));
+    let parameters = vm.array_new();
+    for (index, (name, type_name, required)) in signature.parameters.iter().enumerate() {
+        let parameter = vm.struct_new();
+        let no_annotations = annotations(vm, &[]);
+        vm.struct_set(parameter, "annotations", no_annotations);
+        let default = match signature.defaults.get(index).and_then(|default| default.as_deref()) {
+            Some(value) => match value.parse::<f64>() {
+                Ok(number) if !value.is_empty() => BxValue::new_whole(number),
+                _ => match value {
+                    "true" => BxValue::new_bool(true),
+                    "false" => BxValue::new_bool(false),
+                    other => text(vm, other),
+                },
+            },
+            None => BxValue::new_null(),
+        };
+        vm.struct_set(parameter, "default", default);
+        let documentation = BxValue::new_ptr(vm.struct_new());
+        vm.struct_set(parameter, "documentation", documentation);
+        let parameter_name = text(vm, name);
+        vm.struct_set(parameter, "name", parameter_name);
+        let parameter_key = text(vm, name);
+        vm.struct_set(parameter, "nameAsKey", parameter_key);
+        vm.struct_set(parameter, "required", BxValue::new_bool(*required));
+        let type_text = if type_name.eq_ignore_ascii_case("any") { "Any".to_string() } else { type_name.clone() };
+        let parameter_type = text(vm, &type_text);
+        vm.struct_set(parameter, "type", parameter_type);
+        vm.array_push(parameters, BxValue::new_ptr(parameter));
+    }
+    vm.struct_set(metadata, "parameters", BxValue::new_ptr(parameters));
+    // BoxLang writes its own return types capitalized and any other one as it was declared; a closure or lambda says `any`.
+    const CAPITALIZED: [&str; 9] = ["any", "array", "boolean", "numeric", "query", "string", "struct", "void", "component"];
+    let return_type = match signature.declared_result.as_deref() {
+        Some(declared) => match CAPITALIZED.iter().find(|known| known.eq_ignore_ascii_case(declared)) {
+            Some(known) => format!("{}{}", known[..1].to_ascii_uppercase(), &known[1..]),
+            None => declared.to_string(),
+        },
+        None if matches!(info.kind, crate::types::FunctionKind::Closure | crate::types::FunctionKind::Lambda) => "any".to_string(),
+        None => "Any".to_string(),
+    };
+    let return_type = text(vm, &return_type);
+    vm.struct_set(metadata, "returnType", return_type);
+    vm.struct_set(metadata, "static", BxValue::new_bool(info.is_static));
+    BxValue::new_ptr(metadata)
 }
 
 fn write_output_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

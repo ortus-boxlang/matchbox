@@ -40,6 +40,11 @@ pub struct FunctionModifiers {
     pub is_static: bool,
     pub is_abstract: bool,
     pub is_final: bool,
+    /// Annotations written after the parameter list, such as `hint="..."` or `output=false`, in source order with
+    /// the value as text. They are what `getMetadata()` reports for the function.
+    pub annotations: Vec<(String, String)>,
+    /// The return type as written (`string function f()`), when there is one.
+    pub return_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
