@@ -2563,6 +2563,7 @@ impl VM {
         } else if let Some(id) = val.as_gc_id() {
             match heap.get(id) {
                 GcObject::String(s) => s.to_string().trim().parse::<f64>().ok(),
+                GcObject::NativeObject(object) => object.borrow().numeric_value(),
                 _ => None,
             }
         } else {

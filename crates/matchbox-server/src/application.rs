@@ -363,11 +363,9 @@ fn render_request(
             .instance_property(listener, "applicationTimeout")
             .filter(|value| !value.is_null())
         {
-            ensure!(
-                timeout.is_number() || timeout.is_int(),
-                "applicationTimeout must be a createTimeSpan() duration"
-            );
-            let seconds = timeout.as_number();
+            let seconds = matchbox_vm::bifs::duration::seconds_of(vm, timeout);
+            ensure!(seconds.is_some(), "applicationTimeout must be a createTimeSpan() duration");
+            let seconds = seconds.unwrap_or(f64::NAN);
             ensure!(
                 seconds.is_finite() && seconds >= 0.0,
                 "applicationTimeout must be a finite nonnegative duration"

@@ -276,13 +276,10 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                     Some(vm.to_string(value))
                 }
             };
+            // A duration (`createTimeSpan()`), or a number of seconds.
             let cache_timeout = {
                 let value = vm.struct_get(opts_id, "cacheTimeout");
-                if value.is_number() {
-                    Some(value.as_number())
-                } else {
-                    None
-                }
+                super::duration::seconds_of(vm, value)
             };
             let cache_provider = {
                 let value = vm.struct_get(opts_id, "cacheProvider");
@@ -294,11 +291,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
             };
             let cache_last_access_timeout = {
                 let value = vm.struct_get(opts_id, "cacheLastAccessTimeout");
-                if value.is_number() {
-                    Some(value.as_number())
-                } else {
-                    None
-                }
+                super::duration::seconds_of(vm, value)
             };
             let transformer = {
                 let value = vm.struct_get(opts_id, "transformer");
@@ -1720,8 +1713,10 @@ pub(crate) fn query_result_metadata(vm: &mut dyn BxVM, details: &crate::datasour
     vm.struct_set(metadata_id, "cacheKey", cache_key);
     // BoxLang leaves the provider unset in the details even when the call names one.
     vm.struct_set(metadata_id, "cacheProvider", BxValue::new_null());
-    vm.struct_set(metadata_id, "cacheTimeout", BxValue::new_number(details.cache_timeout.unwrap_or(0.0)));
-    vm.struct_set(metadata_id, "cacheLastAccessTimeout", BxValue::new_number(details.cache_last_access_timeout.unwrap_or(0.0)));
+    let timeout = super::duration::from_seconds(vm, details.cache_timeout.unwrap_or(0.0)).unwrap_or_else(|_| BxValue::new_number(0.0));
+    vm.struct_set(metadata_id, "cacheTimeout", timeout);
+    let idle = super::duration::from_seconds(vm, details.cache_last_access_timeout.unwrap_or(0.0)).unwrap_or_else(|_| BxValue::new_number(0.0));
+    vm.struct_set(metadata_id, "cacheLastAccessTimeout", idle);
     if let Some(count) = details.update_count {
         vm.struct_set(metadata_id, "updateCount", BxValue::new_number(count as f64));
         let counts = vm.array_new();

@@ -346,7 +346,14 @@ pub(super) fn long_arg(vm: &dyn BxVM, value: Option<&BxValue>) -> Result<Option<
         return Ok(None);
     }
     let cast_error = || format!("Can't cast [{text}] to a long.");
-    let n: f64 = if value.is_number() { value.as_number() } else { text.trim().parse().map_err(|_| cast_error())? };
+    // A duration (`createTimeSpan()`) is its length in seconds.
+    let n: f64 = if value.is_number() {
+        value.as_number()
+    } else if let Some(duration) = super::duration::of(vm, *value) {
+        duration.seconds().trunc()
+    } else {
+        text.trim().parse().map_err(|_| cast_error())?
+    };
     if !n.is_finite() || n.fract() != 0.0 || n.abs() > 9.0e15 {
         return Err(cast_error());
     }
