@@ -303,6 +303,9 @@ pub trait BxVM {
     fn has_pending_exception(&self, _message: &str) -> bool { false }
     /// True when something listens for the event, so a caller can skip building its data.
     fn has_interceptors(&self, _name: &str) -> bool { false }
+    /// Registers a function to call once, when the program ends while other fibers (such as the tasks of a
+    /// running scheduler) are still going, so a host can shut those down. Hosts without fibers ignore it.
+    fn set_main_end_hook(&mut self, _hook: fn(&mut dyn BxVM)) {}
 
     fn get_global_value(&self, _name: &str) -> Option<BxValue> {
         None

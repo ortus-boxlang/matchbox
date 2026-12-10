@@ -313,8 +313,11 @@ impl Application {
         let module_mappings = loaded.mappings(vm)?;
         vm.add_path_mappings(module_mappings.into_iter().map(|m| crate::paths::PathMapping::new(&m.name, m.path, m.external)));
         self.chunk.reconstruct_functions();
-        let result = vm.interpret(self.chunk);
-        let shutdown = loaded.unload(vm);
+        // Modules are loaded and their interceptors are registered: the runtime is up.
+        let started = crate::services::announce_runtime_start(vm).map_err(anyhow::Error::msg);
+        let result = started.and_then(|()| vm.interpret(self.chunk));
+        let ended = crate::services::announce_runtime_shutdown(vm, false).map_err(anyhow::Error::msg);
+        let shutdown = loaded.unload(vm).and(ended);
         match (result, shutdown) {
             (Err(error), _) | (Ok(_), Err(error)) => Err(error),
             (Ok(value), Ok(())) => Ok(value),

@@ -183,10 +183,10 @@ schedulerShutdown( "bxschedule" );
 
 #[test]
 fn bx_schedule_loads_the_tasks_file() {
-    let dir = report_dir("loads", Some(r#"[ { "task": "kept", "scheduler": "bxschedule", "class": "Job", "interval": "3600", "paused": true } ]"#));
+    let dir = report_dir("loads", Some(r#"[ { "task": "kept", "scheduler": "bxschedule", "url": "http://127.0.0.1:1/x", "interval": "3600", "startDate": "2099-01-01", "paused": true } ]"#));
     std::fs::write(
         dir.join("script.bxs"),
-        "class Job { function run() {} }\nbx:schedule action=\"list\" result=\"tasks\";\nprintln( \"loaded \" & tasks.len() & \" \" & tasks[ 1 ].name & \" \" & tasks[ 1 ].disabled );\nschedulerShutdown( \"bxschedule\" );\n",
+        "bx:schedule action=\"list\" result=\"tasks\";\nprintln( \"loaded \" & tasks.len() & \" \" & tasks[ 1 ].name & \" \" & tasks[ 1 ].disabled );\nschedulerShutdown( \"bxschedule\" );\n",
     )
     .unwrap();
     let out = matchbox()
@@ -327,5 +327,84 @@ try { bx:schedule action="create" task="n" path="/tmp" interval="3600"; } catch 
 "#,
     );
     assert!(text.contains("Exactly one of [url] or [class] is required for schedule action [update]"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Runs `matchbox script.bxs` with the config of `dir` and returns what it printed, failing when the
+/// process does not end by itself within 60 seconds (a scheduler that is never shut down holds it).
+fn run_script_with_deadline(dir: &std::path::Path) -> String {
+    let mut child = matchbox()
+        .args(["--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap(), "script.bxs"])
+        .current_dir(dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the process did not end by itself");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+#[test]
+fn persisted_tasks_are_started_when_the_runtime_starts() {
+    let dir = report_dir("startup", None);
+    std::fs::write(dir.join("job.bxs"), "// nothing\n").unwrap();
+    std::fs::write(
+        dir.join("tasks.json"),
+        format!("[ {{ \"task\": \"t\", \"scheduler\": \"bxschedule\", \"path\": \"{}\", \"file\": \"job.bxs\", \"interval\": \"3600\", \"startDate\": \"2099-01-01\" }} ]", dir.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("script.bxs"),
+        "println( schedulerList().toList() );\nprintln( schedulerGet( \"bxschedule\" ).hasStarted() );\nprintln( schedulerGet( \"bxschedule\" ).hasTask( \"t\" ) );\n",
+    )
+    .unwrap();
+    let text = run_script_with_deadline(&dir);
+    assert_eq!(text.lines().collect::<Vec<_>>(), vec!["bxschedule", "true", "true"], "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn without_a_tasks_file_nothing_starts() {
+    let dir = report_dir("nostartup", None);
+    std::fs::write(dir.join("script.bxs"), "println( schedulerList().len() );\n").unwrap();
+    let text = run_script_with_deadline(&dir);
+    assert_eq!(text.trim(), "0", "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_task_added_while_the_program_runs_is_still_possible() {
+    // No tasks file at startup does not mean no scheduling: the tag creates the scheduler on demand.
+    let dir = report_dir("late", None);
+    std::fs::write(
+        dir.join("script.bxs"),
+        "bx:schedule action=\"create\" task=\"late\" url=\"http://127.0.0.1:1/x\" interval=\"3600\" startDate=\"2099-01-01\";\nprintln( schedulerGet( \"bxschedule\" ).hasTask( \"late\" ) );\nschedulerShutdown( \"bxschedule\" );\n",
+    )
+    .unwrap();
+    let text = run_script_with_deadline(&dir);
+    assert_eq!(text.trim(), "true", "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn scheduler_classes_of_the_configuration_are_registered_and_started() {
+    let dir = report_dir("classes", None);
+    std::fs::write(dir.join("MyScheduler.bx"), "class {\n    function configure() {\n        scheduler.setSchedulerName( \"configured\" );\n    }\n}\n").unwrap();
+    std::fs::write(
+        dir.join("cfg.json"),
+        format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"schedulers\": [ \"{}\" ] }} }}", dir.join("tasks.json").display(), dir.join("MyScheduler.bx").display()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("script.bxs"), "println( schedulerList().toList() );\nprintln( schedulerGet( \"configured\" ).hasStarted() );\n").unwrap();
+    let text = run_script_with_deadline(&dir);
+    assert_eq!(text.lines().collect::<Vec<_>>(), vec!["configured", "true"], "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
