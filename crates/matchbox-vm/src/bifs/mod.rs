@@ -304,7 +304,6 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("structupdate".to_string(), NativeBif { func: struct_update_bif, params: params!["struct", "key", "value"] });
     bifs.insert("structdelete".to_string(), NativeBif { func: struct_delete_bif, params: params!["struct", "key"] });
     bifs.insert("structkeyexists".to_string(), NativeBif { func: struct_key_exists_bif, params: params!["struct", "key"] });
-    bifs.insert("registerchangelistener".to_string(), NativeBif::positional(register_change_listener_bif));
     bifs.insert("structget".to_string(), NativeBif { func: struct_get_bif, params: params!["path"] });
     bifs.insert("structkeyarray".to_string(), NativeBif { func: struct_key_array_bif, params: params!["structure"] });
     bifs.insert("structclear".to_string(), NativeBif { func: struct_clear_bif, params: params!["structure"] });
