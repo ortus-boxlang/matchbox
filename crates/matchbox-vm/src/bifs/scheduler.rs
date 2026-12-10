@@ -93,6 +93,32 @@ pub fn tasks_file() -> std::path::PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
+/// Whether the scheduler service has anything to start when the runtime starts: scheduler classes
+/// in `scheduler.schedulers`, or a tasks file with at least one task. A missing, empty or unreadable
+/// file is no work (the loader reports a corrupt file when it reads it).
+pub fn has_startup_work() -> bool {
+    if !settings().schedulers.is_empty() {
+        return true;
+    }
+    std::fs::read_to_string(tasks_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.as_array().map(|tasks| !tasks.is_empty()))
+        .unwrap_or(false)
+}
+
+/// `__bxSchedulerBootPaths()`: the paths of `scheduler.schedulers`, made absolute.
+fn boot_paths(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let array = vm.array_new();
+    for path in settings().schedulers {
+        let path = std::path::PathBuf::from(path);
+        let absolute = std::path::absolute(&path).unwrap_or(path);
+        let value = string(vm, absolute.to_string_lossy().to_string());
+        vm.array_push(array, value);
+    }
+    Ok(BxValue::new_ptr(array))
+}
+
 /// `__bxSchedulerSecurity()`: the key settings for the credentials of persisted tasks: `seed` (empty when
 /// the configuration has none), `algorithm` and `seedFile`, the file the key is kept in otherwise.
 fn security_settings(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
@@ -1623,6 +1649,7 @@ fn scheduler_lifecycle(vm: &mut dyn BxVM, args: &[BxValue], restart: bool) -> Re
 /// Registers the `scheduler*` BIFs.
 pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulernew".to_string(), NativeBif::positional(scheduler_new));
+    bifs.insert("__bxschedulerbootpaths".to_string(), NativeBif::positional(boot_paths));
     bifs.insert("__bxschedulerwait".to_string(), NativeBif::positional(driver_wait));
     bifs.insert("__bxschedulerbegin".to_string(), NativeBif::positional(driver_begin));
     bifs.insert("__bxschedulerend".to_string(), NativeBif::positional(driver_end));

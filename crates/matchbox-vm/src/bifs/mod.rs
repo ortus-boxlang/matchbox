@@ -111,6 +111,7 @@ mod jni {
 mod binary;
 pub mod cache;
 pub mod cast;
+pub mod duration;
 pub mod scheduler;
 pub(crate) mod cache_component;
 #[cfg(feature = "bif-datasource")]
@@ -131,7 +132,7 @@ mod http;
 mod i18n;
 mod java_time_format;
 mod java_time_locale;
-mod json;
+pub(crate) mod json;
 mod list_query_extra;
 mod math_datetime;
 mod net;

@@ -580,6 +580,10 @@ pub struct VM {
     classes_by_file: HashMap<(String, String), BxValue>,
     #[cfg(not(target_os = "espidf"))]
     pub(crate) runtime_services: Option<crate::module_services::Services>,
+    /// The future of the program fiber [`VM::interpret`] started last, to tell when the program ends.
+    main_future: Option<usize>,
+    /// Called once when the program fiber ends while other fibers (a scheduler's tasks) still run.
+    main_end_hook: Option<fn(&mut dyn BxVM)>,
     #[cfg(not(target_os = "espidf"))]
     members: HashMap<String, HashMap<String, members::RegisteredMember>>,
     pub output_buffer: Option<String>,
@@ -1673,6 +1677,7 @@ impl BxVM for VM {
     fn new_interceptor(&mut self, class: &str, properties: BxValue, name: &str, record: Option<BxValue>) -> Result<BxValue, String> { crate::module_services::new_interceptor(self, class, properties, name, record).map_err(|error| error.to_string()) }
     fn register_interceptor_function(&mut self, target: BxValue, states: Vec<String>) -> Result<(), String> { VM::register_interceptor_function(self, target, states) }
     fn has_interceptors(&self, name: &str) -> bool { self.has_interception_state(name) }
+    fn set_main_end_hook(&mut self, hook: fn(&mut dyn BxVM)) { self.main_end_hook = Some(hook); }
     fn has_pending_exception(&self, message: &str) -> bool { self.native_callback_exception.as_ref().is_some_and(|(pending, _)| pending == message) }
     fn announce(&mut self, name: &str, data: BxValue) -> Result<(), String> { VM::announce(self, name, data) }
 
@@ -2570,6 +2575,7 @@ impl VM {
         } else if let Some(id) = val.as_gc_id() {
             match heap.get(id) {
                 GcObject::String(s) => s.to_string().trim().parse::<f64>().ok(),
+                GcObject::NativeObject(object) => object.borrow().numeric_value(),
                 _ => None,
             }
         } else {
@@ -2794,6 +2800,8 @@ impl VM {
             classes_by_file: HashMap::new(),
             #[cfg(not(target_os = "espidf"))]
             runtime_services: None,
+            main_future: None,
+            main_end_hook: None,
             #[cfg(not(target_os = "espidf"))]
             members: HashMap::new(),
             output_buffer: None,
@@ -3818,6 +3826,7 @@ impl VM {
             root_stack: Vec::new(),
         };
 
+        self.main_future = Some(future_id);
         self.fibers.push(fiber);
         let res = self.run_all();
         self.current_fiber_idx = None;
@@ -4360,6 +4369,13 @@ impl VM {
                         let fiber = self.fibers.swap_remove(i);
                         self.settle_future_success(fiber.future_id, result)?;
                         last_result = result;
+                        // The program ended while other fibers still run: tell the host, once.
+                        if Some(fiber.future_id) == self.main_future && !self.fibers.is_empty() {
+                            if let Some(hook) = self.main_end_hook.take() {
+                                self.current_fiber_idx = None;
+                                hook(self);
+                            }
+                        }
                         // No i += 1 here because swap_remove moved another fiber into index i
                     }
                     Ok(None) => {
@@ -4823,7 +4839,7 @@ impl VM {
                     if val.is_number() {
                         fiber.set_local_value(slot as usize, BxValue::new_number(val.as_number() + 1.0), &mut self.heap, &mut self.shapes, &mut self.interner);
                     } else if val.is_int() {
-                        fiber.set_local_value(slot as usize, BxValue::new_int(val.as_int() + 1), &mut self.heap, &mut self.shapes, &mut self.interner);
+                        fiber.set_local_value(slot as usize, BxValue::new_integer(i64::from(val.as_int()) + 1), &mut self.heap, &mut self.shapes, &mut self.interner);
                     } else {
                         flush_ip!();
                         self.throw_error(fiber_idx, "Increment operand must be a number")?;
@@ -4875,7 +4891,7 @@ impl VM {
                     let offset = next_word!();
                     let val = fiber.local_value(slot as usize, &self.heap, &self.shapes, &self.interner);
                     let next_val = if val.is_int() {
-                        BxValue::new_int(val.as_int() + 1)
+                        BxValue::new_integer(i64::from(val.as_int()) + 1)
                     } else if val.is_number() {
                         BxValue::new_number(val.as_number() + 1.0)
                     } else {
@@ -5356,9 +5372,8 @@ impl VM {
                 op::ADD_INT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    self.fibers[fiber_idx].stack.push(BxValue::new_int(
-                        a.as_number() as i32 + b.as_number() as i32,
-                    ));
+                    // A sum that outgrows an int carries on as a number, as in BoxLang.
+                    self.fibers[fiber_idx].stack.push(BxValue::new_whole(a.as_number() + b.as_number()));
                 }
                 op::ADD_FLOAT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
@@ -5443,11 +5458,8 @@ impl VM {
                 op::SUB_INT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    let result = self.numeric_value(a).unwrap_or(f64::NAN) as i32
-                        - self.numeric_value(b).unwrap_or(f64::NAN) as i32;
-                    self.fibers[fiber_idx]
-                        .stack
-                        .push(BxValue::new_int(result));
+                    let result = self.numeric_value(a).unwrap_or(f64::NAN) - self.numeric_value(b).unwrap_or(f64::NAN);
+                    self.fibers[fiber_idx].stack.push(BxValue::new_whole(result));
                 }
                 op::SUB_FLOAT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
@@ -5495,11 +5507,8 @@ impl VM {
                 op::MUL_INT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    let result = self.numeric_value(a).unwrap_or(f64::NAN) as i32
-                        * self.numeric_value(b).unwrap_or(f64::NAN) as i32;
-                    self.fibers[fiber_idx]
-                        .stack
-                        .push(BxValue::new_int(result));
+                    let result = self.numeric_value(a).unwrap_or(f64::NAN) * self.numeric_value(b).unwrap_or(f64::NAN);
+                    self.fibers[fiber_idx].stack.push(BxValue::new_whole(result));
                 }
                 op::MUL_FLOAT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
@@ -6140,7 +6149,7 @@ impl VM {
                     } else if val.is_int() {
                         self.fibers[fiber_idx]
                             .stack
-                            .push(BxValue::new_int(val.as_int() + 1));
+                            .push(BxValue::new_integer(i64::from(val.as_int()) + 1));
                     } else {
                         flush_ip!();
                         self.throw_error(fiber_idx, "Increment operand must be a number")?;
@@ -6157,7 +6166,7 @@ impl VM {
                     } else if val.is_int() {
                         self.fibers[fiber_idx]
                             .stack
-                            .push(BxValue::new_int(val.as_int() - 1));
+                            .push(BxValue::new_integer(i64::from(val.as_int()) - 1));
                     } else {
                         flush_ip!();
                         self.throw_error(fiber_idx, "Decrement operand must be a number")?;

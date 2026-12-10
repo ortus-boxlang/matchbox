@@ -76,9 +76,9 @@ impl Settings {
             .instance_property(listener, "sessionTimeout")
             .filter(|v| !v.is_null())
         {
-            let seconds = value.as_number();
+            let seconds = matchbox_vm::bifs::duration::seconds_of(vm, value).unwrap_or(f64::NAN);
             anyhow::ensure!(
-                (value.is_number() || value.is_int()) && seconds.is_finite() && seconds >= 0.0,
+                seconds.is_finite() && seconds >= 0.0,
                 "sessionTimeout must be a nonnegative createTimeSpan duration"
             );
             result.timeout = if seconds == 0.0 {
@@ -114,8 +114,7 @@ impl Settings {
             cookie.expires = result.cookie.expires.clone();
             let timeout = vm.struct_get(id, "timeout");
             if !timeout.is_null() {
-                if timeout.is_number() || timeout.is_int() {
-                    let seconds = timeout.as_number();
+                if let Some(seconds) = matchbox_vm::bifs::duration::seconds_of(vm, timeout) {
                     anyhow::ensure!(
                         seconds.is_finite() && seconds >= 0.0,
                         "Invalid sessionCookie timeout"

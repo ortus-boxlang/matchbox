@@ -1,0 +1,18 @@
+// createTimeSpan returns a java.time.Duration: days as a number, an ISO string, and its methods.
+function p( label, value ) { try { println( label & " = " & value ); } catch( any e ) { println( label & " ERR " & e.type ); } }
+t = createTimeSpan( 1, 2, 3, 4 );
+p( "print", t ); p( "isNumeric", isNumeric( t ) ); p( "isObject", isObject( t ) ); p( "isSimpleValue", isSimpleValue( t ) );
+p( "plus 1", t + 1 ); p( "times 2", t * 2 ); p( "gt 0", t > 0 ); p( "lt 2", t < 2 ); p( "equals days", t == 1.085463 );
+p( "toSeconds", t.toSeconds() ); p( "toMillis", t.toMillis() ); p( "toMinutes", t.toMinutes() ); p( "toHours", t.toHours() ); p( "toDays", t.toDays() );
+p( "getSeconds", t.getSeconds() ); p( "getNano", t.getNano() ); p( "isZero", t.isZero() ); p( "isNegative", t.isNegative() );
+p( "toString", t.toString() );
+p( "zero", createTimeSpan( 0, 0, 0, 0 ) ); p( "zero iso", createTimeSpan( 0, 0, 0, 0 ).toString() ); p( "zero isZero", createTimeSpan( 0, 0, 0, 0 ).isZero() );
+p( "one minute", createTimeSpan( 0, 0, 1, 0 ) ); p( "one minute iso", createTimeSpan( 0, 0, 1, 0 ).toString() );
+p( "fraction days", createTimeSpan( 0.5, 0, 0, 0 ) ); p( "one day", createTimeSpan( 1, 0, 0, 0 ) ); p( "negative print", createTimeSpan( 0, -1, 0, 0 ) ); p( "tiny", createTimeSpan( 0, 0, 0, 1 ) ); p( "fraction iso", createTimeSpan( 0.5, 0, 0, 0 ).toString() );
+p( "seconds fraction", createTimeSpan( 0, 0, 0, 0.5 ).toString() ); p( "millis", createTimeSpan( 0, 0, 0, 0, 1500 ).toString() );
+p( "negative", createTimeSpan( 0, -1, 0, 0 ).toString() ); p( "negative numeric", createTimeSpan( 0, -1, 0, 0 ) + 0 );
+p( "plus duration", t.plus( createTimeSpan( 0, 0, 0, 56 ) ).toString() ); p( "string args", createTimeSpan( "1", "2", "3", "4" ).toString() ); p( "abs", createTimeSpan( 0, -1, 0, 0 ).abs().toString() ); p( "minus duration", t.minus( createTimeSpan( 1, 0, 0, 0 ) ).toString() );
+p( "multipliedBy", createTimeSpan( 0, 1, 0, 0 ).multipliedBy( 3 ).toString() ); p( "negated", createTimeSpan( 0, 1, 0, 0 ).negated().toString() );
+p( "compareTo", createTimeSpan( 0, 1, 0, 0 ).compareTo( createTimeSpan( 0, 2, 0, 0 ) ) ); p( "equals", createTimeSpan( 0, 1, 0, 0 ).equals( createTimeSpan( 0, 0, 60, 0 ) ) );
+p( "compat equality", createTimeSpan( 0, 0, 0, 60 ) == createTimeSpan( 0, 0, 1, 0 ) );
+p( "too few args", ( function() { try { createTimeSpan( 1, 2, 3 ); return "ran"; } catch( any e ) { return "threw"; } } )() );

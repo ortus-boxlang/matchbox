@@ -1,0 +1,27 @@
+// integers that outgrow 32 bits carry on exactly, in literals, variables, increments and hot loops.
+function p( label, value ) { println( label & " = " & value ); }
+p( "literal add", 2147483647 + 1 );
+p( "literal sub", -2147483648 - 1 );
+p( "literal mul", 65536 * 65536 );
+p( "literal mul big", 3037000500 * 3037000500 > 9e18 );
+function add( a, b ) { return a + b; }
+function mul( a, b ) { return a * b; }
+function sub( a, b ) { return a - b; }
+p( "var add", add( 2147483647, 1 ) );
+p( "var sub", sub( -2147483648, 1 ) );
+p( "var mul", mul( 46341, 46341 ) );
+x = 2147483647; x++; p( "increment", x );
+y = -2147483648; y--; p( "decrement", y );
+z = 2147483647; z += 5; p( "plus equals", z );
+total = 2147483000;
+for ( i = 1; i <= 5000; i++ ) { total = total + 1; }
+p( "hot loop add", total );
+counter = 2147483000;
+for ( i = 1; i <= 5000; i++ ) { counter++; }
+p( "hot loop increment", counter );
+acc = 1;
+for ( i = 1; i <= 40; i++ ) { acc = acc * 2; }
+p( "doubling", acc );
+p( "factorial 20", ( function() { var f = 1; for ( var n = 2; n <= 20; n++ ) { f = f * n; } return f; } )() );
+p( "negative", -2147483647 - 10 );
+p( "within int", 2147483646 + 1 );

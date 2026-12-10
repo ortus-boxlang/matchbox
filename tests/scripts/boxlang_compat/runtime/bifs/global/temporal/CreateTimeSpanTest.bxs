@@ -1,16 +1,17 @@
 // boxlang_compat: ortus/boxlang/runtime/bifs/global/temporal/CreateTimeSpanTest.java
+// The Java test compares Duration objects; here they are compared by the seconds or milliseconds they hold.
 
 // testCreateTimeSpanEmpty
 result = createTimespan( 0, 0, 0, 0, 0 );
-assert result == 0 : "testCreateTimeSpanEmpty millis";
+assert result.toSeconds() == 0 : "testCreateTimeSpanEmpty millis";
 
 // testCreateTimeSpanHours
 result = createTimespan( 0, 1, 0, 0, 0 );
-assert result == 3600 : "testCreateTimeSpanHours";
+assert result.toSeconds() == 3600 : "testCreateTimeSpanHours";
 
 // testCreateTimeSpanMulti
 result = createTimespan( 365, 1, 2, 3, 4 );
-assert result == 31539723.004 : "testCreateTimeSpanMulti";
+assert result.toMillis() == 31539723004 : "testCreateTimeSpanMulti";
 
 // testCreateTimeSpanErro
 threw = false;
@@ -22,10 +23,10 @@ try {
 assert threw : "testCreateTimeSpanErro";
 
 // testCreateTimeSpanDecimals
-assert createTimespan( 0.5, 0, 0, 0 ) == 43200 : "testCreateTimeSpanDecimals days";
-assert createTimespan( 0, 0.5, 0, 0 ) == 1800 : "testCreateTimeSpanDecimals hours";
-assert createTimespan( 0, 0, 0.5, 0 ) == 30 : "testCreateTimeSpanDecimals minutes";
-assert createTimespan( 0, 0, 0, 0.5 ) == 0.5 : "testCreateTimeSpanDecimals seconds";
+assert createTimespan( 0.5, 0, 0, 0 ).toSeconds() == 43200 : "testCreateTimeSpanDecimals days";
+assert createTimespan( 0, 0.5, 0, 0 ).toSeconds() == 1800 : "testCreateTimeSpanDecimals hours";
+assert createTimespan( 0, 0, 0.5, 0 ).toSeconds() == 30 : "testCreateTimeSpanDecimals minutes";
+assert createTimespan( 0, 0, 0, 0.5 ).toMillis() == 500 : "testCreateTimeSpanDecimals seconds";
 
 // testMathGeneratedBigDecimals
 SessionTimeoutSeconds = 1800;
@@ -47,4 +48,4 @@ result = CreateTimeSpan(
     timeouts.SessionTimeoutMinutes,
     timeouts.SessionTimeoutSeconds
 );
-assert result == 1800 : "testMathGeneratedBigDecimals";
+assert result.toSeconds() == 1800 : "testMathGeneratedBigDecimals";

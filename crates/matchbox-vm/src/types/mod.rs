@@ -61,6 +61,45 @@ impl BxValue {
         Self(Self::tag(Self::TAG_INT, (i as u32) as u64))
     }
 
+    /// An integer result: an `int` when it fits in 32 bits, and a number otherwise, so arithmetic that
+    /// outgrows an `int` carries on in floating point (exact up to 2^53) instead of overflowing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use matchbox_vm::types::BxValue;
+    /// assert!(BxValue::new_integer(2147483647).is_int());
+    /// let big = BxValue::new_integer(2147483648);
+    /// assert!(!big.is_int() && big.as_number() == 2147483648.0);
+    /// ```
+    #[inline]
+    pub fn new_integer(i: i64) -> Self {
+        match i32::try_from(i) {
+            Ok(small) => Self::new_int(small),
+            Err(_) => Self::new_number(i as f64),
+        }
+    }
+
+    /// The result of arithmetic on two integers computed in floating point: an `int` when it is whole and fits
+    /// in 32 bits, and a number otherwise.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use matchbox_vm::types::BxValue;
+    /// assert!(BxValue::new_whole(6.0).is_int());
+    /// assert!(!BxValue::new_whole(4294967296.0).is_int());
+    /// assert!(!BxValue::new_whole(0.5).is_int());
+    /// ```
+    #[inline]
+    pub fn new_whole(n: f64) -> Self {
+        if n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) {
+            Self::new_int(n as i32)
+        } else {
+            Self::new_number(n)
+        }
+    }
+
     #[inline]
     pub fn new_bool(b: bool) -> Self {
         Self(Self::tag(Self::TAG_BOOL, b as u64))
@@ -303,6 +342,9 @@ pub trait BxVM {
     fn has_pending_exception(&self, _message: &str) -> bool { false }
     /// True when something listens for the event, so a caller can skip building its data.
     fn has_interceptors(&self, _name: &str) -> bool { false }
+    /// Registers a function to call once, when the program ends while other fibers (such as the tasks of a
+    /// running scheduler) are still going, so a host can shut those down. Hosts without fibers ignore it.
+    fn set_main_end_hook(&mut self, _hook: fn(&mut dyn BxVM)) {}
 
     fn get_global_value(&self, _name: &str) -> Option<BxValue> {
         None
@@ -528,6 +570,9 @@ pub trait BxNativeObject: fmt::Debug {
     fn native_data(&self, _kind: &str) -> Option<*mut std::ffi::c_void> { None }
     /// Text used when the object is converted to a string, `None` for the default debug form.
     fn display_string(&self) -> Option<String> { None }
+    /// The number the object stands for in arithmetic and comparisons (a duration is its days), `None` when it is not
+    /// a number.
+    fn numeric_value(&self) -> Option<f64> { None }
     fn get_property(&self, name: &str) -> BxValue;
     /// Internal opt-in: pure, allocation-free scalar reads; no callbacks, GC
     /// values, interior mutation or VM access. Unknown fields must decline.

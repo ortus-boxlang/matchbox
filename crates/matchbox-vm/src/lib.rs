@@ -14,6 +14,7 @@ pub mod vm;
 pub mod plugins;
 pub mod resources;
 pub mod scheduler;
+pub mod services;
 #[cfg(not(target_os = "espidf"))]
 pub mod bundle;
 #[cfg(not(target_os = "espidf"))]
