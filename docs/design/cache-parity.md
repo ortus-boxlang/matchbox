@@ -265,3 +265,13 @@ BoxLang's default configuration gives `bxSessions`, `bxHttpClients`, `bxCodeSnip
 - A whole number is hashed as an `Integer` whatever its type in MatchBox, which holds every number as a decimal. A script that passes the decimal `2.0` gets the Integer key here and another key on BoxLang.
 - BoxLang caches an internal `ExecutedQuery`, so `isQuery( cache().get( key ).get() )` is false there and true here. Not compared.
 - A key that holds something other than a query fails with `ClassCastException` on BoxLang. MatchBox fails with a clear message. Not compared.
+
+### Where each host starts and ends the services (C15)
+
+The service layer (`matchbox_vm::services`) is per thread, and `CacheService::on_shutdown` removes every cache, so the host that ends the services must be the one that ends the process:
+
+| Host | Starts and ends the services | Notes |
+| --- | --- | --- |
+| Command line, native bundles, native runner | Yes, on the main thread, around the program | The runner's plain bytecode path did not before. |
+| Web server | Yes, on the scheduler service thread, when the server stops | The caches are shared by every worker VM, so this thread must not end the services early. It did when it had no work, which removed every cache at startup: `cache()` failed on every request. A test starts the real server (`tests/server_cache.rs`). Listeners registered in request VMs do not hear the shutdown events, which are announced on the scheduler's own VM. |
+| AWS Lambda, ESP32, WebAssembly | No | There is no moment at which the process ends and still runs code (the platform freezes or kills it), so shutdown events cannot be announced there. |

@@ -78,6 +78,10 @@ Every case runs with the working directory `tests/cache_oracle/config`. Its `mat
 
 `queryExecute` stores cached results through `query_cache_*` in `bifs/cache.rs` (called from `bifs/datasource.rs`), so a cached query is an entry of the default cache or of the cache `cacheProvider` names. The default key is BoxLang's `BL_QUERY_` plus decimal hashes with no separator (`default_cache_key`); decode a key from BoxLang's output before changing it. A query is `PortableValue::Query` when the cache holds copies. Cases read the result details with `result: "r"`, because `getMetadata( query )` is not supported. Never pass a plain number as `cacheTimeout` to BoxLang: use `createTimeSpan()`.
 
+## Shutting the services down
+
+`CacheService::on_shutdown` removes every cache, so whatever calls `services::shutdown` must be the end of the process. The server's scheduler thread calls it only after `SchedulerHost::stop`: calling it earlier removed every shared cache (case `tests/server_cache.rs`). Test a change to a host by starting the real binary, not only in-process.
+
 ## Application caches in the runners
 
 The CLI wrapper and the server call `application_start`. The Lambda runner calls it per invocation after `share_caches_between_vms()` (each invocation is a new VM), the ESP32 runner once in `run_application_start`. A runner needs `this.name` for the caches to exist.
