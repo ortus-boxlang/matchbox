@@ -1,0 +1,9 @@
+// Error texts that end in a list of what exists, and the provider's service and reporting methods.
+function p( label, value ) { println( label & " = " & value ); }
+svc = cacheService();
+try { svc.getCache( "no_such_cache_29" ); } catch ( any e ) { p( "getCache", reReplace( e.message, "Valid caches are: .*$", "Valid caches are: <list>" ) ); }
+try { svc.createCache( "c29", "NoSuchProvider", {} ); } catch ( any e ) { p( "createCache", e.message ); }
+c = svc.createCache( "c29ok", "BoxCacheProvider", { reapFrequency: 3600 } );
+p( "isReportingEnabled", c.isReportingEnabled() );
+p( "getCacheService has the cache", c.getCacheService().hasCache( "c29ok" ) );
+p( "getCacheService default", c.getCacheService().getDefaultCache().getName() );

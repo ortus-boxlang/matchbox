@@ -1,0 +1,5 @@
+getCache = Cache [no_such_cache_29] does not exist. Valid caches are: <list>
+createCache = No cache provider with the name [NoSuchProvider] is registered. Available providers are: [BoxCacheProvider]
+isReportingEnabled = true
+getCacheService has the cache = true
+getCacheService default = default

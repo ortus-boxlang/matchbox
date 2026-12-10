@@ -929,6 +929,9 @@ impl<V: CacheValue> CacheObject<V> {
                 Ok(object(vm, CacheObject::<V> { cache }))
             }
             "isenabled" => Ok(BxValue::new_bool(cache.locked().is_enabled())),
+            // BoxCacheProvider switches reporting on when it is configured, and nothing switches it off.
+            "isreportingenabled" => Ok(BxValue::new_bool(true)),
+            "getcacheservice" => Ok(object(vm, ServiceObject::<V>(PhantomData))),
             "getsize" => {
                 let n = cache.locked().size(first_filter.as_ref());
                 Ok(int(n))
@@ -1462,13 +1465,68 @@ fn cache_service(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String
     })
 }
 
-/// Registers the five BoxLang cache BIFs.
+/// The values `systemCacheClear()` accepts, in BoxLang's spelling. Most name a JVM structure that MatchBox
+/// does not have (class resolvers, compiled pages, method handles): BoxLang accepts those names too, and
+/// they clear nothing here.
+const SYSTEM_CACHES: [&str; 17] = [
+    "all", "applicationdescriptor", "cfc", "class", "classfiles", "codesnippets", "component", "ct", "customtag", "function", "http",
+    "methodhandle", "object", "page", "query", "tag", "template",
+];
+
+/// The key prefix of a cached query, which `systemCacheClear( "query" )` removes.
+pub(crate) const QUERY_CACHE_PREFIX: &str = "BL_QUERY_";
+
+/// `systemCacheClear( cacheName = "all" )`: clears system level caches. Of BoxLang's list, `query` removes
+/// the keys of cached queries from the default cache, `object` and `template` empty the default cache, and
+/// `codesnippets` and `http` empty the internal cache of that name. The other names are accepted and clear nothing.
+///
+/// # Errors
+///
+/// A `BoxValidationException` for a name that is not in the list.
+fn system_cache_clear(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().filter(|a| !a.is_null()).map_or_else(|| "all".to_string(), |a| vm.to_string(*a)).to_lowercase();
+    if !SYSTEM_CACHES.contains(&name.as_str()) {
+        let message = format!(
+            "Input [cacheName] for component [systemCacheClear] must be one of the following values: {}",
+            SYSTEM_CACHES.join(", ")
+        );
+        return Err(typed_error(vm, "BoxValidationException", message));
+    }
+    if shared() { system_cache_clear_of::<PortableValue>(vm, &name)? } else { system_cache_clear_of::<Held>(vm, &name)? }
+    Ok(BxValue::new_null())
+}
+
+/// [`system_cache_clear`] for one value mode, with the name already checked and lower case.
+fn system_cache_clear_of<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result<(), String> {
+    let all = name == "all";
+    let svc = V::service();
+    let default = svc.locked().default_cache();
+    if all || name == "query" {
+        let filter = KeyFilter::wildcard(&format!("{QUERY_CACHE_PREFIX}*"), true)?;
+        default.locked().clear_all(Some(&filter))?;
+    }
+    if all || name == "object" || name == "template" {
+        default.locked().clear_all(None)?;
+    }
+    for (kind, cache_name) in [("http", "bxHttpClients"), ("codesnippets", "bxCodeSnippets")] {
+        if all || name == kind {
+            let cache = svc.locked().get_cache(cache_name).ok();
+            if let Some(cache) = cache {
+                cache.locked().clear_all(None)?;
+            }
+        }
+    }
+    announce_all_events::<V>(vm)
+}
+
+/// Registers the BoxLang cache BIFs.
 pub fn register_cache_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("cache".to_string(), NativeBif { func: cache, params: params!["cachename" = Str("default")] });
     bifs.insert("cacheFilter".to_string(), NativeBif { func: cache_filter, params: params!["filter", "useregex" = Bool(false)] });
     bifs.insert("cacheNames".to_string(), NativeBif { func: cache_names, params: params![] });
     bifs.insert("cacheProviders".to_string(), NativeBif { func: cache_providers, params: params![] });
     bifs.insert("cacheService".to_string(), NativeBif { func: cache_service, params: params![] });
+    bifs.insert("systemCacheClear".to_string(), NativeBif { func: system_cache_clear, params: params!["cachename" = Str("all")] });
     bifs.insert("__bxcacheapplicationstart".to_string(), NativeBif::positional(application_start_bif));
     bifs.insert("__bxcacheapplicationend".to_string(), NativeBif::positional(application_end_bif));
 }

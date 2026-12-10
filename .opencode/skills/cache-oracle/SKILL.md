@@ -70,6 +70,10 @@ Every case runs with the working directory `tests/cache_oracle/config`. Its `mat
 
 `cacheService()` mirrors `ortus.boxlang.runtime.services.CacheService`. Read that class first when a method or event is missing: the methods and the events they announce are in the same file. `cache/service.rs` holds the registry (caches, and the custom providers `registerProvider` adds); the glue in `bifs/cache.rs` (`ServiceObject::dispatch`) announces the events. BoxLang takes a JVM class in `registerProvider`; MatchBox takes the name of a core provider, so that path has no oracle case and is covered by Rust unit tests. `replaceCache( name, cache )` registers the new cache under its own name. A script gets a cache it can register again by calling `shutdownCache` and then `setName()` on the object it kept. `service_shutdown` (called by the CLI after the script) announces `beforeCacheServiceShutdown` and `afterCacheServiceShutdown`; `afterCacheServiceStartup` is not announced because no script can hear it on BoxLang either. A shutdown prints in an order BoxLang does not fix (a parallel stream), so a case only listens to the two service events.
 
+## systemCacheClear and BoxLang bugs found
+
+`systemCacheClear()` is in `bifs/cache.rs` (`SYSTEM_CACHES`, `system_cache_clear_of`). BoxLang validates the name with a set, so its error lists the values in hash order: a case strips the list. When BoxLang looks wrong, report it and do not copy it. Known: `queryExecute` with a plain number as `cacheTimeout` throws a `ClassCastException` (the option is cast straight to `Duration`, while the BIF's doc says "timespan|seconds"). Cases use `createTimeSpan()`.
+
 ## Application caches in the runners
 
 The CLI wrapper and the server call `application_start`. The Lambda runner calls it per invocation after `share_caches_between_vms()` (each invocation is a new VM), the ESP32 runner once in `run_application_start`. A runner needs `this.name` for the caches to exist.
