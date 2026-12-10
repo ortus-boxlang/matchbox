@@ -1,0 +1,48 @@
+// bx:dbInfo on SQLite: tables, columns, indexes, keys and the errors, in the shape of the sqlite-jdbc metadata.
+function p( label, value ) { println( label & " = " & value ); }
+function show( label, q, cols ) {
+	p( label & " rows", q.recordCount );
+	for ( r in q ) { var parts = []; for ( c in cols.listToArray() ) { parts.append( c & "=" & ( isNull( r[ c ] ) ? "NULL" : r[ c ] ) ); } println( "  " & parts.toList( " | " ) ); }
+}
+o = { datasource: "queryoracle" };
+for ( t in [ "dbi_ty", "dbi_child", "dbi_parent", "dbi_ai" ] ) { queryExecute( "DROP TABLE IF EXISTS " & t, [], o ); }
+queryExecute( "DROP VIEW IF EXISTS dbi_view", [], o );
+queryExecute( "CREATE TABLE dbi_parent ( id INTEGER PRIMARY KEY, name VARCHAR(50) NOT NULL, score REAL, a TEXT, b TEXT )", [], o );
+queryExecute( "CREATE TABLE dbi_child ( cid INTEGER, k2 INTEGER, pid INTEGER NOT NULL REFERENCES dbi_parent(id) ON DELETE CASCADE ON UPDATE SET NULL, PRIMARY KEY ( cid, k2 ) )", [], o );
+queryExecute( "CREATE TABLE dbi_ty ( a BIGINT, b TINYINT, c SMALLINT, d DOUBLE, e FLOAT, f NUMERIC(10,2), g DECIMAL(8,3), h BOOLEAN, i DATE, j DATETIME, k TIMESTAMP, l BLOB, m CLOB, n CHAR(3), o NVARCHAR(20), p TEXT, q NUMBER, r , s VARBINARY, t TIME, u INT, v MEDIUMINT, w REAL, x BIT, y JSON, z XYZ )", [], o );
+queryExecute( "CREATE TABLE dbi_ai ( id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT )", [], o );
+queryExecute( "CREATE INDEX dbi_z_idx ON dbi_parent ( b )", [], o );
+queryExecute( "CREATE UNIQUE INDEX dbi_a_idx ON dbi_parent ( a, b )", [], o );
+queryExecute( "CREATE INDEX dbi_m_idx ON dbi_parent ( b DESC )", [], o );
+queryExecute( "CREATE VIEW dbi_view AS SELECT id, name FROM dbi_parent", [], o );
+bx:dbInfo type="tables" name="t1" datasource="queryoracle" pattern="dbi_%"; p( "tables columns", t1.columnList );
+show( "tables", t1, "TABLE_NAME,TABLE_TYPE,TABLE_CAT,REMARKS" );
+bx:dbInfo type="tables" name="t2" datasource="queryoracle" pattern="DBI_P%"; show( "pattern ignores case", t2, "TABLE_NAME" );
+bx:dbInfo type="tables" name="t3" datasource="queryoracle" pattern="dbi_%" filter="VIEW"; show( "filter VIEW", t3, "TABLE_NAME,TABLE_TYPE" );
+bx:dbInfo type="tables" name="t4" datasource="queryoracle" pattern="dbi_%" filter="TABLE"; p( "filter TABLE", t4.recordCount );
+bx:dbInfo type="tables" name="t5" datasource="queryoracle" pattern="dbi_p_rent"; p( "underscore", t5.recordCount );
+bx:dbInfo type="tables" name="t6" datasource="queryoracle" pattern="no_such_%"; p( "none", t6.recordCount );
+bx:dbInfo type="columns" name="c1" table="dbi_parent" datasource="queryoracle"; p( "columns columns", c1.columnList );
+show( "columns", c1, "COLUMN_NAME,DATA_TYPE,TYPE_NAME,COLUMN_SIZE,DECIMAL_DIGITS,NULLABLE,IS_NULLABLE,ORDINAL_POSITION,IS_PRIMARYKEY,IS_FOREIGNKEY" );
+bx:dbInfo type="columns" name="c2" table="dbi_child" datasource="queryoracle"; show( "keys", c2, "COLUMN_NAME,IS_PRIMARYKEY,IS_FOREIGNKEY,REFERENCED_PRIMARYKEY,REFERENCED_PRIMARYKEY_TABLE,NULLABLE" );
+bx:dbInfo type="columns" name="c3" table="dbi_ty" datasource="queryoracle"; show( "types", c3, "COLUMN_NAME,DATA_TYPE,TYPE_NAME,COLUMN_SIZE,DECIMAL_DIGITS" );
+bx:dbInfo type="columns" name="c4" table="dbi_ai" datasource="queryoracle"; show( "autoincrement", c4, "COLUMN_NAME,IS_AUTOINCREMENT,IS_PRIMARYKEY" );
+bx:dbInfo type="columns" name="c5" table="DBI_PARENT" datasource="queryoracle"; p( "table name ignores case", c5.recordCount );
+bx:dbInfo type="columns" name="c6" table="dbi_p%" datasource="queryoracle"; p( "table pattern", c6.recordCount );
+bx:dbInfo type="index" name="i1" table="dbi_parent" datasource="queryoracle"; p( "index columns", i1.columnList );
+show( "index", i1, "INDEX_NAME,COLUMN_NAME,NON_UNIQUE,ORDINAL_POSITION,TYPE,ASC_OR_DESC,CARDINALITY,PAGES" );
+bx:dbInfo type="index" name="i2" table="dbi_child" datasource="queryoracle"; show( "composite key index", i2, "INDEX_NAME,COLUMN_NAME,NON_UNIQUE,ORDINAL_POSITION" );
+bx:dbInfo type="foreignkeys" name="f1" table="dbi_parent" datasource="queryoracle"; p( "fk columns", f1.columnList );
+show( "fk parent", f1, "PKTABLE_NAME,PKCOLUMN_NAME,FKTABLE_NAME,FKCOLUMN_NAME,KEY_SEQ,UPDATE_RULE,DELETE_RULE,FK_NAME,PK_NAME,DEFERRABILITY" );
+bx:dbInfo type="foreignkeys" name="f2" table="dbi_child" datasource="queryoracle"; p( "fk child", f2.recordCount );
+bx:dbInfo type="dbnames" name="d1" datasource="queryoracle"; p( "dbnames", d1.columnList & " " & d1.recordCount );
+bx:dbInfo type="procedures" name="pr" datasource="queryoracle"; p( "procedures", pr.columnList & " " & pr.recordCount );
+bx:dbInfo type="version" name="v" datasource="queryoracle"; p( "version columns", v.columnList ); p( "product", v.DATABASE_PRODUCTNAME );
+bx:dbInfo type="TABLES" name="up" datasource="queryoracle" pattern="dbi_p%"; p( "type ignores case", up.recordCount );
+for ( bad in [ { type: "columns", table: "dbi_nope" }, { type: "index", table: "dbi_nope" }, { type: "foreignkeys", table: "dbi_nope" } ] ) {
+	try { bx:dbInfo type=bad.type name="x" table=bad.table datasource="queryoracle"; p( bad.type, "ran" ); } catch( any e ) { p( bad.type & " missing table", e.type & ": " & e.message ); }
+}
+try { bx:dbInfo type="bogus" name="x" datasource="queryoracle"; } catch( any e ) { p( "bogus type", e.type ); }
+try { bx:dbInfo type="columns" name="x" datasource="queryoracle"; } catch( any e ) { p( "no table", e.type & ": " & e.message ); }
+try { bx:dbInfo type="tables" name="x" datasource="queryoracle" filter="view"; } catch( any e ) { p( "bad filter", e.type & ": " & e.message ); }
+try { bx:dbInfo type="tables" name="x" datasource="nodatasource"; } catch( any e ) { p( "bad datasource", e.type ); }

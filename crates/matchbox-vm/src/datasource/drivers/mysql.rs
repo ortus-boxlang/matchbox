@@ -1,10 +1,10 @@
 //! The MySQL and MariaDB driver. Both speak the same protocol, so one client serves both and only
 //! the name and the accepted `protocol` settings differ, as in the `bx-mysql` and `bx-mariadb` modules.
 
-use crate::datasource::traits::{DatasourceConfig, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue};
+use crate::datasource::traits::{Canceller, DatasourceConfig, DbConnection, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue};
 use mysql::consts::ColumnType;
 use mysql::prelude::Queryable;
-use mysql::{OptsBuilder, Pool, PoolConstraints, PoolOpts, Value};
+use mysql::{OptsBuilder, Pool, PoolConstraints, PoolOpts, PooledConn, Value};
 
 /// The port MySQL and MariaDB listen on.
 const DEFAULT_PORT: u16 = 3306;
@@ -90,8 +90,37 @@ impl DbDriver for MysqlDriver {
         }
     }
 
-    fn execute(&self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
-        let mut conn = self.pool.get_conn().map_err(|e| format!("Failed to get connection: {e}"))?;
+    fn database_info(&self, request: &crate::datasource::traits::InfoRequest) -> Result<QueryResult, String> {
+        super::info_sql::run(self, super::info_sql::Dialect::MySql, request)
+    }
+
+    fn connect(&self) -> Result<Box<dyn DbConnection>, String> {
+        let conn = self.pool.get_conn().map_err(|e| format!("Failed to get connection: {e}"))?;
+        Ok(Box::new(MysqlConnection { pool: self.pool.clone(), conn }))
+    }
+}
+
+/// A connection checked out of a [`MysqlDriver`] pool. It goes back to the pool when dropped.
+struct MysqlConnection {
+    /// The pool, which a second connection comes from to cancel a statement.
+    pool: Pool,
+    /// The pooled connection.
+    conn: PooledConn,
+}
+
+impl DbConnection for MysqlConnection {
+    /// Cancels the running statement with `KILL QUERY` from another connection.
+    fn canceller(&self) -> Canceller {
+        let (pool, id) = (self.pool.clone(), self.conn.connection_id());
+        Box::new(move || {
+            if let Ok(mut other) = pool.get_conn() {
+                let _ = other.query_drop(format!("KILL QUERY {id}"));
+            }
+        })
+    }
+
+    fn execute(&mut self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
+        let conn = &mut self.conn;
         let statement = conn.prep(sql).map_err(|e| format!("Query failed: {e}"))?;
         let values: Vec<Value> = params.iter().map(|p| to_mysql(&p.value)).collect();
         let mut result = conn.exec_iter(&statement, values).map_err(|e| format!("Query failed: {e}"))?;

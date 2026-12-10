@@ -78,6 +78,11 @@ fn two_nodes_run_each_occurrence_once() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Whether the bytes of a cache file hold `needle`.
+fn has(bytes: &[u8], needle: &str) -> bool {
+    bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
 /// Waits for a child and gives what it printed.
 trait WaitOutput {
     /// Waits for the process to end and returns its standard output and error as text.
@@ -171,7 +176,16 @@ fn balanced_nodes_publish_records_and_share_occurrences() {
     let names: Vec<String> = fs::read_dir(dir.join("cache")).map(|d| d.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect()).unwrap_or_default();
     let node_records = names.iter().filter(|n| n.contains("node") && !n.contains("nodes")).count();
     let member_lists = names.iter().filter(|n| n.contains("nodes")).count();
+    // A node record names the machine it runs on.
+    let (host, ip) = (matchbox_vm::scheduler::cluster::local_hostname(), matchbox_vm::scheduler::cluster::local_ip());
+    let node_file = fs::read_dir(dir.join("cache")).unwrap().filter_map(Result::ok).find(|e| { let n = e.file_name().to_string_lossy().to_ascii_lowercase(); n.contains("node") && !n.contains("nodes") }).expect("a node record");
+    let node_bytes = fs::read(node_file.path()).unwrap();
+    assert!(has(&node_bytes, host) && has(&node_bytes, ip), "node record lacks {host} / {ip}");
     let (out_a, out_b) = (a.wait_with_output_after().unwrap(), b.wait_with_output_after().unwrap());
+    // So does the record of an occurrence.
+    let occurrence_file = fs::read_dir(dir.join("cache")).unwrap().filter_map(Result::ok).find(|e| e.file_name().to_string_lossy().to_ascii_lowercase().contains("occurrence")).expect("an occurrence record");
+    let occurrence_bytes = fs::read(occurrence_file.path()).unwrap();
+    assert!(has(&occurrence_bytes, host) && has(&occurrence_bytes, ip), "occurrence record lacks {host} / {ip}");
     let runs = fs::read_to_string(dir.join("runs.log")).unwrap_or_default();
     let total = runs.lines().count();
     assert_eq!(node_records, 2, "node records {names:?}\n{out_a}\n{out_b}");

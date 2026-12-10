@@ -3,9 +3,9 @@
 //! `tiberius` is asynchronous, so the driver owns a small runtime and blocks on it. Connections are
 //! kept in a free list, so a query takes one, runs, and puts it back.
 
-use crate::datasource::traits::{DatasourceConfig, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue};
+use crate::datasource::traits::{Canceller, DatasourceConfig, DbConnection, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tiberius::{AuthMethod, Client, ColumnData, ColumnType, Config, FromSql, SqlBrowser, ToSql};
 use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
@@ -19,8 +19,8 @@ const QUERY_WORDS: [&str; 5] = ["select", "with", "exec", "execute", "values"];
 /// A connection to SQL Server.
 type Connection = Client<Compat<TcpStream>>;
 
-/// A pool of connections to a SQL Server database.
-pub struct MssqlDriver {
+/// The state a [`MssqlDriver`] shares with the connections it hands out.
+struct Shared {
     /// Runs the asynchronous client.
     runtime: Runtime,
     /// How to connect.
@@ -31,6 +31,12 @@ pub struct MssqlDriver {
     idle: Mutex<Vec<Connection>>,
     /// The most connections kept open between queries.
     max_idle: usize,
+}
+
+/// A pool of connections to a SQL Server database.
+pub struct MssqlDriver {
+    /// The runtime, settings and idle connections.
+    shared: Arc<Shared>,
 }
 
 impl MssqlDriver {
@@ -68,14 +74,17 @@ impl MssqlDriver {
             .enable_all()
             .build()
             .map_err(|e| format!("Failed to start the SQL Server client: {e}"))?;
-        let driver = Self { runtime, config: client_config, named_instance, idle: Mutex::new(Vec::new()), max_idle: config.max_connections.max(1) as usize };
-        let first = driver.connect()?;
-        driver.give_back(first);
-        Ok(driver)
+        let shared = Shared { runtime, config: client_config, named_instance, idle: Mutex::new(Vec::new()), max_idle: config.max_connections.max(1) as usize };
+        let first = shared.open()?;
+        shared.give_back(first);
+        Ok(Self { shared: Arc::new(shared) })
     }
+}
+
+impl Shared {
 
     /// Opens a connection.
-    fn connect(&self) -> Result<Connection, String> {
+    fn open(&self) -> Result<Connection, String> {
         self.runtime.block_on(async {
             let tcp = if self.named_instance {
                 TcpStream::connect_named(&self.config).await.map_err(|e| e.to_string())
@@ -93,7 +102,7 @@ impl MssqlDriver {
         let idle = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
         match idle {
             Some(connection) => Ok(connection),
-            None => self.connect(),
+            None => self.open(),
         }
     }
 
@@ -111,35 +120,75 @@ impl DbDriver for MssqlDriver {
         "mssql"
     }
 
-    fn execute(&self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
-        let mut connection = self.take()?;
+    fn database_info(&self, request: &crate::datasource::traits::InfoRequest) -> Result<QueryResult, String> {
+        super::info_sql::run(self, super::info_sql::Dialect::Mssql, request)
+    }
+
+    fn connect(&self) -> Result<Box<dyn DbConnection>, String> {
+        Ok(Box::new(MssqlConnection { shared: self.shared.clone(), connection: Some(self.shared.take()?) }))
+    }
+}
+
+/// A connection checked out of an [`MssqlDriver`]. A good connection goes back to the pool when this drops.
+struct MssqlConnection {
+    /// The pool the connection returns to.
+    shared: Arc<Shared>,
+    /// The connection; `None` after a statement failed, because it may be broken.
+    connection: Option<Connection>,
+}
+
+impl Drop for MssqlConnection {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            self.shared.give_back(connection);
+        }
+    }
+}
+
+impl DbConnection for MssqlConnection {
+    /// SQL Server connections cannot be interrupted from outside, so the call does nothing and a
+    /// statement with a `timeout` is given up on instead.
+    fn canceller(&self) -> Canceller {
+        Box::new(|| {})
+    }
+
+    fn execute(&mut self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
+        let Some(mut connection) = self.connection.take() else { return Err("The connection is closed".to_string()) };
         let sql = convert_placeholders(sql);
         let values: Vec<Box<dyn ToSql>> = params.iter().map(|p| to_sql(&p.value)).collect();
         let refs: Vec<&dyn ToSql> = values.iter().map(|v| v.as_ref()).collect();
         let returns_rows = sql.split_whitespace().next().is_some_and(|w| QUERY_WORDS.contains(&w.to_ascii_lowercase().as_str()));
-        let result = self.runtime.block_on(async {
+        let result: Result<QueryResult, tiberius::error::Error> = self.shared.runtime.block_on(async {
             if !returns_rows {
-                let done = connection.execute(sql.as_str(), &refs).await.map_err(|e| format!("Query failed: {e}"))?;
+                let done = connection.execute(sql.as_str(), &refs).await?;
                 let total = done.total() as usize;
                 return Ok(QueryResult { columns: vec![], rows: vec![vec![]; total], update_count: Some(total), ..Default::default() });
             }
-            let mut stream = connection.query(sql.as_str(), &refs).await.map_err(|e| format!("Query failed: {e}"))?;
+            let mut stream = connection.query(sql.as_str(), &refs).await?;
             let columns: Vec<QueryColumn> = stream
                 .columns()
-                .await
-                .map_err(|e| format!("Query failed: {e}"))?
+                .await?
                 .unwrap_or_default()
                 .iter()
                 .map(|c| QueryColumn { name: c.name().to_string(), col_type: column_type(c.column_type()) })
                 .collect();
-            let rows = stream.into_first_result().await.map_err(|e| format!("Query failed: {e}"))?;
+            let rows = stream.into_first_result().await?;
             Ok(QueryResult { columns, rows: rows.into_iter().map(|row| row.into_iter().map(from_sql).collect()).collect(), ..Default::default() })
         });
-        // A connection that failed may be broken, so only a good one goes back.
-        if result.is_ok() {
-            self.give_back(connection);
+        // An error the server reported (a bad statement, a constraint) leaves the connection usable, which a
+        // transaction relies on. Any other error may have broken it, so the connection is dropped.
+        match result {
+            Ok(result) => {
+                self.connection = Some(connection);
+                Ok(result)
+            }
+            Err(error) => {
+                if matches!(error, tiberius::error::Error::Server(_)) {
+                    self.connection = Some(connection);
+                }
+                Err(format!("Query failed: {error}"))
+            }
         }
-        result
     }
 }
 

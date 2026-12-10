@@ -1,16 +1,17 @@
 //This is the driver for the implementation of SQLite.
 
 use crate::datasource::traits::{
-    DatasourceConfig, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue,
+    Canceller, DatasourceConfig, DbConnection, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue,
 };
 use rusqlite::{
     Connection, OpenFlags,
     types::{Value, ValueRef},
 };
-use std::sync::Mutex; //Keeps code consistant, acts like a lock. //Takes matchbox's types to be converted to SQL
+use std::sync::{Arc, Mutex}; //Keeps code consistant, acts like a lock. //Takes matchbox's types to be converted to SQL
 
 pub struct SqliteDriver {
-    conn: Mutex<Connection>, //Lock keeps two queries from collision.
+    /// The one connection. Its lock keeps two statements from colliding.
+    conn: Arc<Mutex<Connection>>,
 }
 
 //Build the driver: opens the db named in the config and creates a new db in RAM.
@@ -28,7 +29,7 @@ impl SqliteDriver {
         let conn = Connection::open_with_flags(&target, OpenFlags::default() | OpenFlags::SQLITE_OPEN_URI)
             .map_err(|e| format!("Failed to open SQLite database '{}': {}", config.database, e))?; //Fail: return specific error to user, instead of exiting suddenly.
         Ok(SqliteDriver {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         }) //Pass: return OK.
     }
 }
@@ -102,11 +103,45 @@ impl DbDriver for SqliteDriver {
         "sqlite"
     }
 
-    fn execute(&self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "SQLite connection lock failed".to_string())?;
+    fn connect(&self) -> Result<Box<dyn DbConnection>, String> {
+        Ok(Box::new(SqliteConnection { conn: self.conn.clone() }))
+    }
+
+    fn database_info(&self, request: &crate::datasource::traits::InfoRequest) -> Result<QueryResult, String> {
+        let conn = self.conn.lock().map_err(|_| "SQLite connection lock failed".to_string())?;
+        super::sqlite_info::run(&conn, request)
+    }
+}
+
+/// A handle on the one SQLite connection. Statements from every handle run one at a time.
+struct SqliteConnection {
+    /// The connection of the driver.
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl DbConnection for SqliteConnection {
+    /// SQLite's JDBC driver reads a statement timeout as the time to wait for a lock held by another
+    /// connection, and never stops a running statement, so this does the same: it sets the busy timeout.
+    fn set_query_timeout(&mut self, timeout: std::time::Duration) -> bool {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.busy_timeout(timeout);
+        }
+        true
+    }
+
+    /// Interrupts the running statement through SQLite's interrupt handle. It does not wait for the
+    /// statement lock, which the running statement holds.
+    fn canceller(&self) -> Canceller {
+        let handle = self.conn.lock().ok().map(|conn| conn.get_interrupt_handle());
+        Box::new(move || {
+            if let Some(handle) = &handle {
+                handle.interrupt();
+            }
+        })
+    }
+
+    fn execute(&mut self, sql: &str, params: &[QueryParam]) -> Result<QueryResult, String> {
+        let conn = self.conn.lock().map_err(|_| "SQLite connection lock failed".to_string())?;
         let mut stmt = conn
             .prepare(sql)
             .map_err(|e| format!("SQLite prepare failed: {}", e))?;

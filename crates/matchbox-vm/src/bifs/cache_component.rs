@@ -88,7 +88,7 @@ impl Attributes {
 }
 
 /// Runs the body and returns what it wrote, without writing it.
-fn process_body(vm: &mut dyn BxVM, body: BxValue) -> Result<String, String> {
+pub(crate) fn process_body(vm: &mut dyn BxVM, body: BxValue) -> Result<String, String> {
     if body.is_null() {
         return Ok(String::new());
     }
@@ -103,7 +103,7 @@ fn process_body(vm: &mut dyn BxVM, body: BxValue) -> Result<String, String> {
 
 /// Puts a value in the variable the `name` attribute names: a local of the function the tag is in,
 /// or a variable of the program when it is not in a function.
-fn set_variable(vm: &mut dyn BxVM, name: &str, value: BxValue) -> Result<(), String> {
+pub(crate) fn set_variable(vm: &mut dyn BxVM, name: &str, value: BxValue) -> Result<(), String> {
     let context = vm.execution_context()?;
     let context_id = context.as_gc_id().ok_or("Execution context unavailable")?;
     let scope = BxValue::new_ptr(vm.string_new("local".to_string()));
