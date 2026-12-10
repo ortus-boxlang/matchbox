@@ -1,0 +1,8 @@
+onQueryBuild type = Application
+onQueryBuild message = Error invoking IInterceptorLambda
+preQueryExecute type = Application
+preQueryExecute message = Error invoking IInterceptorLambda
+postQueryExecute type = Application
+postQueryExecute message = Error invoking IInterceptorLambda
+boxAnnounce type = Application
+boxAnnounce message = Error invoking IInterceptorLambda

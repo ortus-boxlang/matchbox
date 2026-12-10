@@ -9,3 +9,6 @@ p( "call options win", isQuery( b ) & "," & b.recordCount );
 p( "transformer by name", queryExecute( "SELECT id FROM people ORDER BY id", [], { dbtype: "query", transformer: "ids", maxRows: 0 } ) );
 p( "another by name", queryExecute( "SELECT id FROM people", [], { dbtype: "query", transformer: "COUNT", maxRows: 0 } ) );
 try { queryExecute( "SELECT id FROM people", [], { dbtype: "query", transformer: "nobody" } ); } catch( any e ) { p( "unknown", e.message ); }
+p( "instance transformer", queryExecute( "SELECT id FROM people ORDER BY id", [], { dbtype: "query", transformer: "instance", maxRows: 0 } ) );
+try { p( "class path transformer", queryExecute( "SELECT id FROM people ORDER BY id", [], { dbtype: "query", transformer: "classPath", maxRows: 0 } ) ); } catch( any e ) { p( "class path transformer ERR", e.message ); }
+p( "class instance in options", queryExecute( "SELECT id FROM people ORDER BY id", [], { dbtype: "query", transformer: new models.Rows(), maxRows: 0 } ) );

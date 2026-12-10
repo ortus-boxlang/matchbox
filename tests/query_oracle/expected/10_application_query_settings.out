@@ -4,3 +4,6 @@ call options win = true,3
 transformer by name = 1+2+3
 another by name = 3
 unknown = Query transformer 'nobody' not found in this.queryTransformers.
+instance transformer = Rows:3:1+2+3
+class path transformer ERR = Query transformer 'models.Rows' not found in this.queryTransformers.
+class instance in options = Rows:3:1+2+3

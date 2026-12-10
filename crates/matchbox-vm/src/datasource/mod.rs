@@ -1,4 +1,6 @@
 pub mod drivers;
+#[cfg(feature = "bif-datasource")]
+pub mod events;
 pub mod registry;
 pub mod traits;
 
@@ -848,8 +850,7 @@ impl BxNativeObject for BxQuery {
             .collect::<Vec<_>>();
         Some(traits::QueryResult {
             columns: self.columns.clone(),
-            rows,
-        })
+            rows, ..Default::default() })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
