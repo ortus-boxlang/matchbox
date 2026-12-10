@@ -2497,6 +2497,32 @@ impl Compiler {
                 self.compile_expression(expr)?;
                 Ok(())
             }
+            ExpressionKind::QualifiedClass(path) if !path.contains('.') => {
+                // A bare class name: an import, else a class or global, but never a local variable.
+                let lower_name = path.to_lowercase();
+                if let Some(target) = self.imports.get(&lower_name).filter(|t| t.to_ascii_lowercase().starts_with("java:") || self.is_runtime_module_class(t)) {
+                    let target = target.clone();
+                    self.compile_class_reference(&target, expr.line);
+                } else if let Some(file_class) = self.imports.get(&lower_name)
+                    .filter(|t| !self.is_class && !self.is_function
+                        && !t.to_ascii_lowercase().starts_with("js:") && self.resolve_source_file(t).is_ok())
+                    .cloned()
+                {
+                    // An imported class file: load it now, the way `new Name()` does.
+                    let class = self.load_class_from_path(&file_class)?;
+                    self.emit_loaded_class(class, expr.line);
+                } else {
+                    if self.is_class || self.is_function {
+                        // The `::` prefix tells the VM to look for a class and skip local variables.
+                        let idx = self.chunk.add_constant(Constant::String(BoxString::new(&format!("::{path}"))));
+                        self.chunk.emit1(op::GET_PRIVATE, idx as u32, expr.line);
+                    } else {
+                        let idx = self.chunk.add_constant(Constant::String(BoxString::new(path.as_str())));
+                        self.chunk.emit1(op::GET_GLOBAL, idx as u32, expr.line);
+                    }
+                }
+                Ok(())
+            }
             ExpressionKind::QualifiedClass(path) => {
                 if self.is_runtime_module_class(path) {
                     self.compile_class_reference(path, expr.line);
