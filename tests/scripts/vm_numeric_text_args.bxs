@@ -9,7 +9,7 @@ function refuses( fn, label ) {
 
 expect( int( "60" ), 60, "int of text" );
 expect( int( " 60.9 " ), 60, "int truncates text with a fraction and spaces" );
-expect( int( -3.7 ), -3, "int of a number is unchanged" );
+expect( int( -3.7 ), -4, "int of a number floors" );
 expect( floor( "2.9" ), 2, "floor of text" );
 expect( ceiling( "2.1" ), 3, "ceiling of text" );
 expect( round( "2.5" ), 3, "round of text" );

@@ -2385,7 +2385,7 @@ impl JitState {
                         };
                         if kind == 1 {
                             let float = require_float!(first);
-                            let result = builder.ins().trunc(float);
+                            let result = builder.ins().floor(float);
                             vstack.push(builder.ins().bitcast(I64, MemFlags::new(), result));
                         } else {
                             let out = builder.ins().stack_addr(ptr_type, spill_slots[0], 0);
