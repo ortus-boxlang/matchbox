@@ -1,0 +1,5 @@
+version: 2
+secret:
+  # Test fixtures hold sample passwords and the ciphertext BoxLang wrote for them.
+  ignored_paths:
+    - "tests/**"
