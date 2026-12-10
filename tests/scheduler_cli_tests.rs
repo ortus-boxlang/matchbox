@@ -469,7 +469,7 @@ fn an_edit_of_the_tasks_file_reloads_the_scheduler() {
     std::fs::write(dir.join("tasks.json"), format!("[ {} ]", url_task("first"))).unwrap();
     std::fs::write(
         dir.join("script.bxs"),
-        "found = false;\nfor ( i = 1; i <= 60; i++ ) {\n    if ( schedulerGet( \"bxschedule\" ).hasTask( \"second\" ) ) { found = true; break; }\n    sleep( 250 );\n}\nprintln( \"second \" & found & \" first \" & schedulerGet( \"bxschedule\" ).hasTask( \"first\" ) );\nschedulerShutdown( \"bxschedule\" );\n",
+        "found = false;\nfor ( i = 1; i <= 60; i++ ) {\n    if ( schedulerList().contains( \"bxschedule\" ) && schedulerGet( \"bxschedule\" ).hasTask( \"second\" ) ) { found = true; break; }\n    sleep( 250 );\n}\nprintln( \"second \" & found & \" first \" & schedulerGet( \"bxschedule\" ).hasTask( \"first\" ) );\nschedulerShutdown( \"bxschedule\" );\n",
     )
     .unwrap();
     let file = dir.join("tasks.json");
