@@ -287,6 +287,8 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("arrayissynchronized".to_string(), NativeBif::positional(array_is_synchronized_bif));
     bifs.insert("arraypop".to_string(), NativeBif { func: array_pop_bif, params: params!["array", "defaultvalue"] });
     bifs.insert("arraydeleteat".to_string(), NativeBif { func: array_delete_at_bif, params: params!["array", "index"] });
+    // Prelude helper: removes without notifying change listeners (only arrayDeleteAt() notifies).
+    bifs.insert("_arrayremoveat".to_string(), NativeBif::positional(array_remove_at_bif));
     bifs.insert("arrayinsertat".to_string(), NativeBif { func: array_insert_at_bif, params: params!["array", "position", "value"] });
     bifs.insert("arrayclear".to_string(), NativeBif { func: array_clear_bif, params: params!["array"] });
     bifs.insert("arrayset".to_string(), NativeBif { func: array_set_bif, params: params!["array", "start", "end", "value"] });
@@ -2800,7 +2802,7 @@ pub(crate) fn array_append(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
         return Err("arrayAppend() expects exactly 2 arguments".to_string());
     }
     if let Some(id) = args[0].as_gc_id() {
-        vm.array_push(id, args[1]);
+        vm.array_push_checked(id, args[1])?;
         Ok(BxValue::new_bool(true))
     } else {
         Err("arrayAppend() expects an array as the first argument".to_string())
@@ -2900,6 +2902,20 @@ fn array_pop_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
     }
 }
 
+fn array_remove_at_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let [array, index] = args else {
+        return Err("_arrayRemoveAt() expects 2 arguments: (array, index)".to_string());
+    };
+    let Some(id) = array.as_gc_id() else {
+        return Err("_arrayRemoveAt() expects an array as the first argument".to_string());
+    };
+    let position = index.as_number() as usize;
+    if position == 0 {
+        return Err("Array index must be 1-based".to_string());
+    }
+    vm.array_delete_at(id, position - 1)
+}
+
 fn array_delete_at_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("arrayDeleteAt() expects 2 arguments: (array, index)".to_string());
@@ -2909,7 +2925,7 @@ fn array_delete_at_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, S
         if idx == 0 {
             return Err("Array index must be 1-based".to_string());
         }
-        vm.array_delete_at(id, idx - 1)
+        vm.array_delete_at_observed(id, idx - 1)
     } else {
         Err("arrayDeleteAt() expects an array as the first argument".to_string())
     }

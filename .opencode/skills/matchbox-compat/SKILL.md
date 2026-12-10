@@ -196,6 +196,32 @@ Error messages and exception behavior should match:
 - Stack trace behavior
 - Try/catch semantics
 
+### The `$bx` Metadata Convention
+
+On the JVM every struct, array, class instance and scope has a metadata object, reached as `value.$bx`
+(`meta`, `$class`, `getTarget()`, `registerChangeListener( [key], listener )`, `removeChangeListener( key )`).
+MatchBox mirrors it in `crates/matchbox-vm/src/vm/bx_meta.rs`. Rules:
+
+- Anything the JVM exposes through `$bx` must be reached the same way in MatchBox. Do not add member-function
+  shortcuts (`value.registerChangeListener()`) that BoxLang does not have.
+- Match the JVM field names and shapes. Where MatchBox does not keep the data (class properties, annotations,
+  documentation, source path) return the field with an empty value rather than omitting it.
+- `$bx.$class` returns an object with `getName()` and `getSimpleName()`, standing in for `java.lang.Class`.
+- Change listeners follow the JVM exactly: one listener per key (registering again replaces it), a key
+  listener wins over the catch-all, array listeners fire for append, prepend, `insertAt`, index assignment and
+  `deleteAt` only, and `deleteAt` notifies after the removal with the element that shifted into the index.
+  Read `Array.java` and `Struct.java` before changing this, because several of these look like bugs but are the spec.
+
+### Run One Test Script On Both Runtimes
+
+Scripts in `tests/scripts/` that assert parity must pass on both runtimes. Keep them free of MatchBox-only
+helpers, and run them on both:
+
+```bash
+cargo run -- tests/scripts/bx_meta.bxs
+java -cp "boxlang.jar:lib/*" ortus.boxlang.runtime.BoxRunner tests/scripts/bx_meta.bxs
+```
+
 ## Tools and Environment
 
 ```bash

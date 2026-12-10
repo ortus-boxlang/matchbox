@@ -216,6 +216,8 @@ pub trait BxVM {
     fn to_bytes(&self, val: BxValue) -> Result<Vec<u8>, String>;
     fn array_len(&self, id: usize) -> usize;
     fn array_push(&mut self, id: usize, val: BxValue);
+    /// Append, running change listeners first. Use this where a script appends to a user array.
+    fn array_push_checked(&mut self, id: usize, val: BxValue) -> Result<(), String> { self.array_push(id, val); Ok(()) }
     fn array_pop(&mut self, id: usize) -> Result<BxValue, String>;
     fn array_get(&self, id: usize, idx: usize) -> BxValue;
     fn array_set(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String>;
@@ -241,6 +243,26 @@ pub trait BxVM {
     fn struct_remove(&mut self, id: usize, key: &str) -> Result<bool, String> {
         if self.struct_key_is_final(id, key) { return Err(format!("Cannot delete final key [{key}] in scope [static]")); }
         Ok(self.struct_delete(id, key))
+    }
+    /// Register a change listener on a struct. `key` limits it to one key.
+    fn register_change_listener(&mut self, _id: usize, _key: Option<String>, _listener: BxValue) -> Result<(), String> {
+        Err("Change listeners are not supported by this VM".to_string())
+    }
+    /// `arrayDeleteAt()`: like `array_delete_at`, and notifies change listeners as BoxLang does.
+    fn array_delete_at_observed(&mut self, id: usize, idx: usize) -> Result<BxValue, String> {
+        self.array_delete_at(id, idx)
+    }
+    /// Remove the change listener registered for `key`.
+    fn remove_change_listener(&mut self, _id: usize, _key: &str) -> Result<(), String> {
+        Err("Change listeners are not supported by this VM".to_string())
+    }
+    /// `value.$bx.meta`
+    fn bx_meta_struct(&mut self, _target: BxValue) -> Result<BxValue, String> {
+        Err("$bx metadata is not supported by this VM".to_string())
+    }
+    /// `value.$bx.$class`
+    fn bx_meta_class(&mut self, _target: BxValue) -> Result<BxValue, String> {
+        Err("$bx metadata is not supported by this VM".to_string())
     }
     fn struct_key_exists(&self, id: usize, key: &str) -> bool;
     fn struct_key_array(&self, id: usize) -> Vec<String>;

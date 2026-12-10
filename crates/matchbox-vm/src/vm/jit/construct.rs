@@ -63,6 +63,10 @@ pub(super) unsafe extern "C" fn call(
         let Some(GcObject::Array(array)) = vm.heap.get_opt(id) else {
             return 1;
         };
+        // Appends to an array with change listeners must run the listeners: leave them to the interpreter.
+        if vm.array_observed(id) {
+            return 1;
+        }
         if !env.undo.iter().any(|(target, _)| *target == id) {
             // ponytail: at most 32 append targets per 1024-iteration transaction;
             // use rooted dynamic checkpoints only when a workload needs more.
