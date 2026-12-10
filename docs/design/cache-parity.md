@@ -222,3 +222,34 @@ Findings from the BoxLang source worth knowing:
 - `registerProvider`, `removeProvider` and `getProvider` work on a map of custom providers. The core provider is not in it, so `removeProvider( "BoxCacheProvider" )` is false and `registerProvider( "BoxCacheProvider", .. )` is the duplicate error.
 - `replaceCache( name, cache )` uses `name` only to find the cache to remove. The new cache is registered under its own name. The oracle pins this (case 27); it looks odd but matches the Javadoc's "a new one of the same name", so MatchBox does the same.
 - In the Lambda runner every invocation builds a fresh VM, so the application caches are shared between VMs. In the ESP32 runner there is one VM and they keep the objects.
+
+## Query caching through the cache (C11), systemCacheClear (C12)
+
+Status: C12 and C13 built, C11 planned. Reviewed against BoxLang `development` (`PendingQuery`, `QueryOptions`, `SystemCacheClear`) and probed on a jar built from it.
+
+### What BoxLang does (probe 2026-12-10)
+
+- `queryExecute( sql, params, { cache: true } )` stores the result in a cache of the cache service: the one named by `cacheProvider` (default: the default cache, application aware like `cache()`). `cache().getKeys()` lists the key and `getSize()` counts it.
+- Key: `cacheKey` when given, otherwise `BL_QUERY_` followed by the decimal text of `sql.hashCode()`, the hash of the list of parameter values, the hash of the datasource name, and, when given, of the username and the password. No separator. Probe: `BL_QUERY_1444305602` + `33` + `238962745` for `SELECT * FROM qc WHERE id = ?` with `[ 2 ]` on `jdbcoracle`.
+- A call reads the key with `get` (a hit or a miss is counted: the first run of a query counts two misses, the second run one hit), runs the statement on a miss, and stores it with `set( key, result, cacheTimeout, cacheLastAccessTimeout )`. A missing timeout means the cache's default.
+- A hit returns a copy of the stored query whose metadata has `cached`, `cacheKey`, `cacheProvider` (the cache's name), `cacheTimeout` and `cacheLastAccessTimeout`.
+- A negative `cacheTimeout` removes the key and does not store.
+- `cacheTimeout` and `cacheLastAccessTimeout` must be a `createTimeSpan()`. A plain number throws a `ClassCastException` in BoxLang. That looks like a BoxLang bug (its own `queryExecute` doc says "timespan|seconds", the unguarded `(Duration)` cast in `QueryOptions` says otherwise). MatchBox keeps accepting seconds, and the oracle cases use `createTimeSpan()`.
+
+### Shape in MatchBox
+
+- No new BIF. `queryExecute` keeps its options.
+- `bifs/datasource.rs` drops its private `QUERY_CACHE` map and calls the cache service: `get`, `set`, `clear` on the cache `cacheProvider` names. Entries are seen by `cache()`, count against `maxObjects` and obey eviction and events.
+- A query is a cache value. In the rooted mode (CLI, Lambda, ESP32, WASM) the cache holds the query object itself and a hit returns a copy. In the shared mode (server) it holds a copy: `PortableValue` gets a `Query` variant (column names and types, rows as portable values). `cache().set( "q", someQuery )` then works in both modes too.
+- The default key follows BoxLang's formula. The hash of the parameter list is the Java `List.hashCode` of the bound values, which MatchBox computes for strings, integers, decimals, booleans and null. Other value types are listed in the docs as not matching.
+- `systemCacheClear( cacheName )` (C12): `all`, `query` (the default cache's keys that start with `BL_QUERY_`), `object` and `template` (the default cache), `http` (the HTTP client cache), `codesnippets`, and the compatibility names BoxLang accepts and ignores (`ct`, `customtag`, `function`, `tag`, `cfc`, `component`, `class`, `classfiles`, `page`, `methodhandle`, `applicationdescriptor`). An unknown name fails with BoxLang's message.
+
+### Tasks
+
+| # | Task | Done when |
+| --- | --- | --- |
+| C11 | Query caching through the cache | Oracle cases for keys, hits, misses, negative timeout and `cacheProvider` pass in both modes |
+| C12 | `systemCacheClear()` | Oracle case 30 passes (done) |
+| C13 | The error suffixes, and the provider methods `isReportingEnabled` and `getCacheService` | Oracle case 29 passes (done). `getObjectStore` returns a Java `IObjectStore`, so it moves to the last task with the other interfaces |
+
+Last, by decision of the project owner: the `java:` interface and stand-in class work (`setQuiet`, the class argument of `registerProvider`).
