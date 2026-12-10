@@ -733,6 +733,40 @@ impl Compiler {
                 self.end_scope();
                 Ok(())
             }
+            StatementKind::Component { name, attributes, body } if name.eq_ignore_ascii_case("transaction") => {
+                // `transaction attributes { body }` opens a transaction, runs the body, rolls back when it
+                // throws and always closes it; `bx:transaction action="..."` with no body acts on the open one.
+                let line = stmt.line;
+                let call = |function: &str, attributes: Option<&[(Expression, Expression)]>| {
+                    let args = attributes
+                        .map(|attributes| vec![crate::ast::Argument { name: None, value: Expression::new(ExpressionKind::Literal(Literal::Struct(attributes.to_vec())), line) }])
+                        .unwrap_or_default();
+                    Statement::new(
+                        StatementKind::Expression(Expression::new(
+                            ExpressionKind::FunctionCall { base: Box::new(Expression::new(ExpressionKind::Identifier(function.into()), line)), args },
+                            line,
+                        )),
+                        line,
+                    )
+                };
+                let Some(body) = body else {
+                    return self.compile_statement(&call("__bxTransactionAction", Some(attributes)), false);
+                };
+                self.compile_statement(&call("__bxTransactionBegin", Some(attributes)), false)?;
+                let guarded = Statement::new(
+                    StatementKind::TryCatch {
+                        try_branch: body.clone(),
+                        catches: vec![crate::ast::CatchBlock {
+                            types: Vec::new(),
+                            exception_var: "__bxTransactionError".into(),
+                            body: vec![call("__bxTransactionAbort", None), Statement::new(StatementKind::Rethrow, line)],
+                        }],
+                        finally_branch: Some(vec![call("__bxTransactionEnd", None)]),
+                    },
+                    line,
+                );
+                self.compile_statement(&guarded, false)
+            }
             StatementKind::Component { name, .. } if name.eq_ignore_ascii_case("thread") => {
                 bail!("The thread component is not supported yet in MatchBox")
             }

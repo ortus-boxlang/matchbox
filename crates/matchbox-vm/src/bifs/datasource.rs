@@ -15,7 +15,7 @@ use crate::datasource::{BxQuery, bx_to_sql, registry, sql_to_bx};
 use crate::qoq;
 #[cfg(feature = "bif-datasource")]
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[cfg(feature = "bif-datasource")]
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
@@ -26,8 +26,6 @@ use std::time::Instant;
 static QUERY_CACHE: OnceLock<
     Mutex<HashMap<String, (crate::datasource::traits::QueryResult, Instant)>>,
 > = OnceLock::new();
-#[cfg(feature = "bif-datasource")]
-static TRANSACTION_CONTEXTS: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
 
 // ─── datasourceRegister ──────────────────────────────────────────────────────
 #[cfg(feature = "bif-datasource")]
@@ -380,6 +378,9 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         }
     };
 
+    // Inside a `transaction { }` block a query on the transaction's datasource runs on its connection.
+    let in_transaction = !is_qoq && username.is_none() && super::transaction::attach(vm, &datasource_name)?;
+
     let configured_cache_key = cache_key.clone();
     let cache_key =
         cache_key.unwrap_or_else(|| format!("{}:{}:{}:{:?}", datasource_name, username.as_deref().unwrap_or(""), sql, params));
@@ -436,12 +437,12 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                 .map(|(query, _)| query.clone())
                 .unwrap()
         } else {
-            let result = run_statement(vm, driver.as_ref(), &sql, &params, statement_timeout)?;
+            let result = run_statement(vm, driver.as_ref(), in_transaction, &sql, &params, statement_timeout)?;
             cache.insert(cache_key.clone(), (result.clone(), Instant::now()));
             result
         }
     } else {
-        run_statement(vm, driver.as_ref(), &sql, &params, statement_timeout)?
+        run_statement(vm, driver.as_ref(), in_transaction, &sql, &params, statement_timeout)?
     };
     Ok(result)
     })();
@@ -585,11 +586,13 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
 fn run_statement(
     vm: &dyn BxVM,
     driver: Option<&std::sync::Arc<dyn crate::datasource::traits::DbDriver>>,
+    in_transaction: bool,
     sql: &str,
     params: &[QueryParam],
     timeout: Option<std::time::Duration>,
 ) -> Result<crate::datasource::traits::QueryResult, String> {
     match driver {
+        Some(_) if in_transaction => super::transaction::execute(sql, params, timeout),
         Some(driver) => execute_with_timeout(driver.as_ref(), sql, params, timeout),
         None => execute_qoq(vm, sql, params),
     }
@@ -915,7 +918,7 @@ fn default_cache_key(rendered_sql: &str, datasource: &str) -> String {
 /// # Errors
 /// Fails with the listener's error.
 #[cfg(feature = "bif-datasource")]
-fn announce_query_event(
+pub(crate) fn announce_query_event(
     vm: &mut dyn BxVM,
     state: &str,
     fields: &[(&str, BxValue)],
@@ -1389,62 +1392,6 @@ pub fn query_get_result(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, 
         .as_gc_id()
         .ok_or_else(|| "queryGetResult() first argument must be a query object".to_string())?;
     vm.native_object_call_method(query_id, "getresult", &[])
-}
-
-// ─── Transaction context ─────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn transaction_begin(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let contexts = TRANSACTION_CONTEXTS.get_or_init(|| Mutex::new(HashSet::new()));
-    contexts
-        .lock()
-        .map_err(|_| "Transaction context lock is poisoned".to_string())?
-        .insert(vm as *mut dyn BxVM as *mut () as usize);
-    Ok(BxValue::new_bool(true))
-}
-#[cfg(feature = "bif-datasource")]
-pub fn transaction_commit(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let contexts = TRANSACTION_CONTEXTS.get_or_init(|| Mutex::new(HashSet::new()));
-    let removed = contexts
-        .lock()
-        .map_err(|_| "Transaction context lock is poisoned".to_string())?
-        .remove(&(vm as *mut dyn BxVM as *mut () as usize));
-    if removed {
-        Ok(BxValue::new_bool(true))
-    } else {
-        Err(
-            "Transaction not started; Please place this method call inside a transaction{} block."
-                .to_string(),
-        )
-    }
-}
-#[cfg(feature = "bif-datasource")]
-pub fn transaction_rollback(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let contexts = TRANSACTION_CONTEXTS.get_or_init(|| Mutex::new(HashSet::new()));
-    let removed = contexts
-        .lock()
-        .map_err(|_| "Transaction context lock is poisoned".to_string())?
-        .remove(&(vm as *mut dyn BxVM as *mut () as usize));
-    if removed {
-        Ok(BxValue::new_bool(true))
-    } else {
-        Err(
-            "Transaction not started; Please place this method call inside a transaction{} block."
-                .to_string(),
-        )
-    }
-}
-#[cfg(feature = "bif-datasource")]
-pub fn is_within_transaction(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let contexts = TRANSACTION_CONTEXTS.get_or_init(|| Mutex::new(HashSet::new()));
-    let active = contexts
-        .lock()
-        .map_err(|_| "Transaction context lock is poisoned".to_string())?
-        .contains(&(vm as *mut dyn BxVM as *mut () as usize));
-    Ok(BxValue::new_bool(active))
-}
-#[cfg(feature = "bif-datasource")]
-pub fn is_in_transaction(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    is_within_transaction(vm, args)
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
