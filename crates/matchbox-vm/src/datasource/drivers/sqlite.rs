@@ -77,8 +77,22 @@ fn sqlite_value_from_ref(value: ValueRef<'_>) -> Result<SqlValue, String> {
     }
 }
 
-fn sqlite_col_type(_decl_type: &str) -> QueryColumnType {
-    QueryColumnType::Other("sqlite".to_string())
+/// The column type for a declared SQLite type, by SQLite's own affinity rules.
+fn sqlite_col_type(decl_type: &str) -> QueryColumnType {
+    let declared = decl_type.to_ascii_uppercase();
+    if declared.contains("INT") {
+        QueryColumnType::Integer
+    } else if declared.contains("CHAR") || declared.contains("CLOB") || declared.contains("TEXT") {
+        QueryColumnType::Varchar
+    } else if declared.contains("BLOB") {
+        QueryColumnType::Blob
+    } else if declared.contains("REAL") || declared.contains("FLOA") || declared.contains("DOUB") {
+        QueryColumnType::Double
+    } else if declared.contains("NUM") || declared.contains("DEC") {
+        QueryColumnType::Decimal
+    } else {
+        QueryColumnType::Other("sqlite".to_string())
+    }
 }
 
 //We have to make the SQLite driver fit into the rulebook of the DbDriver already set.
@@ -106,9 +120,11 @@ impl DbDriver for SqliteDriver {
         let columns: Vec<QueryColumn> = stmt
             .column_names()
             .into_iter()
-            .map(|name| QueryColumn {
+            .into_iter()
+            .zip(stmt.columns().into_iter().map(|column| column.decl_type().unwrap_or("").to_string()))
+            .map(|(name, declared)| QueryColumn {
                 name: name.to_string(),
-                col_type: sqlite_col_type(""),
+                col_type: sqlite_col_type(&declared),
             })
             .collect();
 
@@ -119,9 +135,14 @@ impl DbDriver for SqliteDriver {
                 stmt.execute(rusqlite::params_from_iter(sqlite_params.iter()))
             }
             .map_err(|e| format!("SQLite execution failed: {}", e))?;
+            // JDBC reports the key of the last inserted row; SQLite calls it the rowid.
+            let generated_key = (affected > 0 && sql.trim_start().to_ascii_lowercase().starts_with("insert"))
+                .then(|| SqlValue::Int(conn.last_insert_rowid()));
             return Ok(QueryResult {
                 columns: Vec::new(),
                 rows: vec![vec![]; affected as usize],
+                update_count: Some(affected as usize),
+                generated_key,
             });
         }
 
@@ -149,8 +170,7 @@ impl DbDriver for SqliteDriver {
 
         Ok(QueryResult {
             columns,
-            rows: result_rows,
-        })
+            rows: result_rows, ..Default::default() })
     }
 }
 

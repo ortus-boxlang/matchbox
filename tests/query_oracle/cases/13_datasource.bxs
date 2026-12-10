@@ -1,0 +1,74 @@
+// queryExecute against a real datasource (SQLite): return types, parameters, result details, events, errors.
+function p( label, value ) { println( label & " = " & value ); }
+function sortedKeys( s ) { return s.keyList().listSort( "text" ); }
+function t( label, fn ) { try { p( label, fn() ); } catch( any e ) { p( label & " ERR", e.type ); } }
+o = { datasource: "queryoracle" };
+queryExecute( "DROP TABLE IF EXISTS people", [], o );
+queryExecute( "CREATE TABLE people ( id INTEGER, name TEXT, age INTEGER, boss TEXT, score REAL )", [], o );
+queryExecute( "INSERT INTO people VALUES ( 1, 'Ann', 30, NULL, 1.5 ), ( 2, 'Bob', 25, 'Ann', 2 ), ( 3, 'Cy', 41, 'Ann', NULL )", [], o );
+
+q = queryExecute( "SELECT * FROM people ORDER BY id", [], o );
+p( "isQuery", isQuery( q ) );
+p( "recordCount", q.recordCount );
+p( "columnList", q.columnList );
+p( "q.name", q.name );
+p( "q.name[2]", q.name[ 2 ] );
+p( "q.age + 1", q.age + 1 );
+p( "null cell", isNull( q.boss ) );
+p( "cell types", isNumeric( q.id ) & "," & isNumeric( q.score ) & "," & isSimpleValue( q.name ) );
+p( "score values", queryColumnData( q, "score" ).map( function( v ) { return isNull( v ) ? "null" : v; } ).toList() );
+p( "q.toArray", q.toArray().len() );
+
+a = queryExecute( "SELECT id, name FROM people ORDER BY id", [], { datasource: "queryoracle", returnType: "array" } );
+p( "array", a.map( function( r ) { return r.id & r.name; } ).toList() );
+s = queryExecute( "SELECT id, name FROM people ORDER BY id", [], { datasource: "queryoracle", returnType: "struct", columnKey: "name" } );
+p( "struct", sortedKeys( s ) & "|" & s.Bob[ 1 ].id );
+
+p( "positional", queryExecute( "SELECT name FROM people WHERE age = ? AND id > ?", [ 25, 1 ], o ).name );
+p( "named", queryExecute( "SELECT name FROM people WHERE id = :id", { id: 3 }, o ).name );
+p( "typed", queryExecute( "SELECT name FROM people WHERE id = :id", { id: { value: 2, sqltype: "integer" } }, o ).name );
+p( "list", queryExecute( "SELECT name FROM people WHERE id IN (:ids) ORDER BY id", { ids: { value: "1,3", list: true } }, o ).recordCount );
+p( "null param", queryExecute( "SELECT name FROM people WHERE boss IS NULL OR boss = ?", [ "none" ], o ).name );
+p( "maxRows", queryExecute( "SELECT id FROM people ORDER BY id", [], { datasource: "queryoracle", maxRows: 2 } ).recordCount );
+
+r = {};
+queryExecute( "SELECT id FROM people WHERE id = :id", { id: 1 }, { datasource: "queryoracle", result: "r" } );
+p( "result keys", sortedKeys( r ) );
+p( "result recordCount", r.recordCount );
+p( "result columnList", r.columnList );
+p( "result sql", r.sql );
+p( "result sqlParameters", r.sqlParameters.toList() );
+p( "result cached", r.cached );
+p( "result type", r.type );
+u = {};
+queryExecute( "UPDATE people SET age = age + 1 WHERE id < 3", [], { datasource: "queryoracle", result: "u" } );
+p( "update result keys", sortedKeys( u ) );
+p( "update recordCount", u.recordCount );
+ins = {};
+queryExecute( "INSERT INTO people ( id, name ) VALUES ( 4, 'Di' )", [], { datasource: "queryoracle", result: "ins" } );
+p( "insert result keys", sortedKeys( ins ) );
+p( "update returns", isQuery( queryExecute( "UPDATE people SET age = 1 WHERE id = 99", [], o ) ) );
+p( "after update", queryExecute( "SELECT age FROM people WHERE id = 1", [], o ).age );
+
+log = [];
+boxRegisterInterceptor( function( d ) { log.append( "build:" & sortedKeys( d ) ); }, [ "onQueryBuild" ] );
+boxRegisterInterceptor( function( d ) { log.append( "pre:" & sortedKeys( d ) ); }, [ "preQueryExecute" ] );
+boxRegisterInterceptor( function( d ) { log.append( "post:" & sortedKeys( d ) & ":" & isQuery( d.data ) & ":" & d.data.recordCount ); }, [ "postQueryExecute" ] );
+boxRegisterInterceptor( function( d ) { log.append( "error:" & sortedKeys( d ) ); }, [ "onQueryExecuteError" ] );
+queryExecute( "SELECT id FROM people WHERE id = ?", [ 1 ], o );
+p( "events", log.toList( ";" ) );
+log.clear();
+try { queryExecute( "SELECT id FROM nowhere", [], o ); } catch( any e ) { p( "error type", e.type ); p( "error names the table", e.message contains "nowhere" ); }
+p( "error events", log.toList( ";" ) );
+
+t( "bad sql", function() { return queryExecute( "SELEKT 1", [], o ); } );
+t( "missing param", function() { return queryExecute( "SELECT id FROM people WHERE id = :id", { other: 1 }, o ); } );
+t( "unknown datasource", function() { return queryExecute( "SELECT 1", [], { datasource: "nope" } ); } );
+t( "transformer", function() { return queryExecute( "SELECT id FROM people ORDER BY id", [], { datasource: "queryoracle", transformer: function( q, m ) { return q.recordCount & ":" & m.sql; } } ); } );
+
+c1 = {}; c2 = {};
+co = { datasource: "queryoracle", cache: true, cacheKey: "oracle-ds", cacheTimeout: createTimeSpan( 0, 0, 1, 0 ) };
+queryExecute( "SELECT id FROM people", [], co );
+queryExecute( "SELECT id FROM people", [], { datasource: "queryoracle", cache: true, cacheKey: "oracle-ds", cacheTimeout: createTimeSpan( 0, 0, 1, 0 ), result: "c2" } );
+p( "second run cached", c2.cached );
+queryExecute( "DROP TABLE people", [], o );

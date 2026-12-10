@@ -1,0 +1,11 @@
+// A listener that throws: the query fails with BoxLang's wrapper, and a failing error listener changes nothing.
+function p( label, value ) { println( label & " = " & value ); }
+people = queryNew( "id", "integer", [ { id: 1 } ] );
+for ( state in [ "onQueryBuild", "preQueryExecute", "postQueryExecute" ] ) {
+	boxRegisterInterceptor( function( d ) { throw( type = "ListenerBoom", message = "listener failed" ); }, [ state ] );
+	try { queryExecute( "SELECT id FROM people", [], { dbtype: "query" } ); p( state, "query ran" ); }
+	catch( any e ) { p( state & " type", e.type ); p( state & " message", e.message ); }
+}
+// the same wrapper for any function announced through boxAnnounce
+boxRegisterInterceptor( function( d ) { throw( type = "Custom", message = "custom failed" ); }, [ "myEvent" ] );
+try { boxAnnounce( "myEvent", {} ); p( "boxAnnounce", "ran" ); } catch( any e ) { p( "boxAnnounce type", e.type ); p( "boxAnnounce message", e.message ); }

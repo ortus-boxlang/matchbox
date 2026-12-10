@@ -1,0 +1,37 @@
+// rustCast( type, value ): Rust's `as` between primitive types, and str::parse for text.
+function expect( actual, expected, label ) {
+	if ( actual != expected ) { throw( message = label & ": expected [" & expected & "] got [" & actual & "]" ); }
+}
+function fails( fn, label ) {
+	var failed = false;
+	try { fn(); } catch ( any e ) { failed = true; }
+	if ( !failed ) { throw( message = label & ": expected an error" ); }
+}
+expect( rustCast( "u8", 300 ), 44, "u8 wraps" );
+expect( rustCast( "u8", -1 ), 255, "u8 of -1" );
+expect( rustCast( "i8", 200 ), -56, "i8 wraps" );
+expect( rustCast( "i16", 40000 ), -25536, "i16 wraps" );
+expect( rustCast( "i32", 3000000000 ), -1294967296, "i32 wraps" );
+expect( rustCast( "u32", -1 ), 4294967295, "u32 of -1" );
+expect( rustCast( "i64", 42 ), 42, "i64" );
+expect( rustCast( "usize", 7 ), 7, "usize" );
+expect( rustCast( "u8", 3.9 ), 3, "a fraction truncates" );
+expect( rustCast( "u8", 300.5 ), 255, "a fraction saturates" );
+expect( rustCast( "u8", -1.5 ), 0, "a negative fraction saturates at 0" );
+expect( rustCast( "i8", -200.5 ), -128, "a fraction saturates at the minimum" );
+expect( rustCast( "i32", "17" ), 17, "text is parsed" );
+expect( rustCast( "f64", "1.5" ), 1.5, "f64 of text" );
+expect( rustCast( "f32", 0.1 ) == 0.1, false, "f32 rounds" );
+expect( rustCast( "f32", 0.5 ), 0.5, "f32 exact" );
+expect( rustCast( "bool", "yes" ), true, "bool of yes" );
+expect( rustCast( "bool", 0 ), false, "bool of 0" );
+expect( rustCast( "String", 12 ), "12", "String of a number" );
+expect( rustCast( "str", true ), "true", "str of a boolean" );
+expect( rustCast( "char", "x" ), "x", "char" );
+expect( isNull( rustCast( "null", 5 ) ), true, "null" );
+expect( isNull( rustCast( "u8", javacast( "null", "" ) ) ), true, "a null stays null" );
+expect( rustCast( "U8", 5 ), 5, "type names are not case sensitive" );
+fails( function() { rustCast( "u8", "abc" ); }, "text that is not a number" );
+fails( function() { rustCast( "char", "xy" ); }, "char of two characters" );
+fails( function() { rustCast( "int", 1 ); }, "a Java type name" );
+println( "rustCast ok" );

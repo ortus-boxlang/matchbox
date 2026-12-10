@@ -104,14 +104,15 @@ impl DbDriver for MysqlDriver {
         let binary: Vec<bool> = result.columns().as_ref().iter().map(|c| c.character_set() == BINARY_CHARSET).collect();
         if columns.is_empty() {
             let affected = result.affected_rows() as usize;
-            return Ok(QueryResult { columns, rows: vec![vec![]; affected] });
+            let generated_key = result.last_insert_id().filter(|id| *id > 0).map(|id| SqlValue::Int(id as i64));
+            return Ok(QueryResult { columns, rows: vec![vec![]; affected], update_count: Some(affected), generated_key });
         }
         let mut rows = Vec::new();
         for row in result.by_ref() {
             let row = row.map_err(|e| format!("Query failed: {e}"))?;
             rows.push(row.unwrap().into_iter().enumerate().map(|(i, v)| from_mysql(v, binary.get(i).copied().unwrap_or(false))).collect());
         }
-        Ok(QueryResult { columns, rows })
+        Ok(QueryResult { columns, rows, ..Default::default() })
     }
 }
 

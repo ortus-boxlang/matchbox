@@ -1,1 +1,5 @@
-{}
+{
+	"datasources": {
+		"queryoracle": { "driver": "sqlite", "database": "/tmp/matchbox_oracle_query_boxlang.db" }
+	}
+}
