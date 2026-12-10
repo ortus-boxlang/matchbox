@@ -4,6 +4,8 @@ mod application_runtime;
 mod cookies;
 #[cfg(not(target_family = "wasm"))]
 pub mod multipart;
+#[cfg(not(target_family = "wasm"))]
+mod scheduler_host;
 mod sessions;
 #[cfg(not(target_family = "wasm"))]
 pub mod static_files;
@@ -424,6 +426,17 @@ pub async fn run_server(args: Args) -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
     // Every worker VM and application shares one cache, which holds copies of plain data.
     matchbox_vm::bifs::cache::share_caches_between_vms();
+    // The scheduler service has a VM and a thread of its own, and ends with the server.
+    #[cfg(not(target_family = "wasm"))]
+    let scheduler = scheduler_host::SchedulerHost::start()?;
+    let served = serve(args).await;
+    #[cfg(not(target_family = "wasm"))]
+    scheduler.stop();
+    served
+}
+
+/// Serves the application or the webroot of `args` until the server is stopped.
+async fn serve(args: Args) -> anyhow::Result<()> {
 
     if let Some(app_path) = &args.app {
         if let Err(err) = app_server::run_script_server_with_options(
@@ -576,6 +589,7 @@ pub async fn run_server(args: Args) -> anyhow::Result<()> {
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .tcp_nodelay(true)
+    .with_graceful_shutdown(app_server::shutdown_signal())
     .await?;
     Ok(())
 }

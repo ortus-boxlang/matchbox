@@ -272,6 +272,11 @@ pub struct Application {
     /// The folder of `.bxb` module bundles the app loads at startup (see [`crate::module_bundle`]), as given
     /// at build time; `MATCHBOX_MODULES_HOME` replaces it.
     pub modules_home: Option<String>,
+    /// The compiled scheduler code (what `__bxSchedulerBoot` and `__bxSchedulerShutdownAll` need). A native
+    /// binary has no compiler, so the scheduler service loads this when the program starts with persisted
+    /// tasks or configured schedulers to run, or when the tasks file is watched. `None` for a program run
+    /// from source, whose host compiles the code itself.
+    pub scheduler: Option<Chunk>,
 }
 impl Application {
     pub fn from_executable(bytes: &[u8]) -> Result<Self> {
@@ -313,12 +318,20 @@ impl Application {
         let module_mappings = loaded.mappings(vm)?;
         vm.add_path_mappings(module_mappings.into_iter().map(|m| crate::paths::PathMapping::new(&m.name, m.path, m.external)));
         self.chunk.reconstruct_functions();
-        // Modules are loaded and their interceptors are registered: the runtime is up.
-        let started = crate::services::announce_runtime_start(vm).map_err(anyhow::Error::msg);
+        if let Some(mut scheduler) = self.scheduler.take() {
+            scheduler.reconstruct_functions();
+            crate::services::set_boot_chunk(scheduler);
+        }
+        // The modules are loaded, as BoxLang loads them before it starts the scheduler service, so a
+        // persisted task can use a module's classes. The services start, and the runtime is up.
+        let started = crate::services::start(vm)
+            .map_err(anyhow::Error::msg)
+            .and_then(|()| crate::services::announce_runtime_start(vm).map_err(anyhow::Error::msg));
         let result = started.and_then(|()| vm.interpret(self.chunk));
         let ended = crate::services::announce_runtime_shutdown(vm, false).map_err(anyhow::Error::msg);
-        let shutdown = loaded.unload(vm).and(ended);
-        match (result, shutdown) {
+        let unloaded = loaded.unload(vm).and(ended);
+        let stopped = crate::services::shutdown(vm, false).map_err(anyhow::Error::msg);
+        match (result, unloaded.and(stopped)) {
             (Err(error), _) | (Ok(_), Err(error)) => Err(error),
             (Ok(value), Ok(())) => Ok(value),
         }

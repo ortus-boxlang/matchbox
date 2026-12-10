@@ -230,16 +230,25 @@ pub fn load_class_file_bif(
     Ok(types::BxValue::new_ptr(name))
 }
 
-/// Compiles the scheduler's script code (the boot and shutdown functions and what they call) and
-/// loads it into `vm`. The scheduler service calls it when the runtime starts with work to do.
+/// Compiles the scheduler's script code: the boot and shutdown functions the scheduler service calls, and
+/// what they need from the prelude. A native binary carries this chunk, because it cannot compile it.
+///
+/// # Errors
+///
+/// Fails when the code does not compile.
+fn scheduler_boot_chunk() -> Result<Chunk> {
+    let keep = vec!["__bxSchedulerBoot".to_string(), "__bxSchedulerShutdownAll".to_string()];
+    matchbox_compiler::compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])
+}
+
+/// Loads the scheduler's script code into `vm`. The scheduler service calls it when the runtime starts
+/// with work to do.
 ///
 /// # Errors
 ///
 /// Fails when the code does not compile or run.
 fn load_scheduler_boot(vm: &mut dyn types::BxVM) -> Result<(), String> {
-    let keep = vec!["__bxSchedulerBoot".to_string(), "__bxSchedulerShutdownAll".to_string()];
-    let chunk = matchbox_compiler::compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])
-        .map_err(|e| format!("Cannot compile the scheduler: {e}"))?;
+    let chunk = scheduler_boot_chunk().map_err(|e| format!("Cannot compile the scheduler: {e}"))?;
     vm.interpret_chunk(chunk).map(|_| ())
 }
 
@@ -882,11 +891,9 @@ pub fn run() -> Result<()> {
             let mut vm = vm::VM::new_with_args(std_env::args().collect());
             #[cfg(feature = "jit")]
             vm.enable_jit();
-            matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
-            let ran = application.run(&mut vm, &matchbox_vm::bundle::cache_root());
-            let ended = matchbox_vm::services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
-            ran?;
-            return ended;
+            // The application starts the services once its modules are loaded, and shuts them down.
+            application.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
+            return Ok(());
         }
     }
     if let Ok(embedded_chunk) = load_embedded_bytecode() {
@@ -2167,6 +2174,7 @@ fn process_file_with_args(
                 { matchbox_vm::bundle::Application {
                     chunk: chunk.clone(), modules: module_programs::prepare(&modules_info, matchbox_vm::bundle::TARGET)?,
                     resources: Default::default(), mappings: runtime_mappings(), modules_home: modules_home(),
+                    scheduler: Some(scheduler_boot_chunk()?),
                 }.append_to(&[])? }
                 #[cfg(any(target_family = "wasm", target_os = "espidf"))]
                 { bail!("Module application envelopes currently require a desktop host"); }
@@ -2381,9 +2389,9 @@ fn run_chunk_with_args(
     vm.enable_jit();
 
     matchbox_vm::services::set_boot_loader(load_scheduler_boot);
-    matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
     let ran: Result<()> = (|| {
         if modules.is_empty() {
+            matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
             matchbox_vm::services::announce_runtime_start(&mut vm).map_err(anyhow::Error::msg)?;
             let ran = vm.interpret(chunk);
             let ended = matchbox_vm::services::announce_runtime_shutdown(&mut vm, false).map_err(anyhow::Error::msg);
@@ -2396,7 +2404,7 @@ fn run_chunk_with_args(
                 if modules.iter().zip(&prepared).any(|(source, compiled)| source.has_native && compiled.artifact.is_none()) {
                     bail!("Source-only native modules require --target native; publish a prebuilt artifact for runtime loading");
                 }
-                matchbox_vm::bundle::Application { chunk, modules: prepared, resources: Default::default(), mappings: runtime_mappings(), modules_home: None }.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
+                matchbox_vm::bundle::Application { chunk, modules: prepared, resources: Default::default(), mappings: runtime_mappings(), modules_home: None, scheduler: None }.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
             }
             #[cfg(any(target_family = "wasm", target_os = "espidf"))]
             { bail!("Runtime module initialization currently requires a desktop host"); }
@@ -2543,21 +2551,29 @@ fn produce_native_binary(
     let stub_key = if target == "native" { "host" } else { target };
     let native_bytes = stubs::get_stub(stub_key)?;
     let mut binary_bytes = native_bytes.to_vec();
-    let chunk_bytes = matchbox_vm::types::shared::encode(chunk)?;
-    let chunk_len = chunk_bytes.len() as u64;
     let resources = matchbox_vm::resources::collect().map_err(|e| anyhow::anyhow!(e))?;
-    if modules.is_empty() && resources.files.is_empty() && modules_home().is_none() {
-        binary_bytes.extend_from_slice(&chunk_bytes);
-        binary_bytes.extend_from_slice(&chunk_len.to_le_bytes());
-        binary_bytes.extend_from_slice(MAGIC_FOOTER);
-    } else {
-        #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-        {
-            let modules = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, module_programs::output_target(Some(target)))? };
-            binary_bytes = matchbox_vm::bundle::Application { chunk: chunk.clone(), modules, resources, mappings: runtime_mappings(), modules_home: modules_home() }.append_to(native_bytes)?;
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    {
+        // Every native binary carries the scheduler's code: persisted tasks can appear after it was built.
+        let modules = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, module_programs::output_target(Some(target)))? };
+        binary_bytes = matchbox_vm::bundle::Application {
+            chunk: chunk.clone(), modules, resources, mappings: runtime_mappings(), modules_home: modules_home(),
+            scheduler: Some(scheduler_boot_chunk()?),
         }
-        #[cfg(any(target_family = "wasm", target_os = "espidf"))]
-        { let _ = resources; bail!("Native module and resource packaging currently requires a desktop host"); }
+        .append_to(native_bytes)?;
+    }
+    #[cfg(any(target_family = "wasm", target_os = "espidf"))]
+    {
+        if modules.is_empty() && resources.files.is_empty() && modules_home().is_none() {
+            let chunk_bytes = matchbox_vm::types::shared::encode(chunk)?;
+            let chunk_len = chunk_bytes.len() as u64;
+            binary_bytes.extend_from_slice(&chunk_bytes);
+            binary_bytes.extend_from_slice(&chunk_len.to_le_bytes());
+            binary_bytes.extend_from_slice(MAGIC_FOOTER);
+        } else {
+            let _ = resources;
+            bail!("Native module and resource packaging currently requires a desktop host");
+        }
     }
     let out_path = output.map(|p| p.to_path_buf()).unwrap_or_else(|| {
         if cfg!(windows) {
@@ -2961,6 +2977,7 @@ use std::collections::HashMap;
                 resources: matchbox_vm::resources::collect().map_err(|e| anyhow::anyhow!(e))?,
                 mappings: runtime_mappings(),
                 modules_home: None,
+                scheduler: Some(scheduler_boot_chunk()?),
             };
             let bytes = application.append_to(&[])?;
             code.push_str(&format!(r#"
