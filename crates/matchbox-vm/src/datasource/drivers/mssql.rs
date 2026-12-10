@@ -120,6 +120,10 @@ impl DbDriver for MssqlDriver {
         "mssql"
     }
 
+    fn database_info(&self, request: &crate::datasource::traits::InfoRequest) -> Result<QueryResult, String> {
+        super::info_sql::run(self, super::info_sql::Dialect::Mssql, request)
+    }
+
     fn connect(&self) -> Result<Box<dyn DbConnection>, String> {
         Ok(Box::new(MssqlConnection { shared: self.shared.clone(), connection: Some(self.shared.take()?) }))
     }

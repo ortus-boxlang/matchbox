@@ -43,6 +43,10 @@ impl DbDriver for PostgresDriver {
         "postgresql"
     }
 
+    fn database_info(&self, request: &crate::datasource::traits::InfoRequest) -> Result<QueryResult, String> {
+        super::info_sql::run(self, super::info_sql::Dialect::Postgres, request)
+    }
+
     fn connect(&self) -> Result<Box<dyn DbConnection>, String> {
         let mut conn = self.pool.get().map_err(|e| format!("Failed to get connection: {}", e))?;
         let token = conn.cancel_token();

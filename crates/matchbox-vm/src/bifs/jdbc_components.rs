@@ -1,4 +1,4 @@
-//! The `bx:query` and `bx:queryParam` components.
+//! The `bx:query`, `bx:queryParam` and `bx:dbInfo` components.
 //!
 //! `bx:query` is `queryExecute()` for templates: the SQL is what its body writes, and every `bx:queryParam` in
 //! the body writes a `?` (or several, for a list) and adds its value to the parameters. The attributes are the
@@ -30,7 +30,7 @@ const OPTIONS: [&str; 15] = [
 
 /// Whether `name` is a component this module implements.
 pub fn is_builtin(name: &str) -> bool {
-    name.eq_ignore_ascii_case("query") || name.eq_ignore_ascii_case("queryparam")
+    ["query", "queryparam", "dbinfo"].iter().any(|builtin| name.eq_ignore_ascii_case(builtin))
 }
 
 /// Runs the component `name` (see [`is_builtin`]).
@@ -42,6 +42,8 @@ pub fn run(vm: &mut dyn BxVM, name: &str, attributes: BxValue, body: BxValue) ->
     let id = attributes.as_gc_id().ok_or("Component attributes must be a struct")?;
     if name.eq_ignore_ascii_case("queryparam") {
         query_param(vm, id)
+    } else if name.eq_ignore_ascii_case("dbinfo") {
+        db_info(vm, id)
     } else {
         query(vm, id, body)
     }
@@ -93,5 +95,63 @@ fn query_param(vm: &mut dyn BxVM, id: usize) -> Result<(), String> {
     }
     vm.array_push(parameters, BxValue::new_ptr(parameter));
     vm.write_output("?");
+    Ok(())
+}
+
+/// The values `type` accepts, in the order BoxLang lists them in its message.
+const INFO_TYPES: [&str; 7] = ["procedures", "version", "columns", "index", "foreignkeys", "dbnames", "tables"];
+
+/// The table types `filter` accepts.
+const TABLE_TYPES: [&str; 4] = ["GLOBAL TEMPORARY", "SYSTEM TABLE", "TABLE", "VIEW"];
+
+/// Raises a typed exception and returns its message as the error.
+fn raise(vm: &mut dyn BxVM, exception: &str, message: String) -> String {
+    let _ = vm.raise_typed_exception(exception, &message, "");
+    message
+}
+
+/// `bx:dbInfo`: asks the driver of the datasource for its metadata and stores the query in the variable `name`.
+fn db_info(vm: &mut dyn BxVM, id: usize) -> Result<(), String> {
+    use crate::datasource::traits::{InfoKind, InfoRequest};
+    let text = |vm: &mut dyn BxVM, key: &str| attribute(vm, id, key).map(|value| vm.to_string(value)).filter(|value| !value.is_empty());
+    let kind_text = text(vm, "type").unwrap_or_default().to_ascii_lowercase();
+    let kind = match kind_text.as_str() {
+        "dbnames" => InfoKind::DbNames,
+        "tables" => InfoKind::Tables,
+        "columns" => InfoKind::Columns,
+        "foreignkeys" => InfoKind::ForeignKeys,
+        "index" => InfoKind::Index,
+        "procedures" => InfoKind::Procedures,
+        "version" => InfoKind::Version,
+        _ => {
+            let message = format!("Input [type] for component [DBInfo] must be one of the following values: {}", INFO_TYPES.join(", "));
+            return Err(raise(vm, "BoxValidationException", message));
+        }
+    };
+    let table = text(vm, "table");
+    if matches!(kind, InfoKind::Columns | InfoKind::ForeignKeys | InfoKind::Index) && table.is_none() {
+        let message = "Input [type] for component [DBInfo] requires the following records to be present: table".to_string();
+        return Err(raise(vm, "BoxValidationException", message));
+    }
+    let filter = text(vm, "filter");
+    if let Some(filter) = filter.as_deref().filter(|filter| !TABLE_TYPES.contains(filter)) {
+        let message = format!("Invalid [dbinfo] type=table filter [{filter}]. Supported table types are {}.", TABLE_TYPES.join(", "));
+        return Err(raise(vm, "BoxValidationException", message));
+    }
+    let datasource = text(vm, "datasource").unwrap_or_else(|| "default".to_string());
+    let Some(driver) = crate::datasource::registry::get(&datasource) else {
+        let message = format!(
+            "Datasource with name [{datasource}] not found in the application or globally. Registered datasources are: [{}]",
+            crate::datasource::registry::names().join(", ")
+        );
+        return Err(raise(vm, "database", message));
+    };
+    let request = InfoRequest { kind, table, pattern: text(vm, "pattern"), filter, dbname: text(vm, "dbname") };
+    let result = driver.database_info(&request).map_err(|message| raise(vm, "database", message))?;
+    let query = crate::datasource::BxQuery::from_result(result);
+    let value = BxValue::new_ptr(vm.native_object_new(std::rc::Rc::new(std::cell::RefCell::new(query))));
+    if let Some(name) = text(vm, "name") {
+        super::cache_component::set_variable(vm, &name, value)?;
+    }
     Ok(())
 }
