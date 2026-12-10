@@ -640,7 +640,11 @@ pub fn invoke(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
         .ok_or_else(|| "invoke() requires an active execution context".to_string())?;
 
     // A class instance: call the method by name, as BoxLang's invoke( instance, name, args ) does.
-    if target.as_gc_id().is_some() && !vm.is_struct_value(target) {
+    if !target.is_null()
+        && !vm.is_string_value(target)
+        && target.as_gc_id().is_some()
+        && !vm.is_struct_value(target)
+    {
         return vm.call_method_by_value(target, &method, call_args, chunk);
     }
 
