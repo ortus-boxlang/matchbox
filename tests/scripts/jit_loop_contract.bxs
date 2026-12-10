@@ -69,9 +69,9 @@ function runLoopContract() {
     println("Function loop JIT / rollback / scope aliases / intrinsic guards / yields / GC: OK");
 }
 runLoopContract();
-// MatchBox-specific: JVM int floors negatives and takes precedence over this
-// captured binding. The JIT must preserve current VM truncation/lookup semantics.
-function truncatedLoop(value, limit) {
+// int floors negatives, as on the JVM, and takes precedence over this captured
+// binding. The JIT must preserve the VM's flooring and lookup semantics.
+function flooredLoop(value, limit) {
     var result=0; var count=0;
     while (count<limit) { result=int(value); count=count+1; }
     return result;
@@ -80,7 +80,7 @@ function checkShadowedIntrinsic() {
     var shadowed=makeShadowedSearch(); var i=0; var before=0;
     var tokens=[{start:3},{start:6},{start:9},{start:12},{start:15},{start:18},{start:21}];
     for (i=0; i<250; i++) {
-        assert truncatedLoop(-2.3,4)==-2;
+        assert flooredLoop(-2.3,4)==-3;
         assert shadowed.invoke(tokens,12)==4;
     }
     before=shadowed.calls.value;

@@ -1,0 +1,17 @@
+// systemCacheClear(): which names clear what, and what an unknown name does.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+c = cache();
+c.set( "plain", 1 ); c.set( "BL_QUERY_123", 2 ); c.set( "bl_query_9", 3 );
+other = cacheService().createCache( "sc30", "BoxCacheProvider", { reapFrequency: 3600 } ); other.set( "keep", 1 );
+p( "returns null", isNull( systemCacheClear( "query" ) ) );
+p( "after query", ts( c.getKeys() ) );
+c.set( "BL_QUERY_123", 2 );
+systemCacheClear( "OBJECT" );
+p( "after object", c.getSize() & " other=" & other.getSize() );
+c.set( "x", 1 ); systemCacheClear( "template" ); p( "after template", c.getSize() );
+c.set( "x", 1 );
+for ( n in [ "ct", "function", "http", "codesnippets", "tag", "customtag", "cfc", "component", "class", "classfiles", "page", "methodhandle", "applicationdescriptor" ] ) { systemCacheClear( n ); }
+p( "after names that do not touch the default cache", c.getSize() );
+systemCacheClear(); p( "after all", c.getSize() & " other=" & other.getSize() );
+try { systemCacheClear( "bogus" ); p( "bogus", "accepted" ); } catch ( any e ) { p( "bogus type", e.type ); p( "bogus", reReplace( e.message, "values: .*$", "values: <list>" ) ); }

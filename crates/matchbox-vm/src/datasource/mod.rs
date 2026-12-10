@@ -8,8 +8,12 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
+use crate::cache::portable::{PortableCell, PortableQuery};
 use crate::types::{BxNativeObject, BxVM, BxValue};
 use traits::{QueryColumn, QueryColumnType, SqlValue};
+
+/// Brand `native_object_data` uses to recognize a [`BxQuery`].
+pub const QUERY_BRAND: &str = "matchbox.query";
 
 /// A BoxLang query result object, stored column-major: `data[col_idx][row_idx]`.
 pub struct BxQuery {
@@ -50,6 +54,56 @@ impl BxQuery {
             record_count,
             current_row: 1,
         }
+    }
+
+    /// An owned copy of this query that holds no VM handles, for a cache that several VMs share.
+    pub fn to_portable(&self) -> PortableQuery {
+        let tag = |t: &QueryColumnType| match t {
+            QueryColumnType::Other(name) => format!("other:{name}"),
+            known => col_type_name(known).to_string(),
+        };
+        let cell = |v: &SqlValue| match v {
+            SqlValue::Null => PortableCell::Null,
+            SqlValue::Bool(b) => PortableCell::Bool(*b),
+            SqlValue::Int(i) => PortableCell::Int(*i),
+            SqlValue::Float(f) => PortableCell::Float(*f),
+            SqlValue::Text(t) => PortableCell::Text(t.clone()),
+            SqlValue::Bytes(b) => PortableCell::Bytes(b.clone()),
+        };
+        PortableQuery {
+            columns: self.columns.iter().map(|c| (c.name.clone(), tag(&c.col_type))).collect(),
+            data: self.data.iter().map(|column| column.iter().map(cell).collect()).collect(),
+            record_count: self.record_count,
+        }
+    }
+
+    /// Builds a query from the copy [`BxQuery::to_portable`] made. The current row starts at 1.
+    pub fn from_portable(portable: &PortableQuery) -> Self {
+        let col_type = |tag: &str| match tag.strip_prefix("other:") {
+            Some(name) => QueryColumnType::Other(name.to_string()),
+            None => parse_col_type(tag),
+        };
+        let cell = |c: &PortableCell| match c {
+            PortableCell::Null => SqlValue::Null,
+            PortableCell::Bool(b) => SqlValue::Bool(*b),
+            PortableCell::Int(i) => SqlValue::Int(*i),
+            PortableCell::Float(f) => SqlValue::Float(*f),
+            PortableCell::Text(t) => SqlValue::Text(t.clone()),
+            PortableCell::Bytes(b) => SqlValue::Bytes(b.clone()),
+        };
+        BxQuery {
+            columns: portable.columns.iter().map(|(name, tag)| QueryColumn { name: name.clone(), col_type: col_type(tag) }).collect(),
+            data: portable.data.iter().map(|column| column.iter().map(cell).collect()).collect(),
+            record_count: portable.record_count,
+            current_row: 1,
+        }
+    }
+
+    /// The rows of this query as a driver result, so the code that builds a query from a result can
+    /// rebuild one from a cached copy.
+    pub fn to_result(&self) -> traits::QueryResult {
+        let rows = (0..self.record_count).map(|row| self.data.iter().map(|column| column[row].clone()).collect()).collect();
+        traits::QueryResult { columns: self.columns.clone(), rows, update_count: None, generated_key: None }
     }
 
     /// Returns the index of the column called `name` (case-insensitive), if the query has one.
@@ -136,6 +190,10 @@ impl fmt::Debug for BxQuery {
 }
 
 impl BxNativeObject for BxQuery {
+    fn native_data(&self, kind: &str) -> Option<*mut std::ffi::c_void> {
+        (kind == QUERY_BRAND).then_some(self as *const Self as *mut std::ffi::c_void)
+    }
+
     fn get_property(&self, name: &str) -> BxValue {
         match name.to_lowercase().as_str() {
             "recordcount" => BxValue::new_number(self.record_count as f64),
@@ -963,5 +1021,28 @@ pub fn parse_col_type(s: &str) -> QueryColumnType {
         }
         "object" => QueryColumnType::Varchar, // default to varchar for "object" type
         other => QueryColumnType::Other(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    /// A query keeps its columns, types, cells and row count through the copy a shared cache holds.
+    #[test]
+    fn a_query_survives_the_portable_copy() {
+        let mut query = BxQuery::new(vec![
+            QueryColumn { name: "id".into(), col_type: QueryColumnType::Integer },
+            QueryColumn { name: "odd".into(), col_type: QueryColumnType::Other("geometry".into()) },
+        ]);
+        query.data = vec![vec![SqlValue::Int(1), SqlValue::Int(2)], vec![SqlValue::Text("a".into()), SqlValue::Null]];
+        query.record_count = 2;
+        let back = BxQuery::from_portable(&query.to_portable());
+        assert_eq!(back.record_count, 2);
+        assert_eq!(back.data, query.data);
+        assert_eq!(back.columns[0].col_type, QueryColumnType::Integer);
+        assert_eq!(back.columns[1].col_type, QueryColumnType::Other("geometry".into()));
+        assert_eq!(back.to_result().rows.len(), 2);
+        assert_eq!(back.to_result().rows[1], vec![SqlValue::Int(2), SqlValue::Null]);
     }
 }

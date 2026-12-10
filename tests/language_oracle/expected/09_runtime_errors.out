@@ -1,0 +1,13 @@
+divide: Application | You cannot divide by zero.
+integer divide: Application | You cannot divide by zero.
+mod: Application | You cannot divide by zero.
+mod keyword: Application | You cannot divide by zero.
+array index past the end: Application | Array index [2] is out of bounds for an array of length [1]
+array index 0: Application | Arrays cannot be accessed by an index of 0.
+array index in range: no error
+undefined variable: Application | The requested key [nope] was not located in any scope or it's undefined
+null dereference: Application | Cannot dereference key [a] on a null object
+listGetAt past the end: Application | Index [5] out of bounds for list with 2 elements.
+cast to a number: BoxCastException | Can't cast [abc] to a int.
+caught by type Application
+caught by type BoxCastException

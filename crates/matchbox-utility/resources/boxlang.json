@@ -36,6 +36,12 @@
 				"appender": "file",
 				"encoder": "text"
 			},
+			// The scheduler service and its tasks: scheduler.log
+			"scheduler": {
+				"level": "INFO",
+				"appender": "file",
+				"encoder": "text"
+			},
 			// writeLog() and bx:log write here unless they name another log: application.log
 			"application": {
 				"level": "WARN",

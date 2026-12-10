@@ -1,0 +1,8 @@
+returns null = true
+after query = [plain]
+after object = 0 other=1
+after template = 0
+after names that do not touch the default cache = 1
+after all = 0 other=1
+bogus type = BoxValidationException
+bogus = Input [cacheName] for component [systemCacheClear] must be one of the following values: <list>

@@ -15,17 +15,16 @@ use crate::datasource::{BxQuery, bx_to_sql, registry, sql_to_bx};
 use crate::qoq;
 #[cfg(feature = "bif-datasource")]
 use std::cell::RefCell;
+#[cfg(all(feature = "bif-datasource", feature = "qoq", not(target_arch = "wasm32")))]
 use std::collections::HashMap;
 #[cfg(feature = "bif-datasource")]
 use std::rc::Rc;
+#[cfg(all(feature = "bif-datasource", feature = "qoq", not(target_arch = "wasm32")))]
 use std::sync::{Mutex, OnceLock};
 #[cfg(feature = "bif-datasource")]
 use std::time::Instant;
 
 #[cfg(feature = "bif-datasource")]
-static QUERY_CACHE: OnceLock<
-    Mutex<HashMap<String, (crate::datasource::traits::QueryResult, Instant)>>,
-> = OnceLock::new();
 
 // ─── datasourceRegister ──────────────────────────────────────────────────────
 #[cfg(feature = "bif-datasource")]
@@ -376,35 +375,29 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     // Inside a `transaction { }` block a query on the transaction's datasource runs on its connection.
     let in_transaction = !is_qoq && username.is_none() && super::transaction::attach(vm, &datasource_name)?;
 
-    let configured_cache_key = cache_key.clone();
-    let cache_key =
-        cache_key.unwrap_or_else(|| format!("{}:{}:{}:{:?}", datasource_name, username.as_deref().unwrap_or(""), sql, params));
+    // BoxLang names the entry after the statement, the values and the datasource when the call names no key.
+    let cache_key = cache_key.unwrap_or_else(|| default_cache_key(&sql, &params, &datasource_name, username.as_deref(), password.as_deref()));
+    // A negative timeout removes the entry and runs the statement uncached.
     let cache_expired = cache_timeout.is_some_and(|timeout| timeout < 0.0);
-    if cache_expired {
-        if let Some(cache) = QUERY_CACHE.get() {
-            cache
-                .lock()
-                .map_err(|_| "Query cache is poisoned".to_string())?
-                .clear();
-        }
+    let cacheable = cache_enabled && !cache_expired;
+    let query_cache = if cache_enabled { Some(super::cache::query_cache_name(vm, cache_provider.as_deref())?) } else { None };
+    if cache_expired && let Some(cache) = query_cache.as_deref() {
+        super::cache::query_cache_clear(vm, cache, &cache_key)?;
     }
     let mut cached = false;
     let started = Instant::now();
-    let will_hit_cache = cache_enabled
-        && !cache_expired
-        && QUERY_CACHE.get().is_some_and(|cache| {
-            cache.lock().is_ok_and(|cache| {
-                cache.get(&cache_key).is_some_and(|(_, created)| {
-                    cache_timeout.is_none_or(|timeout| timeout <= 0.0 || created.elapsed().as_secs_f64() < timeout)
-                })
-            })
-        });
+    // The early check BoxLang makes before it asks for a connection: a hit, or the first of two misses.
+    let mut early_hit = match query_cache.as_deref().filter(|_| cacheable) {
+        Some(cache) => super::cache::query_cache_get(vm, cache, &cache_key)?,
+        None => None,
+    };
+    let will_hit_cache = early_hit.is_some();
     if vm.has_interceptors("preQueryExecute") {
         let sql_value = BxValue::new_ptr(vm.string_new(sql.clone()));
         let bindings = bindings_array(vm, &params);
         let dbtype = BxValue::new_ptr(vm.string_new(db_type.clone()));
         let context = crate::datasource::events::context_object(vm);
-        let pending = pending_for_event(vm, &sql, &params, configured_cache_key.as_deref(), &datasource_name);
+        let pending = pending_for_event(vm, &sql, &params, Some(cache_key.as_str()), &datasource_name);
         let fields = [
             ("sql", sql_value),
             ("bindings", bindings),
@@ -416,25 +409,22 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         announce_query_event(vm, "preQueryExecute", &fields)?;
     }
     let executed = (|| -> Result<crate::datasource::traits::QueryResult, String> {
-    let result = if cache_enabled && !cache_expired {
-        let cache = QUERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        let mut cache = cache
-            .lock()
-            .map_err(|_| "Query cache is poisoned".to_string())?;
-        let valid = cache.get(&cache_key).is_some_and(|(_, created)| {
-            cache_timeout
-                .is_none_or(|timeout| timeout <= 0.0 || created.elapsed().as_secs_f64() < timeout)
-        });
-        if valid {
-            cached = true;
-            cache
-                .get(&cache_key)
-                .map(|(query, _)| query.clone())
-                .unwrap()
-        } else {
-            let result = run_statement(vm, driver.as_ref(), in_transaction, &sql, &params, statement_timeout)?;
-            cache.insert(cache_key.clone(), (result.clone(), Instant::now()));
-            result
+    let result = if let Some(hit) = early_hit.take() {
+        cached = true;
+        hit
+    } else if let Some(cache) = query_cache.as_deref().filter(|_| cacheable) {
+        // BoxLang reads the key again once it has a connection, so a first run counts two misses.
+        match super::cache::query_cache_get(vm, cache, &cache_key)? {
+            Some(hit) => {
+                cached = true;
+                hit
+            }
+            None => {
+                let result = run_statement(vm, driver.as_ref(), in_transaction, &sql, &params, statement_timeout)?;
+                let seconds = |value: Option<f64>| value.map(|v| v as i64);
+                super::cache::query_cache_set(vm, cache, &cache_key, &result, seconds(cache_timeout), seconds(cache_last_access_timeout))?;
+                result
+            }
         }
     } else {
         run_statement(vm, driver.as_ref(), in_transaction, &sql, &params, statement_timeout)?
@@ -451,7 +441,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                     vm.struct_set(exception, key, value);
                 }
                 let context = crate::datasource::events::context_object(vm);
-                let pending = pending_for_event(vm, &sql, &params, configured_cache_key.as_deref(), &datasource_name);
+                let pending = pending_for_event(vm, &sql, &params, Some(cache_key.as_str()), &datasource_name);
                 let fields = [
                     ("exception", BxValue::new_ptr(exception)),
                     ("executionTime", BxValue::new_number(started.elapsed().as_secs_f64() * 1000.0)),
@@ -498,7 +488,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
             // BoxLang reports 0 here for a query of queries.
             record_count: if is_qoq { 0 } else { query.record_count },
             cached,
-            cache_key: configured_cache_key.clone(),
+            cache_key: Some(cache_key.clone()),
+            cache_provider: query_cache.clone().filter(|_| cached),
             cache_timeout,
             cache_last_access_timeout,
             datasource: datasource_name.clone(),
@@ -513,7 +504,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
             let rendered_sql = vm.struct_get(metadata, "sql");
             let bindings = bindings_array(vm, &params);
             let context = crate::datasource::events::context_object(vm);
-            let pending = pending_for_event(vm, &sql, &params, configured_cache_key.as_deref(), &datasource_name);
+            let pending = pending_for_event(vm, &sql, &params, Some(cache_key.as_str()), &datasource_name);
             let executed_query = crate::datasource::events::executed_query_object(
                 vm,
                 crate::datasource::events::ExecutedQuery::new(details.clone(), result_for_event.unwrap_or_default()),
@@ -893,7 +884,7 @@ fn pending_for_event(vm: &mut dyn BxVM, sql: &str, params: &[QueryParam], cache_
     let rendered = render_sql(sql, params);
     let cache_key = match cache_key {
         Some(key) => key.to_string(),
-        None => default_cache_key(&rendered, datasource),
+        None => default_cache_key(sql, params, datasource, None, None),
     };
     events::pending_query_object(
         vm,
@@ -901,11 +892,45 @@ fn pending_for_event(vm: &mut dyn BxVM, sql: &str, params: &[QueryParam], cache_
     )
 }
 
-/// The key BoxLang caches a query under when the call names none: `BL_QUERY_<hash>-<hash>` of the statement with
-/// its values and of the datasource, both Java string hashes.
+/// The key BoxLang caches a query under when the call names none: `BL_QUERY_` followed by the decimal text
+/// of the Java hash of the statement (with `?` placeholders), of the list of bound values and of the
+/// datasource name, then of the user name and the password when the call gives them. Nothing separates the numbers.
+///
+/// The hash of the values is `java.util.List.hashCode`. It matches BoxLang for strings, whole numbers,
+/// booleans and null. A whole number is hashed as an `Integer`, whatever its type in the script. A fractional number
+/// (BoxLang holds it as a `BigDecimal`) and binary data have hashes MatchBox cannot reproduce.
 #[cfg(feature = "bif-datasource")]
-fn default_cache_key(rendered_sql: &str, datasource: &str) -> String {
-    format!("BL_QUERY_{}-{}", java_string_hash(rendered_sql), java_string_hash(datasource))
+fn default_cache_key(sql: &str, params: &[QueryParam], datasource: &str, username: Option<&str>, password: Option<&str>) -> String {
+    let mut key = format!("BL_QUERY_{}{}{}", java_string_hash(sql), java_list_hash(params), java_string_hash(datasource));
+    for secret in [username, password].into_iter().flatten() {
+        key.push_str(&java_string_hash(secret).to_string());
+    }
+    key
+}
+
+/// `java.util.List.hashCode` of the bound values, each hashed as the Java object BoxLang binds.
+#[cfg(feature = "bif-datasource")]
+fn java_list_hash(params: &[QueryParam]) -> i32 {
+    params.iter().fold(1i32, |hash, param| {
+        let element = match &param.value {
+            SqlValue::Null => 0,
+            SqlValue::Bool(true) => 1231,
+            SqlValue::Bool(false) => 1237,
+            SqlValue::Int(i) => match i32::try_from(*i) {
+                Ok(small) => small,
+                Err(_) => (*i ^ ((*i as u64) >> 32) as i64) as i32,
+            },
+            // MatchBox holds every number as a decimal; BoxLang binds a whole number as an `Integer`.
+            SqlValue::Float(f) if f.fract() == 0.0 && f.abs() <= f64::from(i32::MAX) => *f as i32,
+            SqlValue::Float(f) => {
+                let bits = if f.is_nan() { 0x7ff8_0000_0000_0000u64 } else { f.to_bits() };
+                (bits ^ (bits >> 32)) as i32
+            }
+            SqlValue::Text(text) => java_string_hash(text),
+            SqlValue::Bytes(_) => 0,
+        };
+        hash.wrapping_mul(31).wrapping_add(element)
+    })
 }
 
 /// Announces the query event `state` with `fields` when a listener is registered for it, and returns the
@@ -1741,12 +1766,16 @@ pub(crate) fn query_result_metadata(vm: &mut dyn BxVM, details: &crate::datasour
     // BoxLang names the entry `BL_QUERY_<hash of the statement>-<hash of the datasource>` when no key was given.
     let cache_key = match details.cache_key.as_deref() {
         Some(key) => key.to_string(),
-        None => default_cache_key(&rendered, &details.datasource),
+        None => default_cache_key(&details.sql, &details.params, &details.datasource, None, None),
     };
     let cache_key = BxValue::new_ptr(vm.string_new(cache_key));
     vm.struct_set(metadata_id, "cacheKey", cache_key);
-    // BoxLang leaves the provider unset in the details even when the call names one.
-    vm.struct_set(metadata_id, "cacheProvider", BxValue::new_null());
+    // BoxLang names the cache only on a result that came from it.
+    let provider = match details.cache_provider.as_deref() {
+        Some(name) => BxValue::new_ptr(vm.string_new(name.to_string())),
+        None => BxValue::new_null(),
+    };
+    vm.struct_set(metadata_id, "cacheProvider", provider);
     let timeout = super::duration::from_seconds(vm, details.cache_timeout.unwrap_or(0.0)).unwrap_or_else(|_| BxValue::new_number(0.0));
     vm.struct_set(metadata_id, "cacheTimeout", timeout);
     let idle = super::duration::from_seconds(vm, details.cache_last_access_timeout.unwrap_or(0.0)).unwrap_or_else(|_| BxValue::new_number(0.0));
@@ -1994,5 +2023,34 @@ mod timeout_tests {
     fn a_statement_in_time_returns_its_result() {
         let mut conn = Slow { cancelled: Arc::default(), cancellable: true, limit: Duration::from_millis(10) };
         assert!(run_on_connection_with_timeout(&mut conn, "x", &[], Duration::from_secs(5)).is_ok());
+    }
+}
+
+/// Tests of the default cache key of a query.
+#[cfg(all(test, feature = "bif-datasource"))]
+mod cache_key_tests {
+    use super::*;
+
+    /// Oracle case 31: the default key of a cached query, decoded from BoxLang's own output.
+    /// `SELECT * FROM qc WHERE id = ?` with `[ 2 ]` on `jdbcoracle` is `BL_QUERY_` + `1444305602` + `33` + `238962745`.
+    #[test]
+    fn default_cache_key_matches_boxlang() {
+        let params = [QueryParam { value: SqlValue::Int(2), sql_type: None }];
+        assert_eq!(
+            default_cache_key("SELECT * FROM qc WHERE id = ?", &params, "jdbcoracle", None, None),
+            "BL_QUERY_144430560233238962745"
+        );
+        // MatchBox holds the number 2 as a decimal; BoxLang binds it as an Integer.
+        let decimal = [QueryParam { value: SqlValue::Float(2.0), sql_type: None }];
+        assert_eq!(java_list_hash(&decimal), java_list_hash(&params));
+        assert_eq!(java_list_hash(&[]), 1, "the hash of an empty list");
+    }
+
+    /// The user name and the password add their own hashes, in that order.
+    #[test]
+    fn default_cache_key_adds_credentials() {
+        let base = default_cache_key("SELECT 1", &[], "ds", None, None);
+        let with = default_cache_key("SELECT 1", &[], "ds", Some("u"), Some("p"));
+        assert_eq!(with, format!("{base}{}{}", java_string_hash("u"), java_string_hash("p")));
     }
 }

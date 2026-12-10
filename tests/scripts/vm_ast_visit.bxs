@@ -43,7 +43,7 @@ failed=false;
 try{arrayMap([1],function(item){throw(type="MapProbe",message="map-original");});}catch(MapProbe error){failed=error.message=="map-original";}
 if(!failed){throw "Collection callback original throw lost";}
 failed=false;
-try{boxASTVisit(callbackTree,function(node,phase,state){return 99;},{});}catch(ExpressionException error){failed=true;}
+try{boxASTVisit(callbackTree,function(node,phase,state){return 99;},{});}catch(Application error){failed=true;}
 if(!failed){throw "Handled callback errors contaminated a later native validation error";}
 // External snapshot pressure inside a synchronous native callback must not
 // strand the callback at a GC safe point; its retained views still own syntax.

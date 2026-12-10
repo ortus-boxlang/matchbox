@@ -174,7 +174,7 @@ pub struct IntegersV1 {
 }
 
 /// Additive capability: typed errors. A plain error from a plugin function surfaces in BoxLang as a generic
-/// `ExpressionException`; a typed one carries the exception type and detail the plugin chooses, so scripts can catch it by type
+/// `Application` exception; a typed one carries the exception type and detail the plugin chooses, so scripts can catch it by type
 /// as they can the JVM module's exception.
 #[repr(C)]
 pub struct ErrorsV1 {
