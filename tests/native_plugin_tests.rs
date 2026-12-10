@@ -424,9 +424,9 @@ catch ( any e ) { assert e.type == "TomlParseException" && e.message == "Invalid
 byType = false;
 try { fixtureTypedError( "TomlParseException", "again" ); } catch ( TomlParseException e ) { byType = e.detail == ""; }
 assert byType;
-try { fixtureWhole( "x" ); assert false; } catch ( any e ) { assert e.type == "ExpressionException"; }
+try { fixtureWhole( "x" ); assert false; } catch ( any e ) { assert e.type == "Application"; }
 try { fixtureTypedError( "TomlParseException", "first" ); assert false; } catch ( any e ) { assert e.message == "first"; }
-try { fixtureWhole( "x" ); assert false; } catch ( any e ) { assert e.type == "ExpressionException" && e.message != "first"; }
+try { fixtureWhole( "x" ); assert false; } catch ( any e ) { assert e.type == "Application" && e.message != "first"; }
 println("collections ok");
 "#,
     )
