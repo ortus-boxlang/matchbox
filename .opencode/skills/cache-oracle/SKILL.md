@@ -74,6 +74,10 @@ Every case runs with the working directory `tests/cache_oracle/config`. Its `mat
 
 `systemCacheClear()` is in `bifs/cache.rs` (`SYSTEM_CACHES`, `system_cache_clear_of`). BoxLang validates the name with a set, so its error lists the values in hash order: a case strips the list. When BoxLang looks wrong, report it and do not copy it. Known: `queryExecute` with a plain number as `cacheTimeout` throws a `ClassCastException` (the option is cast straight to `Duration`, while the BIF's doc says "timespan|seconds"). Cases use `createTimeSpan()`.
 
+## Query caching
+
+`queryExecute` stores cached results through `query_cache_*` in `bifs/cache.rs` (called from `bifs/datasource.rs`), so a cached query is an entry of the default cache or of the cache `cacheProvider` names. The default key is BoxLang's `BL_QUERY_` plus decimal hashes with no separator (`default_cache_key`); decode a key from BoxLang's output before changing it. A query is `PortableValue::Query` when the cache holds copies. Cases read the result details with `result: "r"`, because `getMetadata( query )` is not supported. Never pass a plain number as `cacheTimeout` to BoxLang: use `createTimeSpan()`.
+
 ## Application caches in the runners
 
 The CLI wrapper and the server call `application_start`. The Lambda runner calls it per invocation after `share_caches_between_vms()` (each invocation is a new VM), the ESP32 runner once in `run_application_start`. A runner needs `this.name` for the caches to exist.
