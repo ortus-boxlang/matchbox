@@ -578,6 +578,10 @@ pub struct VM {
     class_scopes: HashMap<(String, String), Result<BxValue, String>>,
     #[cfg(not(target_os = "espidf"))]
     pub(crate) runtime_services: Option<crate::module_services::Services>,
+    /// The future of the program fiber [`VM::interpret`] started last, to tell when the program ends.
+    main_future: Option<usize>,
+    /// Called once when the program fiber ends while other fibers (a scheduler's tasks) still run.
+    main_end_hook: Option<fn(&mut dyn BxVM)>,
     #[cfg(not(target_os = "espidf"))]
     members: HashMap<String, HashMap<String, members::RegisteredMember>>,
     pub output_buffer: Option<String>,
@@ -1671,6 +1675,7 @@ impl BxVM for VM {
     fn new_interceptor(&mut self, class: &str, properties: BxValue, name: &str, record: Option<BxValue>) -> Result<BxValue, String> { crate::module_services::new_interceptor(self, class, properties, name, record).map_err(|error| error.to_string()) }
     fn register_interceptor_function(&mut self, target: BxValue, states: Vec<String>) -> Result<(), String> { VM::register_interceptor_function(self, target, states) }
     fn has_interceptors(&self, name: &str) -> bool { self.has_interception_state(name) }
+    fn set_main_end_hook(&mut self, hook: fn(&mut dyn BxVM)) { self.main_end_hook = Some(hook); }
     fn has_pending_exception(&self, message: &str) -> bool { self.native_callback_exception.as_ref().is_some_and(|(pending, _)| pending == message) }
     fn announce(&mut self, name: &str, data: BxValue) -> Result<(), String> { VM::announce(self, name, data) }
 
@@ -2786,6 +2791,8 @@ impl VM {
             class_scopes: HashMap::new(),
             #[cfg(not(target_os = "espidf"))]
             runtime_services: None,
+            main_future: None,
+            main_end_hook: None,
             #[cfg(not(target_os = "espidf"))]
             members: HashMap::new(),
             output_buffer: None,
@@ -3810,6 +3817,7 @@ impl VM {
             root_stack: Vec::new(),
         };
 
+        self.main_future = Some(future_id);
         self.fibers.push(fiber);
         let res = self.run_all();
         self.current_fiber_idx = None;
@@ -4352,6 +4360,13 @@ impl VM {
                         let fiber = self.fibers.swap_remove(i);
                         self.settle_future_success(fiber.future_id, result)?;
                         last_result = result;
+                        // The program ended while other fibers still run: tell the host, once.
+                        if Some(fiber.future_id) == self.main_future && !self.fibers.is_empty() {
+                            if let Some(hook) = self.main_end_hook.take() {
+                                self.current_fiber_idx = None;
+                                hook(self);
+                            }
+                        }
                         // No i += 1 here because swap_remove moved another fiber into index i
                     }
                     Ok(None) => {

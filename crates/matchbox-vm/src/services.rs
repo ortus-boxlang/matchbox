@@ -127,8 +127,42 @@ impl Service for CacheService {
     }
 }
 
-/// The scheduler service: reads the `scheduler`, `cluster` and `security` settings.
+/// Loads the scheduler's script code into a VM: what a host with a compiler provides to the scheduler
+/// service. The code defines `__bxSchedulerBoot` and `__bxSchedulerShutdownAll`.
+pub type BootLoader = fn(&mut dyn BxVM) -> Result<(), String>;
+
+thread_local! {
+    /// The boot loader of this thread's host, when it has a compiler.
+    static BOOT_LOADER: RefCell<Option<BootLoader>> = const { RefCell::new(None) };
+}
+
+/// Tells the scheduler service how to load the scheduler's script code. A host with a compiler (the
+/// command line) calls this before [`start`]; without it the service has no way to start persisted tasks.
+pub fn set_boot_loader(loader: BootLoader) {
+    BOOT_LOADER.with(|l| *l.borrow_mut() = Some(loader));
+}
+
+/// The scheduler service: reads the `scheduler`, `cluster` and `security` settings, starts the
+/// scheduler classes of `scheduler.schedulers` and the persisted tasks when the runtime starts, and
+/// shuts the schedulers down when it ends.
+///
+/// It is always registered. Whether there is anything to start is decided when the runtime starts,
+/// because tasks can be added at any time (`bx:schedule`, a module, another process).
 struct SchedulerService;
+
+thread_local! {
+    /// Whether this thread's scheduler service started schedulers, which it then shuts down.
+    static BOOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Shuts the schedulers the service started down, once: when the program ends while their tasks still
+/// run (the VM would otherwise wait for them forever), or when the runtime shuts down.
+fn shutdown_booted_schedulers(vm: &mut dyn BxVM, force: bool) -> Result<(), String> {
+    if !BOOTED.with(|b| b.replace(false)) {
+        return Ok(());
+    }
+    call_global(vm, "__bxSchedulerShutdownAll", vec![BxValue::new_bool(force)])
+}
 
 impl Service for SchedulerService {
     fn name(&self) -> &'static str {
@@ -138,6 +172,30 @@ impl Service for SchedulerService {
     fn on_configuration_load(&mut self, config: &ServiceConfig) -> Result<(), String> {
         crate::bifs::scheduler::configure(config.raw, config.home)
     }
+
+    fn on_startup(&mut self, vm: &mut dyn BxVM) -> Result<(), String> {
+        let loader = BOOT_LOADER.with(|l| *l.borrow());
+        let Some(loader) = loader.filter(|_| crate::bifs::scheduler::has_startup_work()) else {
+            return Ok(());
+        };
+        loader(vm)?;
+        BOOTED.with(|b| b.set(true));
+        vm.set_main_end_hook(|vm| {
+            let _ = shutdown_booted_schedulers(vm, false);
+        });
+        call_global(vm, "__bxSchedulerBoot", Vec::new())
+    }
+
+    fn on_shutdown(&mut self, vm: &mut dyn BxVM, force: bool) -> Result<(), String> {
+        shutdown_booted_schedulers(vm, force)
+    }
+}
+
+/// Calls the script function `name` of the VM's globals.
+fn call_global(vm: &mut dyn BxVM, name: &str, args: Vec<BxValue>) -> Result<(), String> {
+    let function = vm.get_global_value(name).ok_or_else(|| format!("{name} is not loaded"))?;
+    let chunk = vm.current_chunk().unwrap_or_default();
+    vm.call_function_by_value(&function, args, chunk).map(|_| ())
 }
 
 /// The services of a runtime, in start order.

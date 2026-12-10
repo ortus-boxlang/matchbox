@@ -1494,6 +1494,34 @@ function __bxSchedulerLoad(className, name = "", force = false) {
 }
 
 /**
+ * What the scheduler service runs when the runtime starts, as BoxLang's `SchedulerService.onStartup` does:
+ * registers the scheduler classes of `scheduler.schedulers`, registers the persisted tasks of the tasks
+ * file, then starts every registered scheduler.
+ */
+function __bxSchedulerBoot() {
+    for (var path in __bxSchedulerBootPaths()) {
+        __bxSchedulerLoad(__bxLoadClassFile(path), "", true);
+    }
+    for (var record in __bxScheduleRead()) {
+        if (isStruct(record)) {
+            __bxScheduleLoad(record.scheduler ?: "bxschedule");
+        }
+    }
+    for (var name in schedulerList()) {
+        schedulerGet(name).startup();
+    }
+}
+
+/**
+ * What the scheduler service runs when the runtime ends: shuts down every registered scheduler.
+ */
+function __bxSchedulerShutdownAll(force) {
+    for (var name in schedulerList()) {
+        schedulerShutdown(name, force);
+    }
+}
+
+/**
  * What `matchbox schedule File.bx` runs: starts the scheduler class and waits for Ctrl+C, then
  * shuts the scheduler down. Prints the messages of `boxlang schedule`.
  */
