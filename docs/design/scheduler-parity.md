@@ -161,8 +161,20 @@ Callbacks (`before`, `after`, `onSuccess`, `onFailure`, `when`), the task body, 
 
 ## S13: bx:schedule
 
-The compiler turns `bx:schedule` into a call of the prelude function `__bxScheduleComponent( attributes )` (and an assignment for `result`), and the dependency tracker keeps the function and what it calls only in programs that use the tag. The tasks are ordinary scheduler tasks in the scheduler `bxschedule`: a URL task calls `http()`, a class task calls the method of an instance with `scheduler` injected (`__bxInjectVariable`). The tasks file is a JSON array of records (BoxLang's keys) read and written in script. Not ported: BoxLang encrypts credentials with a key of its runtime, MatchBox keeps them in memory, the `port` attribute, `retryCount` retries, template (`path`) tasks, and loading the tasks when the runtime starts.
+The compiler turns `bx:schedule` into a call of the prelude function `__bxScheduleComponent( attributes )` (and an assignment for `result`), and the dependency tracker keeps the function and what it calls only in programs that use the tag. The tasks are ordinary scheduler tasks in the scheduler `bxschedule`: a URL task calls `http()`, a class task calls the method of an instance with `scheduler` injected (`__bxInjectVariable`). The tasks file is a JSON array of records (BoxLang's keys) read and written in script. Not ported: BoxLang encrypts credentials with a key of its runtime, MatchBox keeps them in memory, proxy attributes, `retryCount` retries (metadata only in BoxLang), and loading the tasks when the runtime starts.
 
 ## S14: balanced mode and node records
 
 `scheduler/cluster.rs` gained `ClusterMode`, the balanced pushback by rank (`balanced_pushback_millis`) and the node keys. The node fiber (`__bxClusterNodeLoop`, in the prelude) starts when the startup probe of a clustered scheduler succeeds (`__bxClusterJoin`), samples `__bxSchedulerRunningTotal()` every second into a 60 second window, writes the node record and the member list every heartbeat, and ends when `__bxClusterActive()` says no clustered scheduler runs. `__bxClusterDelay` gives the wait before a claim. Not ported: `sweepPeerRuns` (reporting the runs of vanished peers), hostname and IP.
+
+## Node identity
+
+`cluster::local_hostname()` and `cluster::local_ip()` (read once, standard library only) follow BoxLang's `NetworkUtil`: the host's name and the address it resolves to, `localhost` and `127.0.0.1` when they cannot be read. The node record and the claim records carry them (`__bxClusterSettings` and `claim_info` hand them to the prelude).
+
+## S16: credentials
+
+`bx:schedule` keeps the credentials of a task in the tasks file as BoxLang does: `bxsecret:` and `encrypt( value, seed, "AES", "Base64" )`. The seed is `security.secretSeed`, else the key in `config/.seed` of the MatchBox home (`generateSecretKey`, mode 0600), read through `__bxSchedulerSecurity()`. `__bxScheduleRead` decrypts every `bxsecret:` value, `__bxScheduleWrite` encrypts the credential keys again, and `__bxSchedulePersist` writes BoxLang's record shape. Same seed, same ciphertext as BoxLang (oracle case 09). `date_time_add` saturates, which a task with `interval="once"` needs.
+
+## S17: port and template tasks
+
+`__bxScheduleFetcher` rewrites the port of the `url` with `reReplace` (`$1:port`; MatchBox's `reReplace` reads `$1`, not `\1`) and, for a task with no `url`, returns a closure that runs `include "#template#";` where `template` is `path/file` or `path`. The tag and the loader refuse a task with no url, no template and no class. `include_bif` now runs the template in the calling task (`interpret_chunk_with_receiver`), because the legacy path queued a fiber.

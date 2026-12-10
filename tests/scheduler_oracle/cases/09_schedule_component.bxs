@@ -62,6 +62,22 @@ p( "after delete", filetasks( file ) );
 bx:schedule action="list" scheduler="oracle9" result="all";
 p( "left", names( all ) );
 
+
+// Credentials are kept encrypted, with the seed of the configuration.
+bx:schedule action="create" task="auth" url=url interval="3600" startDate="2099-01-01" username="user" password="p@ssw0rd" scheduler="oracle9";
+for ( t in jsonDeserialize( fileRead( file ) ) ) {
+	if ( t.task == "auth" ) {
+		p( "stored username", left( t.username, 9 ) & "|" & ( t.username != "user" ) );
+		p( "stored password", t.password );
+		p( "no proxy user", "[" & t.proxyUser & "]" );
+		keys = structKeyArray( t ); keys.sort( "text" );
+		p( "record keys", keys.toList() );
+		p( "record defaults", t.group & "|" & t.method & "|" & t.publish & "|" & t.overwrite & "|" & t.resolveURL & "|" & t.retryCount & "|" & t.onException & "|" & t.isDaily & "|" & t.paused & "|" & t.scheduler );
+		p( "record nulls", structKeyExists( t, "executor" ) & "|" & structKeyExists( t, "cluster" ) & "|" & structKeyExists( t, "port" ) );
+	}
+}
+bx:schedule action="delete" task="auth" scheduler="oracle9";
+
 schedulerShutdown( "oracle9" );
 fileDelete( file );
 bx:schedule action="reload" scheduler="oracle9";

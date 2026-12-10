@@ -138,4 +138,56 @@ pub(crate) mod live {
             run("DROP TABLE mb_info_parent");
         }
     }
+
+    /// The `username` and `password` options of `queryExecute()` connect as another user. Against each live
+    /// server this creates a user, runs a statement as that user through
+    /// [`registry::get_with_credentials`](crate::datasource::registry::get_with_credentials), and checks that
+    /// wrong credentials fail.
+    #[test]
+    fn live_statements_as_another_user() {
+        use crate::datasource::registry;
+        let user = "mb_cred";
+        for engine in ENGINES {
+            let Some(config) = config(engine) else { continue };
+            let admin = create(&config).unwrap_or_else(|e| panic!("{engine}: {e}"));
+            // The new user's password is the datasource's own with a suffix, which also meets SQL Server's complexity rules.
+            let password = format!("{}_cred", config.password);
+            let password = password.as_str();
+            let name = format!("mb_live_credentials_{engine}");
+            registry::register(&name, admin.clone(), config.clone());
+            let setup: Vec<String> = match engine {
+                "postgresql" => vec![format!("DROP ROLE IF EXISTS {user}"), format!("CREATE ROLE {user} LOGIN PASSWORD '{password}'")],
+                "mssql" => vec![
+                    format!("IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = '{user}') CREATE LOGIN {user} WITH PASSWORD = '{password}', CHECK_POLICY = OFF"),
+                    format!("IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = '{user}') CREATE USER {user} FOR LOGIN {user}"),
+                ],
+                _ => vec![
+                    format!("DROP USER IF EXISTS '{user}'@'%'"),
+                    format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{password}'"),
+                    format!("GRANT ALL ON {}.* TO '{user}'@'%'", config.database),
+                ],
+            };
+            for sql in setup {
+                admin.execute(&sql, &[]).unwrap_or_else(|e| panic!("{engine}: {sql}: {e}"));
+            }
+            let whoami = match engine {
+                "postgresql" => "SELECT current_user",
+                "mssql" => "SELECT SUSER_SNAME()",
+                _ => "SELECT CURRENT_USER()",
+            };
+            let driver = registry::get_with_credentials(&name, user, password)
+                .unwrap_or_else(|e| panic!("{engine}: {e}"))
+                .unwrap_or_else(|| panic!("{engine}: datasource missing"));
+            let result = driver.execute(whoami, &[]).unwrap_or_else(|e| panic!("{engine}: {e}"));
+            let text = match &result.rows[0][0] {
+                SqlValue::Text(text) => text.clone(),
+                other => panic!("{engine}: {other:?}"),
+            };
+            assert!(text.contains(user), "{engine}: connected as {text}");
+            let own = admin.execute(whoami, &[]).unwrap();
+            assert_ne!(own.rows[0][0], result.rows[0][0], "{engine}: the datasource's own user differs");
+            assert!(registry::get_with_credentials(&name, user, "wrong-password").is_err(), "{engine}: wrong password is refused");
+            registry::unregister(&name);
+        }
+    }
 }
