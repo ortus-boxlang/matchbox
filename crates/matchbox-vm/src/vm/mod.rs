@@ -2116,7 +2116,27 @@ impl VM {
 
     /// Shared GET_PRIVATE resolution; JIT intrinsic guards must respect the same scopes.
     fn private_value(&mut self, fiber: usize, name: &str) -> Option<BxValue> {
-        let mut found = self.function_scope_value(fiber, name);
+        // `Name::member` names a class, so a local called `name` must not hide it.
+        if let Some(class_name) = name.strip_prefix("::") {
+            let filename = self.fibers[fiber].frames.last().unwrap().function.chunk.filename.clone();
+            if let Some(class) = self.classes_by_file.get(&(filename, class_name.to_string())).copied() {
+                return Some(class);
+            }
+            // A scope can hold the class itself (an import); anything else it holds is a plain variable.
+            if let Some(value) = self.function_scope_value(fiber, class_name) {
+                let is_class = value.as_gc_id().is_some_and(|id| matches!(self.heap.get(id), GcObject::Class(_)));
+                if is_class {
+                    return Some(value);
+                }
+            }
+            return self.private_value_in(fiber, class_name, true);
+        }
+        self.private_value_in(fiber, name, false)
+    }
+
+    /// Looks a name up the way an unscoped variable is. A class name skips the function's own locals.
+    fn private_value_in(&mut self, fiber: usize, name: &str, skip_locals: bool) -> Option<BxValue> {
+        let mut found = if skip_locals { None } else { self.function_scope_value(fiber, name) };
         if found.is_none() && self.fibers[fiber].frames.last().unwrap().function.kind == crate::types::FunctionKind::StaticInitializer {
             if let Some(scope) = self.frame_class_scope(fiber).and_then(|scope| scope.as_gc_id()) {
                 if self.struct_key_exists(scope, name) { return Some(self.struct_get(scope, name)); }

@@ -74,6 +74,29 @@ println( new Base().three() );"#,
     assert_eq!(out.lines().collect::<Vec<_>>(), ["2", "3"]);
 }
 
+/// A parameter named like the class must not hide the class in `Name::member()`.
+#[test]
+fn a_parameter_named_like_the_class_does_not_hide_it_before_a_static_call() {
+    let dir = project("shadow", &[
+        ("geo/ModuleConfig.bx", "class { function configure() {} }"),
+        (
+            "geo/core/Text.bx",
+            r#"class {
+                static function size( required string text ) { return len( text ); }
+                static function twice( required string text ) { return Text::size( text ) * 2; }
+            }"#,
+        ),
+        (
+            "main.bxs",
+            r#"import bxModules.geo.core.Text;
+println( Text::twice( "abc" ) );"#,
+        ),
+    ]);
+    let (ok, out, err) = run_in(&dir, &["--module", "geo", "main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(out.lines().collect::<Vec<_>>(), ["6"]);
+}
+
 #[test]
 fn application_bx_mappings_resolve_new_and_import() {
     let dir = project(

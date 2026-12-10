@@ -1811,6 +1811,13 @@ impl<'a> Parser<'a> {
                         if let Some(path) = expr.dotted_name() {
                             expr.kind = ExpressionKind::QualifiedClass(path);
                         }
+                    } else if self.peek_is(TokenKind::ColonColon) {
+                        // A bare name before `::` is a class, never a variable of the same name.
+                        if let ExpressionKind::Identifier(name) = &expr.kind {
+                            if !matches!(name.to_lowercase().as_str(), "static" | "this" | "super" | "variables") {
+                                expr.kind = ExpressionKind::QualifiedClass(name.clone());
+                            }
+                        }
                     }
                     let safe = self.peek_is(TokenKind::QuestionDot);
                     self.pos += 1;
