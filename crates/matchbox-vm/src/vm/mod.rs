@@ -576,6 +576,8 @@ pub struct VM {
     soap_clients: HashMap<String, BxValue>,
     /// VM-owned class scopes, shared by repeated promotions of the same source class.
     class_scopes: HashMap<(String, String), Result<BxValue, String>>,
+    /// Each class by the file it was declared in and its lowercase name, so a method can refer to its own class by name.
+    classes_by_file: HashMap<(String, String), BxValue>,
     #[cfg(not(target_os = "espidf"))]
     pub(crate) runtime_services: Option<crate::module_services::Services>,
     #[cfg(not(target_os = "espidf"))]
@@ -2134,6 +2136,11 @@ impl VM {
                 GcObject::NativeObject(Rc::new(RefCell::new(proxy))),
             )));
         }
+        // A class can name itself. This is lexical: a method keeps the class that declared it, even when inherited.
+        if found.is_none() {
+            let filename = self.fibers[fiber].frames.last().unwrap().function.chunk.filename.clone();
+            found = self.classes_by_file.get(&(filename, name.to_lowercase())).copied();
+        }
         if found.is_none() && (!lambda || self.has_global_function(name)) {
             found = self.get_global(name);
         }
@@ -2766,6 +2773,7 @@ impl VM {
             cli_args: Vec::new(),
             soap_clients: HashMap::new(),
             class_scopes: HashMap::new(),
+            classes_by_file: HashMap::new(),
             #[cfg(not(target_os = "espidf"))]
             runtime_services: None,
             #[cfg(not(target_os = "espidf"))]
@@ -9816,8 +9824,17 @@ impl VM {
                 for (_, function) in &mut c.methods {
                     function.chunk = function.chunk.clone_without_runtime_caches();
                 }
+                // A class is named by its file, as in BoxLang; `c.name` may be a generated module name.
+                let filename = c.constructor.chunk.filename.clone();
+                let stem = std::path::Path::new(&filename)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let key = (filename, stem);
                 let id = self.gc_alloc(GcObject::Class(Rc::new(RefCell::new(c))))?;
-                Ok(BxValue::new_ptr(id))
+                let value = BxValue::new_ptr(id);
+                self.classes_by_file.insert(key, value);
+                Ok(value)
             }
             Constant::Interface(i) => {
                 let mut i = i.into_inner();
@@ -10106,6 +10123,7 @@ impl VM {
         roots.extend(self.script_variables.borrow().values().copied());
         roots.extend(self.soap_clients.values().copied());
         roots.extend(self.class_scopes.values().filter_map(|scope| scope.as_ref().ok().copied()));
+        roots.extend(self.classes_by_file.values().copied());
         roots.extend(self.function_events.values().copied());
         #[cfg(all(target_arch = "wasm32", feature = "js"))]
         roots.extend(self.callback_registry.borrow().values().cloned());
