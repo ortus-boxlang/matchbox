@@ -97,6 +97,23 @@ println( Text::twice( "abc" ) );"#,
     assert_eq!(out.lines().collect::<Vec<_>>(), ["6"]);
 }
 
+/// `Name::member()` on an imported class file must reach the class, not a missing global.
+#[test]
+fn a_static_call_works_on_an_imported_class_file() {
+    let dir = project("filestatic", &[
+        ("lib/Probe.bx", "class { static function hi() { return \"static\"; } function inst() { return \"inst\"; } }"),
+        (
+            "main.bxs",
+            r#"import lib.Probe;
+println( new Probe().inst() );
+println( Probe::hi() );"#,
+        ),
+    ]);
+    let (ok, out, err) = run_in(&dir, &["main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(out.lines().collect::<Vec<_>>(), ["inst", "static"]);
+}
+
 #[test]
 fn application_bx_mappings_resolve_new_and_import() {
     let dir = project(
