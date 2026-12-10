@@ -1,0 +1,21 @@
+// break and continue inside a transaction block end the block, not the loop around it.
+function p( label, value ) { println( label & " = " & value ); }
+log = [];
+for ( i = 1; i <= 3; i++ ) { transaction { log.append( "a" & i ); if ( i == 2 ) break; log.append( "b" & i ); } log.append( "c" & i ); }
+p( "break in for", log.toList() );
+log = [];
+for ( i = 1; i <= 3; i++ ) { transaction { log.append( "a" & i ); if ( i == 2 ) continue; log.append( "b" & i ); } log.append( "c" & i ); }
+p( "continue in for", log.toList() );
+log = []; i = 0;
+while ( i < 3 ) { i++; transaction { log.append( "a" & i ); if ( i == 2 ) break; log.append( "b" & i ); } log.append( "c" & i ); }
+p( "break in while", log.toList() );
+log = [];
+for ( i = 1; i <= 2; i++ ) { transaction { for ( j = 1; j <= 3; j++ ) { if ( j == 2 ) break; log.append( "j" & j ); } log.append( "after" & i ); } }
+p( "inner loop break", log.toList() );
+log = [];
+for ( i = 1; i <= 2; i++ ) { transaction { try { break; } finally { log.append( "fin" ); } log.append( "x" ); } log.append( "c" & i ); }
+p( "break in try", log.toList() );
+log = [];
+for ( x in [ 1, 2, 3 ] ) { transaction { if ( x == 2 ) continue; log.append( "t" & x ); } log.append( "e" & x ); }
+p( "continue in for-in", log.toList() );
+p( "in tx after break", isInTransaction() );

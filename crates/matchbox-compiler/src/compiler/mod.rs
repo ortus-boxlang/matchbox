@@ -182,6 +182,9 @@ pub struct Compiler {
     jump_targets: Vec<(Option<String>, bool)>,
     pending_label: Option<String>,
     catch_exception_slots: Vec<usize>,
+    /// The `try` statements being compiled whose handler is active: how many jump targets were open when each
+    /// started, and its `finally` statements. A `break` or `continue` that leaves one pops its handler and runs them.
+    active_tries: Vec<(usize, Option<Vec<Statement>>)>,
     class_methods: HashSet<String>, // Method names of the current class being compiled
     /// Directory to resolve unqualified source paths against (e.g. sibling interfaces).
     pub source_dir: Option<PathBuf>,
@@ -231,6 +234,7 @@ impl Compiler {
             jump_targets: Vec::new(),
             pending_label: None,
             catch_exception_slots: Vec::new(),
+            active_tries: Vec::new(),
             class_methods: HashSet::new(),
             root_dir: source_dir.clone(),
             interface_stack: Vec::new(),
@@ -310,6 +314,34 @@ impl Compiler {
     }
 
     /// Pops the locals declared since the target loop or switch began.
+    /// Leaves the `try` statements a `break` or `continue` to `target` jumps out of: for each, innermost first,
+    /// pops its handler and runs its `finally` statements in place.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a `finally` statement fails to compile.
+    fn emit_leave_tries(&mut self, target: usize, line: u32) -> Result<()> {
+        let saved = self.active_tries.clone();
+        for index in (0..saved.len()).rev() {
+            let (opened, finally) = &saved[index];
+            if *opened <= target {
+                continue;
+            }
+            self.chunk.emit0(op::POP_HANDLER, line);
+            if let Some(statements) = finally {
+                // a jump inside these `finally` statements leaves only the tries around this one
+                self.active_tries.truncate(index);
+                self.begin_scope();
+                for statement in statements {
+                    self.compile_statement(statement, false)?;
+                }
+                self.end_scope();
+            }
+        }
+        self.active_tries = saved;
+        Ok(())
+    }
+
     fn emit_jump_out(&mut self, target: usize, line: u32) {
         let target_local_count = self.loop_locals[target];
         for _ in target_local_count..self.locals.len() {
@@ -755,7 +787,16 @@ impl Compiler {
                 self.compile_statement(&call("__bxTransactionBegin", Some(attributes)), false)?;
                 let guarded = Statement::new(
                     StatementKind::TryCatch {
-                        try_branch: body.clone(),
+                        // BoxLang ends only the block on `break` and `continue`, so the body is a loop that runs once.
+                        try_branch: vec![Statement::new(
+                            StatementKind::ForLoop {
+                                item: "__bxTransactionOnce".into(),
+                                index: None,
+                                collection: Expression::new(ExpressionKind::Literal(Literal::Array(vec![Expression::new(ExpressionKind::Literal(Literal::Number(1.0)), line)])), line),
+                                body: body.clone(),
+                            },
+                            line,
+                        )],
                         catches: vec![crate::ast::CatchBlock {
                             types: Vec::new(),
                             exception_var: "__bxTransactionError".into(),
@@ -828,6 +869,7 @@ impl Compiler {
                     return Ok(());
                 }
                 let target = self.jump_target_index(label.as_deref(), true)?;
+                self.emit_leave_tries(target, stmt.line as u32)?;
                 self.emit_jump_out(target, stmt.line as u32);
                 let jump_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP, 0, stmt.line as u32);
@@ -843,6 +885,7 @@ impl Compiler {
                     return Ok(());
                 }
                 let target = self.jump_target_index(label.as_deref(), false)?;
+                self.emit_leave_tries(target, stmt.line as u32)?;
                 self.emit_jump_out(target, stmt.line as u32);
                 let jump_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP, 0, stmt.line as u32);
@@ -1082,11 +1125,19 @@ impl Compiler {
                 // catch target means that this is a try/finally with no catch branch.
                 self.chunk.emit2(op::PUSH_HANDLER, 0, 0, stmt.line as u32);
 
+                self.active_tries.push((self.jump_targets.len(), finally_branch.clone()));
                 self.begin_scope();
-                for s in try_branch {
-                    self.compile_statement(s, false)?;
-                }
+                let try_result = (|| -> Result<()> {
+                    for s in try_branch {
+                        self.compile_statement(s, false)?;
+                    }
+                    Ok(())
+                })();
                 self.end_scope();
+                if try_result.is_err() {
+                    self.active_tries.pop();
+                }
+                try_result?;
 
                 self.chunk.emit0(op::POP_HANDLER, stmt.line as u32);
 
@@ -1138,6 +1189,7 @@ impl Compiler {
                         self.chunk.emit0(op::POP, stmt.line);
                     } else { catch_all = true; break; }
                 }
+                self.active_tries.pop();
                 if !catches.is_empty() && !catch_all { self.chunk.emit0(op::RETHROW, stmt.line); }
                 let finally_target = self.chunk.code.len();
                 for jump in completed { self.chunk.code[jump] |= ((finally_target - jump - 1) as u32) << 8; }
