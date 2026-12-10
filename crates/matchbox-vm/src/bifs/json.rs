@@ -260,7 +260,7 @@ pub(crate) fn json_to_bx(vm: &mut dyn BxVM, val: JsonValue) -> BxValue {
             BxValue::new_ptr(id)
         }
         JsonValue::Object(obj) => {
-            let id = vm.struct_new();
+            let id = vm.struct_new_ordered();
             for (key, value) in obj {
                 let bx_val = json_to_bx(vm, value);
                 vm.struct_set(id, &key, bx_val);

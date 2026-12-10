@@ -2895,7 +2895,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
-            r#"{"fromPrc":"42","id":"42"}"#
+            r#"{"id":"42","fromPrc":"42"}"#
         );
     }
 
@@ -3345,7 +3345,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
-            r#"{"cleared":true,"except":{"extra":"1","fromSetValue":"yes","id":"42"},"hasId":true,"hasMissing":false,"invalidated":true,"methodAlias":"GET","only":{"fromSetValue":"yes","id":"42"},"secret":"private","sessionExists":true}"#
+            r#"{"sessionExists":true,"secret":"private","hasId":true,"methodAlias":"GET","only":{"fromSetValue":"yes","id":"42"},"hasMissing":false,"except":{"fromSetValue":"yes","extra":"1","id":"42"},"invalidated":true,"cleared":true}"#
         );
     }
 
@@ -3392,7 +3392,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
-            r#"{"currentRoute":"/meta/:id","isAjax":true,"isJson":true,"routeParams":{"id":"42"}}"#
+            r#"{"isJson":true,"isAjax":true,"currentRoute":"/meta/:id","routeParams":{"id":"42"}}"#
         );
     }
 
@@ -3593,11 +3593,11 @@ mod tests {
         let url = format!("ws://127.0.0.1:{port}/ws");
         let (mut first, _) = connect_async(&url).await.unwrap();
         let first_welcome = first.next().await.unwrap().unwrap().into_text().unwrap();
-        assert_eq!(first_welcome, r#"{"count":2.0,"prefix":"clicks:"}"#);
+        assert_eq!(first_welcome, r#"{"prefix":"clicks:","count":2.0}"#);
 
         let (mut second, _) = connect_async(&url).await.unwrap();
         let second_welcome = second.next().await.unwrap().unwrap().into_text().unwrap();
-        assert_eq!(second_welcome, r#"{"count":2.0,"prefix":"clicks:"}"#);
+        assert_eq!(second_welcome, r#"{"prefix":"clicks:","count":2.0}"#);
 
         first
             .send(Message::Text("increment".to_string()))
@@ -3606,8 +3606,8 @@ mod tests {
 
         let first_broadcast = first.next().await.unwrap().unwrap().into_text().unwrap();
         let second_broadcast = second.next().await.unwrap().unwrap().into_text().unwrap();
-        assert_eq!(first_broadcast, r#"{"count":3.0,"prefix":"clicks:"}"#);
-        assert_eq!(second_broadcast, r#"{"count":3.0,"prefix":"clicks:"}"#);
+        assert_eq!(first_broadcast, r#"{"prefix":"clicks:","count":3.0}"#);
+        assert_eq!(second_broadcast, r#"{"prefix":"clicks:","count":3.0}"#);
 
         let _ = first.close(None).await;
         let _ = second.close(None).await;

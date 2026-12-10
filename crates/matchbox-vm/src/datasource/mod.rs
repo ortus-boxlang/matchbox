@@ -159,7 +159,7 @@ impl BxNativeObject for BxQuery {
             "toset" => {
                 let set_id = vm.array_new();
                 for row_idx in 0..self.record_count {
-                    let row_id = vm.struct_new();
+                    let row_id = vm.struct_new_ordered();
                     for (col_idx, column) in self.columns.iter().enumerate() {
                         let value = self
                             .data
@@ -242,7 +242,7 @@ impl BxNativeObject for BxQuery {
                     ));
                 }
                 let row_idx = row_num - 1;
-                let struct_id = vm.struct_new();
+                let struct_id = vm.struct_new_ordered();
                 for (col_idx, col) in self.columns.iter().enumerate() {
                     let val = self
                         .data
@@ -269,7 +269,7 @@ impl BxNativeObject for BxQuery {
                         self.record_count.saturating_sub(1)
                     ));
                 }
-                let struct_id = vm.struct_new();
+                let struct_id = vm.struct_new_ordered();
                 for (col_idx, col) in self.columns.iter().enumerate() {
                     let value = self
                         .data
@@ -340,7 +340,7 @@ impl BxNativeObject for BxQuery {
             "toarrayofstructs" => {
                 let arr_id = vm.array_new();
                 for row_idx in 0..self.record_count {
-                    let struct_id = vm.struct_new();
+                    let struct_id = vm.struct_new_ordered();
                     for (col_idx, col) in self.columns.iter().enumerate() {
                         let value = self
                             .data

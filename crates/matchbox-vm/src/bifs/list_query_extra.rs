@@ -753,7 +753,7 @@ pub fn query_map(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
             vec![row],
             chunk.clone(),
         )?;
-        let mapped_row = vm.struct_new();
+        let mapped_row = vm.struct_new_ordered();
         if let Some(mapped_id) = mapped.as_gc_id().filter(|_| vm.is_struct_value(mapped)) {
             for column in &columns {
                 vm.struct_set(

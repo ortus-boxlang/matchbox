@@ -228,6 +228,11 @@ pub trait BxVM {
     }
     fn struct_len(&self, id: usize) -> usize;
     fn struct_new(&mut self) -> usize;
+    /// A struct that lists its keys in insertion order, as BoxLang's linked structs do (`structNew( "ordered" )`, the
+    /// result of `jsonDeserialize()`, the row of a query).
+    fn struct_new_ordered(&mut self) -> usize {
+        self.struct_new_with_options(&["ordered".to_string()])
+    }
     fn struct_new_with_options(&mut self, _options: &[String]) -> usize {
         self.struct_new()
     }

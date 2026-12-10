@@ -128,17 +128,18 @@ scores["carol"] = { value: 85 };
 scores["dave"] = { value: 70 };
 
 var ordered = structSort(scores, "numeric", "asc", "value");
-// Ascending by value: bob(70) and dave(70) tie, then carol(85), then alice(90).
-expectIntEq(arrayToList(ordered), "bob,dave,carol,alice", "structSort numeric asc");
+// Ascending by value: bob(70) and dave(70) tie, then carol(85), then alice(90). A tie keeps the order the struct lists
+// its keys in, which is BoxLang's hash order: dave before bob.
+expectIntEq(arrayToList(ordered), "dave,bob,carol,alice", "structSort numeric asc");
 
 // Descending.
 var orderedDesc = structSort(scores, "numeric", "desc", "value");
-expectIntEq(arrayToList(orderedDesc), "alice,carol,bob,dave", "structSort numeric desc");
+expectIntEq(arrayToList(orderedDesc), "alice,carol,dave,bob", "structSort numeric desc");
 
-// structSort stability: bob and dave both have 70; stable sort keeps insertion
-// order (bob before dave) for the ascending case.
-if (ordered[1] != "bob" || ordered[2] != "dave") {
-    throw "structSort stable: expected bob before dave for equal values";
+// structSort stability: bob and dave both have 70; a stable sort keeps the order the struct lists
+// its keys in (dave before bob, as BoxLang lists them) for the ascending case.
+if (ordered[1] != "dave" || ordered[2] != "bob") {
+    throw "structSort stable: expected dave before bob for equal values";
 }
 
 // ---------------------------------------------------------------------------
