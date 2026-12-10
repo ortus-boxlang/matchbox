@@ -21,8 +21,9 @@ use std::{cell::RefCell, path::Path};
 /// The lifecycle events of the runtime, in the order they are announced.
 pub const EVENTS: [&str; 3] = ["onConfigurationLoad", "onRuntimeStart", "onRuntimeShutdown"];
 
-/// Makes the lifecycle events known to the interceptor service, so listeners can register for them.
-fn register_events(vm: &mut dyn BxVM) {
+/// Makes the lifecycle events known to the interceptor service, so listeners can register for them. A host
+/// that loads modules calls this before it does, because their interceptors register while they load.
+pub fn register_events(vm: &mut dyn BxVM) {
     let _ = vm.append_interception_points(EVENTS.iter().map(|name| (*name).to_string()).collect());
 }
 
@@ -136,10 +137,32 @@ thread_local! {
     static BOOT_LOADER: RefCell<Option<BootLoader>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// The compiled scheduler code of a host that has no compiler (a native binary), until it is loaded.
+    static BOOT_CHUNK: RefCell<Option<crate::vm::chunk::Chunk>> = const { RefCell::new(None) };
+}
+
 /// Tells the scheduler service how to load the scheduler's script code. A host with a compiler (the
-/// command line) calls this before [`start`]; without it the service has no way to start persisted tasks.
+/// command line) calls this before [`start`]; without it or a [boot chunk](set_boot_chunk) the service
+/// has no way to start persisted tasks.
 pub fn set_boot_loader(loader: BootLoader) {
     BOOT_LOADER.with(|l| *l.borrow_mut() = Some(loader));
+}
+
+/// Hands the service the compiled scheduler code, for a host that cannot compile it (a native binary
+/// carries it from build time). Call it before [`start`].
+pub fn set_boot_chunk(chunk: crate::vm::chunk::Chunk) {
+    BOOT_CHUNK.with(|c| *c.borrow_mut() = Some(chunk));
+}
+
+/// Loads the scheduler's script code with the host's loader, or from the boot chunk. `None` when the
+/// host has neither.
+fn load_scheduler_code(vm: &mut dyn BxVM) -> Option<Result<(), String>> {
+    if let Some(loader) = BOOT_LOADER.with(|l| *l.borrow()) {
+        return Some(loader(vm));
+    }
+    let chunk = BOOT_CHUNK.with(|c| c.borrow_mut().take())?;
+    Some(vm.interpret_chunk(chunk).map(|_| ()))
 }
 
 /// The scheduler service: reads the `scheduler`, `cluster` and `security` settings, starts the
@@ -176,11 +199,13 @@ impl Service for SchedulerService {
     }
 
     fn on_startup(&mut self, vm: &mut dyn BxVM) -> Result<(), String> {
-        let loader = BOOT_LOADER.with(|l| *l.borrow());
-        let Some(loader) = loader.filter(|_| crate::bifs::scheduler::has_startup_work_or_watch()) else {
+        if !crate::bifs::scheduler::has_startup_work_or_watch() {
             return Ok(());
-        };
-        loader(vm)?;
+        }
+        match load_scheduler_code(vm) {
+            Some(loaded) => loaded?,
+            None => return Ok(()),
+        }
         crate::bifs::scheduler::set_ended(false);
         BOOTED.with(|b| b.set(true));
         vm.set_main_end_hook(|vm| {
@@ -289,12 +314,25 @@ thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::new());
 }
 
-/// Configures the services of this thread's runtime from the merged configuration.
+/// The merged configuration of the process, as the last [`configure`] call received it, for a thread that
+/// hosts services of its own (the server's scheduler thread) and configures them from the same settings.
+static PROCESS_CONFIG: std::sync::Mutex<Option<(serde_json::Value, std::path::PathBuf)>> = std::sync::Mutex::new(None);
+
+/// The merged configuration and the MatchBox home the process was configured with, `None` before [`configure`].
+pub fn process_config() -> Option<(serde_json::Value, std::path::PathBuf)> {
+    PROCESS_CONFIG.lock().ok().and_then(|config| config.clone())
+}
+
+/// Configures the services of this thread's runtime from the merged configuration, and remembers it for
+/// [`process_config`].
 ///
 /// # Errors
 ///
 /// See [`Runtime::configure`].
 pub fn configure(config: &ServiceConfig) -> Result<(), String> {
+    if let Ok(mut stored) = PROCESS_CONFIG.lock() {
+        *stored = Some((config.raw.clone(), config.home.to_path_buf()));
+    }
     RUNTIME.with(|runtime| runtime.borrow_mut().configure(config))
 }
 

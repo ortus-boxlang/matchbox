@@ -107,6 +107,13 @@ pub fn has_startup_work() -> bool {
         .unwrap_or(false)
 }
 
+/// `__bxSchedulerLog( level, text )`: writes a line of the scheduler's log.
+fn log_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let (level, text) = (text_arg(vm, args, 0, "information"), text_arg(vm, args, 1, ""));
+    log_line(&level, &text);
+    Ok(BxValue::new_null())
+}
+
 /// `__bxSchedulerBootPaths()`: the paths of `scheduler.schedulers`, made absolute.
 fn boot_paths(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     let array = vm.array_new();
@@ -1210,9 +1217,18 @@ impl BxNativeObject for SchedulerObject {
             "configure" | "onstartup" | "onshutdown" => Ok(this),
             "startup" => {
                 let first = !self.core.borrow().has_started();
+                let scheduler_name = self.core.borrow().name().to_string();
+                if !first {
+                    log_line("debug", &format!("+ Scheduler [{scheduler_name}] already started, skipping startup again"));
+                }
+                let began = Instant::now();
+                if first {
+                    log_line("debug", &format!("+ Starting up scheduler [{scheduler_name}] ..."));
+                }
                 start_scheduler(vm, &self.core)?;
                 if first {
                     call_target(vm, &self.core, "onStartup", vec![])?;
+                    log_line("information", &format!("+ Scheduler [{scheduler_name}] started in [{}]ms", began.elapsed().as_millis()));
                 }
                 Ok(this)
             }
@@ -1595,6 +1611,7 @@ fn shutdown_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool, timeout: Op
     if !core.borrow_mut().begin_shutdown() {
         return Ok(());
     }
+    log_line("information", &format!("+ Shutting down scheduler [{}]", core.borrow().name()));
     let running: usize = {
         let scheduler = core.borrow();
         scheduler.registered_tasks().iter().filter_map(|n| scheduler.record(n).ok()).map(|r| r.running).sum()
@@ -1671,6 +1688,12 @@ static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// afterwards (a reload that was running while the program ended) ends at its first wait.
 static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Writes a line of the scheduler's log (`scheduler.log`) at `level` (`information`, `warning`, `debug`...),
+/// as BoxLang's scheduler service does. A log that cannot be written never fails the scheduler.
+pub fn log_line(level: &str, text: &str) {
+    let _ = matchbox_utility::logger::write(text, level, "scheduler", false);
+}
+
 /// Tells the task fibers that the runtime ended, or (with `false`) that it starts.
 pub fn set_ended(ended: bool) {
     ENDED.store(ended, std::sync::atomic::Ordering::SeqCst);
@@ -1738,6 +1761,10 @@ fn scheduler_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
         all.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
         all.push((name.clone(), core.clone()));
     });
+    if exists {
+        log_line("information", &format!("+ Replacing existing scheduler [{name}]"));
+    }
+    log_line("information", &format!("+ Registered scheduler [{name}]"));
     Ok(object(vm, SchedulerObject { core }))
 }
 
@@ -1812,6 +1839,7 @@ fn scheduler_lifecycle(vm: &mut dyn BxVM, args: &[BxValue], restart: bool) -> Re
 pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulernew".to_string(), NativeBif::positional(scheduler_new));
     bifs.insert("__bxschedulerbootpaths".to_string(), NativeBif::positional(boot_paths));
+    bifs.insert("__bxschedulerlog".to_string(), NativeBif::positional(log_bif));
     bifs.insert("__bxschedulerwatchstart".to_string(), NativeBif::positional(watch_start));
     bifs.insert("__bxschedulerwatching".to_string(), NativeBif::positional(watch_running));
     bifs.insert("__bxschedulerwatchchanged".to_string(), NativeBif::positional(watch_changed));

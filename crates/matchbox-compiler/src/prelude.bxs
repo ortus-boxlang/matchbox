@@ -1503,8 +1503,13 @@ function __bxSchedulerLoad(className, name = "", force = false) {
  * file, then starts every registered scheduler.
  */
 function __bxSchedulerBoot() {
+    var began = getTickCount();
+    __bxSchedulerLog("information", "+ Starting up Scheduler Service...");
     for (var path in __bxSchedulerBootPaths()) {
         __bxSchedulerLoad(__bxLoadClassFile(path), "", true);
+    }
+    if (fileExists(__bxSchedulerTasksFile())) {
+        __bxSchedulerLog("information", "+ Loading persisted schedule tasks from [" & __bxSchedulerTasksFile() & "]");
     }
     for (var record in __bxScheduleRead()) {
         if (isStruct(record)) {
@@ -1515,8 +1520,10 @@ function __bxSchedulerBoot() {
         schedulerGet(name).startup();
     }
     if (__bxSchedulerWatchStart()) {
+        __bxSchedulerLog("information", "+ Scheduler Service tasks.json reload-on-change watcher started for [" & __bxSchedulerTasksFile() & "]");
         __bxSchedulerSpawn(__bxSchedulerWatchLoop, {});
     }
+    __bxSchedulerLog("information", "+ Scheduler Service started in [" & (getTickCount() - began) & "] ms");
 }
 
 /**
@@ -1528,6 +1535,7 @@ function __bxSchedulerShutdownAll(force) {
     for (var name in schedulerList()) {
         schedulerShutdown(name, force);
     }
+    __bxSchedulerLog("information", "+ Scheduler Service shutdown");
 }
 
 /**
@@ -1558,7 +1566,7 @@ function __bxSchedulerReloadFromFile() {
     try {
         records = __bxScheduleRead();
     } catch (any e) {
-        writeLog(text = "The tasks file changed but cannot be read, the tasks in memory are kept: " & e.message, type = "error", log = "scheduler");
+        __bxSchedulerLog("error", "The tasks file changed but cannot be read, the tasks in memory are kept: " & e.message);
         return;
     }
     for (var record in records) {
@@ -1566,12 +1574,12 @@ function __bxSchedulerReloadFromFile() {
             names[record.scheduler ?: "bxschedule"] = true;
         }
     }
-    writeLog(text = "The tasks file changed, reloading the schedulers", type = "information", log = "scheduler");
+    __bxSchedulerLog("information", "+ tasks.json changed externally " & chr(8212) & " reloading affected schedulers...");
     for (var name in structKeyArray(names)) {
         try {
             __bxScheduleReload(name);
         } catch (any e) {
-            writeLog(text = "Could not reload scheduler [" & name & "]: " & e.message, type = "error", log = "scheduler");
+            __bxSchedulerLog("error", "Failed to reload scheduler [" & name & "] on tasks.json change: " & e.message);
         }
     }
 }
@@ -2111,14 +2119,19 @@ function __bxScheduleReload(schedulerName) {
         server.__bxScheduleLoaded = {};
     }
     server.__bxScheduleLoaded[schedulerName] = true;
+    __bxSchedulerLog("information", "+ Reloading scheduler [" & schedulerName & "] from disk...");
     if (__bxScheduleHasScheduler(schedulerName)) {
         schedulerShutdown(schedulerName, true);
         __bxSchedulerRemove(schedulerName);
     }
     __bxScheduleRegisterRecords(schedulerName);
+    if (!fileExists(__bxSchedulerTasksFile())) {
+        __bxSchedulerLog("information", "+ No tasks.json found " & chr(8212) & " scheduler [" & schedulerName & "] will start empty after reload");
+    }
     if (__bxScheduleHasScheduler(schedulerName)) {
         schedulerGet(schedulerName).startup();
     }
+    __bxSchedulerLog("information", "+ Scheduler [" & schedulerName & "] reloaded from disk");
 }
 
 /**
@@ -2134,8 +2147,9 @@ function __bxScheduleRegisterRecords(schedulerName) {
             if (record.paused ?: false) {
                 __bxScheduleTask(schedulerGet(schedulerName), record.task).disable();
             }
+            __bxSchedulerLog("information", "  + Loaded persisted task [" & record.task & "]");
         } catch (any e) {
-            writeLog(text = "Could not load task [" & (record.task ?: "") & "] from the tasks file: " & e.message, type = "warning", log = "scheduler");
+            __bxSchedulerLog("warning", "Could not load task [" & (record.task ?: "") & "] from the tasks file: " & e.message);
         }
     }
 }

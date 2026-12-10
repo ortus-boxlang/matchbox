@@ -369,6 +369,20 @@ fn persisted_tasks_are_started_when_the_runtime_starts() {
     .unwrap();
     let text = run_script_with_deadline(&dir);
     assert_eq!(text.lines().collect::<Vec<_>>(), vec!["bxschedule", "true", "true"], "{text}");
+    // BoxLang's scheduler service writes its lifecycle to scheduler.log.
+    let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
+    for line in [
+        "+ Starting up Scheduler Service...",
+        "+ Loading persisted schedule tasks from [",
+        "+ Registered scheduler [bxschedule]",
+        "  + Loaded persisted task [t]",
+        "+ Scheduler [bxschedule] started in [",
+        "+ Scheduler Service started in [",
+        "+ Shutting down scheduler [bxschedule]",
+        "+ Scheduler Service shutdown",
+    ] {
+        assert!(log.contains(line), "missing {line:?} in\n{log}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -513,5 +527,70 @@ fn a_corrupt_tasks_file_keeps_the_tasks_in_memory_and_is_reported() {
     assert_eq!(text.trim(), "kept true", "{text}");
     let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
     assert!(log.contains("cannot be read, the tasks in memory are kept"), "{log}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Builds `script.bxs` of `dir` as a native binary named `app` there, and fails when the build does.
+fn build_native(dir: &std::path::Path) {
+    let out = matchbox()
+        .current_dir(dir)
+        .env("MATCHBOX_NATIVE_CACHE", dir.join("cache"))
+        .args(["--target", "native", "--output", "app", "script.bxs"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "build failed: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// Runs the native binary `app` of `dir` with the home and config of `dir`, and returns what it printed. Fails
+/// when it does not end by itself within 60 seconds.
+fn run_native_with_deadline(dir: &std::path::Path) -> String {
+    let mut child = std::process::Command::new(dir.join("app"))
+        .current_dir(dir)
+        .env("MATCHBOX_HOME", dir.join("home"))
+        .env("MATCHBOX_CONFIG", dir.join("cfg.json"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!("the binary did not end by itself: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_binary_starts_the_tasks_file_that_exists_when_it_runs() {
+    let dir = report_dir("native", None);
+    std::fs::write(
+        dir.join("script.bxs"),
+        "println( schedulerList().toList() );\nprintln( schedulerGet( \"bxschedule\" ).hasStarted() );\n",
+    )
+    .unwrap();
+    // Built before there is a tasks file: the binary still has to start the scheduler when one appears.
+    build_native(&dir);
+    std::fs::write(dir.join("tasks.json"), format!("[ {} ]", url_task("t"))).unwrap();
+    let text = run_native_with_deadline(&dir);
+    assert_eq!(text.lines().collect::<Vec<_>>(), vec!["bxschedule", "true"], "{text}");
+    let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
+    assert!(log.contains("+ Scheduler Service shutdown"), "{log}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_binary_without_a_tasks_file_starts_nothing() {
+    let dir = report_dir("nativenone", None);
+    std::fs::write(dir.join("script.bxs"), "println( schedulerList().len() );\n").unwrap();
+    build_native(&dir);
+    let text = run_native_with_deadline(&dir);
+    assert_eq!(text.trim(), "0", "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
