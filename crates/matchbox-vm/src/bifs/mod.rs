@@ -2454,12 +2454,14 @@ fn floor_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     Ok(BxValue::new_number(crate::number::snap(number).floor()))
 }
 
+/// `int()`: the largest whole number not above the argument, so `int(-1.5)` is `-2` as in BoxLang.
+/// It is `floor()` under another name; `fix()` is the one that cuts toward zero.
 pub(crate) fn int_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() != 1 {
         return Err("int() expects exactly 1 argument".to_string());
     }
     let number = numeric_arg(vm, args[0], "int")?;
-    Ok(BxValue::new_number(crate::number::snap(number).trunc()))
+    Ok(BxValue::new_number(crate::number::snap(number).floor()))
 }
 
 fn ceiling_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
