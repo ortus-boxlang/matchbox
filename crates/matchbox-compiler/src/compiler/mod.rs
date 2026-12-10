@@ -270,8 +270,23 @@ impl Compiler {
     pub fn compile(&mut self, ast: &[Statement], source: &str) -> Result<Chunk> {
         let _cache = CacheScope::open();
         self.chunk.source = source.to_string();
+        // BoxLang declares the functions of a script before it runs, so a call can come before the
+        // declaration. Imports go first because the function bodies resolve names through them.
         let len = ast.len();
+        for hoisted in [
+            |kind: &StatementKind| matches!(kind, StatementKind::Import { .. }),
+            |kind: &StatementKind| matches!(kind, StatementKind::FunctionDecl { .. }),
+        ] {
+            for stmt in ast {
+                if hoisted(&stmt.kind) {
+                    self.compile_statement(stmt, false)?;
+                }
+            }
+        }
         for (i, stmt) in ast.iter().enumerate() {
+            if matches!(stmt.kind, StatementKind::Import { .. } | StatementKind::FunctionDecl { .. }) {
+                continue;
+            }
             let is_last = i == len - 1;
             self.compile_statement(stmt, is_last)?;
         }
