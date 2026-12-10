@@ -1,0 +1,16 @@
+literal add = 2147483648
+literal sub = -2147483649
+literal mul = 4294967296
+literal mul big = true
+var add = 2147483648
+var sub = -2147483649
+var mul = 2147488281
+increment = 2147483648
+decrement = -2147483649
+plus equals = 2147483652
+hot loop add = 2147488000
+hot loop increment = 2147488000
+doubling = 1099511627776
+factorial 20 = 2432902008176640000
+negative = -2147483657
+within int = 2147483647

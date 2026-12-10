@@ -4815,7 +4815,7 @@ impl VM {
                     if val.is_number() {
                         fiber.set_local_value(slot as usize, BxValue::new_number(val.as_number() + 1.0), &mut self.heap, &mut self.shapes, &mut self.interner);
                     } else if val.is_int() {
-                        fiber.set_local_value(slot as usize, BxValue::new_int(val.as_int() + 1), &mut self.heap, &mut self.shapes, &mut self.interner);
+                        fiber.set_local_value(slot as usize, BxValue::new_integer(i64::from(val.as_int()) + 1), &mut self.heap, &mut self.shapes, &mut self.interner);
                     } else {
                         flush_ip!();
                         self.throw_error(fiber_idx, "Increment operand must be a number")?;
@@ -4867,7 +4867,7 @@ impl VM {
                     let offset = next_word!();
                     let val = fiber.local_value(slot as usize, &self.heap, &self.shapes, &self.interner);
                     let next_val = if val.is_int() {
-                        BxValue::new_int(val.as_int() + 1)
+                        BxValue::new_integer(i64::from(val.as_int()) + 1)
                     } else if val.is_number() {
                         BxValue::new_number(val.as_number() + 1.0)
                     } else {
@@ -5348,9 +5348,8 @@ impl VM {
                 op::ADD_INT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    self.fibers[fiber_idx].stack.push(BxValue::new_int(
-                        a.as_number() as i32 + b.as_number() as i32,
-                    ));
+                    // A sum that outgrows an int carries on as a number, as in BoxLang.
+                    self.fibers[fiber_idx].stack.push(BxValue::new_whole(a.as_number() + b.as_number()));
                 }
                 op::ADD_FLOAT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
@@ -5435,11 +5434,8 @@ impl VM {
                 op::SUB_INT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    let result = self.numeric_value(a).unwrap_or(f64::NAN) as i32
-                        - self.numeric_value(b).unwrap_or(f64::NAN) as i32;
-                    self.fibers[fiber_idx]
-                        .stack
-                        .push(BxValue::new_int(result));
+                    let result = self.numeric_value(a).unwrap_or(f64::NAN) - self.numeric_value(b).unwrap_or(f64::NAN);
+                    self.fibers[fiber_idx].stack.push(BxValue::new_whole(result));
                 }
                 op::SUB_FLOAT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
@@ -5487,11 +5483,8 @@ impl VM {
                 op::MUL_INT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    let result = self.numeric_value(a).unwrap_or(f64::NAN) as i32
-                        * self.numeric_value(b).unwrap_or(f64::NAN) as i32;
-                    self.fibers[fiber_idx]
-                        .stack
-                        .push(BxValue::new_int(result));
+                    let result = self.numeric_value(a).unwrap_or(f64::NAN) * self.numeric_value(b).unwrap_or(f64::NAN);
+                    self.fibers[fiber_idx].stack.push(BxValue::new_whole(result));
                 }
                 op::MUL_FLOAT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
@@ -6132,7 +6125,7 @@ impl VM {
                     } else if val.is_int() {
                         self.fibers[fiber_idx]
                             .stack
-                            .push(BxValue::new_int(val.as_int() + 1));
+                            .push(BxValue::new_integer(i64::from(val.as_int()) + 1));
                     } else {
                         flush_ip!();
                         self.throw_error(fiber_idx, "Increment operand must be a number")?;
@@ -6149,7 +6142,7 @@ impl VM {
                     } else if val.is_int() {
                         self.fibers[fiber_idx]
                             .stack
-                            .push(BxValue::new_int(val.as_int() - 1));
+                            .push(BxValue::new_integer(i64::from(val.as_int()) - 1));
                     } else {
                         flush_ip!();
                         self.throw_error(fiber_idx, "Decrement operand must be a number")?;
