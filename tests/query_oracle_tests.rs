@@ -20,7 +20,7 @@ fn query_oracle_cases_match_boxlang() {
         .iter()
         .flat_map(|dir| fs::read_dir(oracle_dir().join(dir)).expect("cases dir"))
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().is_some_and(|extension| extension == "bxs"))
+        .filter(|path| path.extension().is_some_and(|extension| extension == "bxs" || extension == "bxm"))
         .collect();
     cases.sort_by_key(|case| case.file_stem().map(|stem| stem.to_os_string()));
     assert!(!cases.is_empty(), "no oracle cases found");

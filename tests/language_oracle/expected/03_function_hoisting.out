@@ -1,0 +1,7 @@
+before = early
+chain = later+20
+defined = true
+forward in function = late2
+variable = not yet
+variable after = assigned
+counter = 2

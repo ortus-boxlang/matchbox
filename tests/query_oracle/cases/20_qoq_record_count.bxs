@@ -1,0 +1,11 @@
+// recordCount of a query of queries in result, event data and transformer metadata: BoxLang reports 0 there, and the real count from the query itself.
+function p( label, value ) { println( label & " = " & value ); }
+qq = queryNew( "id", "integer", [ { id: 1 }, { id: 2 } ] );
+r = queryExecute( "SELECT id FROM qq", [], { dbtype: "query", result: "res" } );
+p( "result.recordCount", res.recordCount ); p( "query.recordCount", r.recordCount ); p( "columnList", res.columnList );
+p( "sql", res.sql );
+boxRegisterInterceptor( function( d ) { p( "post data.recordCount", d.result.recordCount ); p( "executedQuery", d.executedQuery.getRecordCount() ); p( "meta", d.executedQuery.getQueryMeta().recordCount ); }, [ "postQueryExecute" ] );
+queryExecute( "SELECT id FROM qq", [], { dbtype: "query" } );
+r = queryExecute( "SELECT id FROM qq", [], { dbtype: "query", transformer: function( q, m ) { return m.recordCount; } } );
+p( "transformer meta", r );
+a = queryExecute( "SELECT id FROM qq", [], { dbtype: "query", returnType: "array", result: "res2" } ); p( "array rc", res2.recordCount );

@@ -492,7 +492,8 @@ impl<'a> Lexer<'a> {
                 let start = self.pos;
                 self.advance(); // consume <
                 let rest = &self.source[self.pos..];
-                if rest.starts_with("bx:script") || rest.starts_with("bx:output") {
+                // `bx:query` writes SQL, so `#expr#` in its body is an expression, as in `bx:output`.
+                if rest.starts_with("bx:script") || rest.starts_with("bx:output") || is_query_tag(rest, "bx:query") {
                     // Check which tag
                     let is_script = rest.starts_with("bx:script");
                     if is_script {
@@ -521,7 +522,7 @@ impl<'a> Lexer<'a> {
                     self.tokenize_component_name(start);
                     return; // tokenize_component_name handles the rest
                 } else if rest.starts_with("/bx:") {
-                    let is_output_close = rest.starts_with("/bx:output");
+                    let is_output_close = rest.starts_with("/bx:output") || is_query_tag(rest, "/bx:query");
                     self.push_mode(LexerMode::TemplateEndComponent);
                     self.pos += 4; self.col += 4; // skip /bx:
                     self.tokenize_component_name(start);
@@ -1667,4 +1668,9 @@ mod tests {
         assert!(tokens.iter().any(|t| t.kind == TokenKind::InterpEnd));
         assert!(tokens.iter().any(|t| t.kind == TokenKind::ComponentName && t.lexeme == "output"));
     }
+}
+
+/// Whether `rest` starts with the tag `tag` itself and not a longer name such as `bx:queryparam`.
+fn is_query_tag(rest: &str, tag: &str) -> bool {
+    rest.strip_prefix(tag).is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }

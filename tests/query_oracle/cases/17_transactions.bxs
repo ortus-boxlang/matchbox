@@ -1,0 +1,36 @@
+// transaction blocks, commit, rollback, savepoints and errors on SQLite: what is kept and what is undone.
+function p( label, value ) { println( label & " = " & value ); }
+function t( label, fn ) { try { p( label, fn() ); } catch( any e ) { p( label & " ERR", e.type & ": " & e.message ); } }
+o = { datasource: "queryoracle" };
+function n() { return queryExecute( "SELECT count(*) AS n FROM tx", [], { datasource: "queryoracle" } ).n; }
+queryExecute( "DROP TABLE IF EXISTS tx", [], o );
+queryExecute( "CREATE TABLE tx ( id INTEGER )", [], o );
+p( "outside", isInTransaction() );
+transaction { p( "inside", isInTransaction() ); queryExecute( "INSERT INTO tx VALUES ( 1 )", [], o ); }
+p( "after commit-by-end", n() );
+transaction { queryExecute( "INSERT INTO tx VALUES ( 2 )", [], o ); transactionRollback(); }
+p( "after rollback", n() );
+transaction { queryExecute( "INSERT INTO tx VALUES ( 3 )", [], o ); transactionCommit(); queryExecute( "INSERT INTO tx VALUES ( 4 )", [], o ); transactionRollback(); }
+p( "commit then rollback", n() );
+try { transaction { queryExecute( "INSERT INTO tx VALUES ( 5 )", [], o ); throw( type="Boom", message="x" ); } } catch( any e ) { p( "caught", e.type ); }
+p( "after throw", n() );
+transaction { queryExecute( "INSERT INTO tx VALUES ( 6 )", [], o ); transactionSetSavepoint( "a" ); queryExecute( "INSERT INTO tx VALUES ( 7 )", [], o ); transactionRollback( "a" ); }
+p( "savepoint rollback", n() );
+transaction { transactionSetSavepoint( "a" ); t( "dup", function() { transactionSetSavepoint( "A" ); return "ok"; } ); }
+t( "setSavepoint outside", function() { transactionSetSavepoint( "a" ); return "ok"; } );
+t( "commit outside", function() { transactionCommit(); return "ok"; } );
+t( "rollback outside", function() { transactionRollback(); return "ok"; } );
+t( "release outside", function() { transactionReleaseSavepoint( "a" ); return "ok"; } );
+transaction { t( "rollback missing sp", function() { transactionRollback( "nope" ); return "ok"; } ); t( "blank", function() { transactionSetSavepoint( " " ); return "ok"; } ); }
+transaction { queryExecute( "INSERT INTO tx VALUES ( 8 )", [], o ); transaction { queryExecute( "INSERT INTO tx VALUES ( 9 )", [], o ); transactionRollback(); } }
+p( "nested rollback", n() );
+transaction isolation="serializable" { p( "iso", isInTransaction() ); }
+try { transaction isolation="nope" { } p( "bad isolation", "ran" ); } catch( any e ) { p( "bad isolation", e.type ); }
+t( "datasource attr", function() { transaction datasource="queryoracle" { queryExecute( "INSERT INTO tx VALUES ( 10 )", [], o ); transactionRollback(); } return n(); } );
+t( "unknown datasource attr", function() { transaction datasource="zzz" { queryExecute( "INSERT INTO tx VALUES ( 11 )", [], o ); } return n(); } );
+function early() { transaction { queryExecute( "INSERT INTO tx VALUES ( 12 )", [], o ); return "r"; } }
+p( "return inside", early() ); p( "after return", n() );
+transaction { bx:transaction action="setsavepoint" savepoint="x"; queryExecute( "INSERT INTO tx VALUES ( 14 )", [], o ); bx:transaction action="rollback" savepoint="x"; }
+p( "component", n() );
+bx:transaction action="commit";
+p( "stray commit ok", true );

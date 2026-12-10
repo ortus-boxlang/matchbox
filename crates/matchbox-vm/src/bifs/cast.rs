@@ -254,7 +254,7 @@ fn java_cast(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
 }
 
 /// Adds `rustCast` and `javaCast` to `bifs`.
-pub fn register(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_cast_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("rustcast".to_string(), NativeBif { func: rust_cast, params: params!["type", "value"] });
     bifs.insert("javacast".to_string(), NativeBif { func: java_cast, params: params!["type", "variable"] });
 }

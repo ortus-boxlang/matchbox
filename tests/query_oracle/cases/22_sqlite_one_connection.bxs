@@ -1,0 +1,13 @@
+// SQLite: a query outside a transaction block, on the datasource the block holds, sees the block (one connection serves them).
+function p( label, value ) { println( label & " = " & value ); }
+o = { datasource: "queryoracle" };
+queryExecute( "DROP TABLE IF EXISTS tx", [], o ); queryExecute( "CREATE TABLE tx ( id INTEGER )", [], o );
+function n() { return queryExecute( "SELECT count(*) AS n FROM tx", [], o ).n; }
+s = getTickCount();
+transaction {
+  queryExecute( "INSERT INTO tx VALUES ( 1 )", [], o );
+  try { p( "outside read in tx", n() ); } catch( any e ) { p( "outside read", e.type & ": " & left( e.message, 80 ) ); }
+  p( "inside read", queryExecute( "SELECT count(*) AS n FROM tx", [], o ).n );
+}
+p( "slow", getTickCount() - s > 1000 );
+p( "after", n() );
