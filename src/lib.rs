@@ -2331,7 +2331,13 @@ fn run_chunk_with_args(
 
     matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
     let ran: Result<()> = (|| {
-        if modules.is_empty() { vm.interpret(chunk)?; } else {
+        if modules.is_empty() {
+            matchbox_vm::services::announce_runtime_start(&mut vm).map_err(anyhow::Error::msg)?;
+            let ran = vm.interpret(chunk);
+            let ended = matchbox_vm::services::announce_runtime_shutdown(&mut vm, false).map_err(anyhow::Error::msg);
+            ran?;
+            ended?;
+        } else {
             #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
             {
                 let prepared = module_programs::prepare(modules, matchbox_vm::bundle::TARGET)?;

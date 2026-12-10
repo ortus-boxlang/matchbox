@@ -9,9 +9,62 @@
 //! modules register (BoxLang's global services) start after the core ones and stop before them.
 //!
 //! Each host calls [`configure`], [`start`] and [`shutdown`] on the runtime of its thread.
+//!
+//! The runtime announces BoxLang's lifecycle events to interceptors (`boxRegisterInterceptor()`, a
+//! module's `interceptors`): `onConfigurationLoad` when the services start, `onRuntimeStart` once the
+//! modules are loaded and before the program runs ([`announce_runtime_start`]), and `onRuntimeShutdown`
+//! when the program has ended and before the modules unload ([`announce_runtime_shutdown`]).
 
-use crate::types::BxVM;
+use crate::types::{BxValue, BxVM};
 use std::{cell::RefCell, path::Path};
+
+/// The lifecycle events of the runtime, in the order they are announced.
+pub const EVENTS: [&str; 3] = ["onConfigurationLoad", "onRuntimeStart", "onRuntimeShutdown"];
+
+/// Makes the lifecycle events known to the interceptor service, so listeners can register for them.
+fn register_events(vm: &mut dyn BxVM) {
+    let _ = vm.append_interception_points(EVENTS.iter().map(|name| (*name).to_string()).collect());
+}
+
+/// Announces `event` with the given fields, when something listens for it.
+fn announce_event(vm: &mut dyn BxVM, event: &str, fields: Vec<(&str, BxValue)>) -> Result<(), String> {
+    if !vm.has_interceptors(event) {
+        return Ok(());
+    }
+    let data = vm.struct_new();
+    for (key, value) in fields {
+        vm.struct_set(data, key, value);
+    }
+    vm.announce(event, BxValue::new_ptr(data))
+}
+
+/// Announces `onRuntimeStart`: the services run and the modules are loaded, the program has not
+/// started. A host that loads modules calls this between the two.
+///
+/// # Errors
+///
+/// Fails when a listener throws.
+pub fn announce_runtime_start(vm: &mut dyn BxVM) -> Result<(), String> {
+    announce_event(vm, "onRuntimeStart", Vec::new())
+}
+
+/// Announces `onRuntimeShutdown` with `runtime` (the `boxRuntime` object, when the host has one) and
+/// `force`: the program has ended, the modules have not unloaded yet.
+///
+/// # Errors
+///
+/// Fails when a listener throws.
+pub fn announce_runtime_shutdown(vm: &mut dyn BxVM, force: bool) -> Result<(), String> {
+    if !vm.has_interceptors("onRuntimeShutdown") {
+        return Ok(());
+    }
+    let mut fields = Vec::new();
+    if let Ok(runtime) = vm.box_runtime() {
+        fields.push(("runtime", runtime));
+    }
+    fields.push(("force", BxValue::new_bool(force)));
+    announce_event(vm, "onRuntimeShutdown", fields)
+}
 
 /// The merged configuration that services read their settings from.
 pub struct ServiceConfig<'a> {
@@ -93,6 +146,8 @@ pub struct Runtime {
     services: Vec<Box<dyn Service>>,
     /// Whether [`Runtime::start`] ran and [`Runtime::shutdown`] has not.
     started: bool,
+    /// The merged configuration [`Runtime::configure`] was given, announced as `onConfigurationLoad`.
+    config: Option<serde_json::Value>,
 }
 
 impl Default for Runtime {
@@ -104,7 +159,7 @@ impl Default for Runtime {
 impl Runtime {
     /// A runtime with the core services: cache, then scheduler.
     pub fn new() -> Self {
-        Self { services: vec![Box::new(CacheService), Box::new(SchedulerService)], started: false }
+        Self { services: vec![Box::new(CacheService), Box::new(SchedulerService)], started: false, config: None }
     }
 
     /// The names of the services, in start order.
@@ -121,10 +176,12 @@ impl Runtime {
         for service in &mut self.services {
             service.on_configuration_load(config).map_err(|e| format!("{} service: {e}", service.name()))?;
         }
+        self.config = Some(config.raw.clone());
         Ok(())
     }
 
-    /// Starts every service, in order. Does nothing when the runtime already started.
+    /// Starts every service, in order, after announcing `onConfigurationLoad` (only listeners
+    /// registered before this point hear it). Does nothing when the runtime already started.
     ///
     /// # Errors
     ///
@@ -134,6 +191,11 @@ impl Runtime {
             return Ok(());
         }
         self.started = true;
+        register_events(vm);
+        if let Some(config) = self.config.clone() {
+            let config = crate::bifs::json::json_to_bx(vm, config);
+            announce_event(vm, "onConfigurationLoad", vec![("config", config)])?;
+        }
         for service in &mut self.services {
             service.on_startup(vm).map_err(|e| format!("{} service: {e}", service.name()))?;
         }
@@ -233,7 +295,7 @@ mod tests {
     fn services_stop_in_reverse_order_and_one_failure_does_not_stop_the_rest() {
         let log = std::rc::Rc::new(RefCell::new(Vec::new()));
         let probe = |name, fail_on_shutdown| Box::new(Probe { name, log: log.clone(), fail_on_shutdown }) as Box<dyn Service>;
-        let mut runtime = Runtime { services: vec![probe("a", false), probe("b", true), probe("c", false)], started: false };
+        let mut runtime = Runtime { services: vec![probe("a", false), probe("b", true), probe("c", false)], started: false, config: None };
         let value = serde_json::json!({});
         let mut vm = crate::vm::VM::new();
         runtime.configure(&ServiceConfig { raw: &value, home: Path::new(".") }).unwrap();
@@ -253,7 +315,7 @@ mod tests {
     #[test]
     fn start_and_shutdown_run_once() {
         let log = std::rc::Rc::new(RefCell::new(Vec::new()));
-        let mut runtime = Runtime { services: vec![Box::new(Probe { name: "a", log: log.clone(), fail_on_shutdown: false })], started: false };
+        let mut runtime = Runtime { services: vec![Box::new(Probe { name: "a", log: log.clone(), fail_on_shutdown: false })], started: false, config: None };
         let mut vm = crate::vm::VM::new();
         runtime.shutdown(&mut vm, false).unwrap();
         runtime.start(&mut vm).unwrap();
