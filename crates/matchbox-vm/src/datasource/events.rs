@@ -216,9 +216,19 @@ impl BxNativeObject for ExecutedQuery {
     }
 }
 
+/// Wraps `object` as a native object value, for the objects other modules define.
+pub fn native_value(vm: &mut dyn BxVM, object: impl BxNativeObject + 'static) -> BxValue {
+    native(vm, object)
+}
+
 /// A new `context` object for an event.
 pub fn context_object(vm: &mut dyn BxVM) -> BxValue {
     native(vm, QueryContext)
+}
+
+/// A new datasource object, as `getDataSource()` returns.
+pub fn data_source_object(vm: &mut dyn BxVM, name: &str) -> BxValue {
+    native(vm, DataSourceRef { name: name.to_string() })
 }
 
 /// A new `pendingQuery` object for an event.

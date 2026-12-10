@@ -15,7 +15,7 @@ use crate::datasource::{BxQuery, bx_to_sql, registry, sql_to_bx};
 use crate::qoq;
 #[cfg(feature = "bif-datasource")]
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[cfg(feature = "bif-datasource")]
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
@@ -26,8 +26,6 @@ use std::time::Instant;
 static QUERY_CACHE: OnceLock<
     Mutex<HashMap<String, (crate::datasource::traits::QueryResult, Instant)>>,
 > = OnceLock::new();
-#[cfg(feature = "bif-datasource")]
-static TRANSACTION_CONTEXTS: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
 
 // ─── datasourceRegister ──────────────────────────────────────────────────────
 #[cfg(feature = "bif-datasource")]
@@ -131,7 +129,7 @@ fn register_from_struct(vm: &mut dyn BxVM, name: &str, cfg_id: usize) -> Result<
     };
 
     let driver = crate::datasource::drivers::create(&config).map_err(|e| format!("Failed to create datasource '{name}': {e}"))?;
-    registry::register(&name, driver);
+    registry::register(&name, driver, config);
     Ok(BxValue::new_bool(true))
 }
 
@@ -261,12 +259,14 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                     Some(vm.to_string(value))
                 }
             };
+            // A number, or text that reads as one (a tag attribute is text). 0 and below mean no limit, as in BoxLang.
             let max_rows = ["maxRows", "maxrows"]
                 .iter()
                 .map(|key| vm.struct_get(opts_id, key))
-                .find(|value| value.is_number())
-                .filter(|value| value.as_number() > 0.0) // 0 and below mean no limit, as in BoxLang
-                .map(|value| value.as_number() as usize);
+                .filter_map(|value| if value.is_number() { Some(value.as_number()) } else if vm.is_string_value(value) { vm.to_string(value).trim().parse::<f64>().ok() } else { None })
+                .next()
+                .filter(|rows| *rows > 0.0)
+                .map(|rows| rows as usize);
             let cache_enabled = vm.struct_get(opts_id, "cache").as_bool();
             let cache_key = {
                 let value = vm.struct_get(opts_id, "cacheKey");
@@ -352,10 +352,20 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     };
 
     let is_qoq = db_type == "query";
+    let (statement_timeout, username, password) = call_settings(vm, options_arg);
     let driver = if is_qoq {
         None
     } else {
-        match registry::get(&datasource_name) {
+        // `username` and `password` connect this call as another user, when the datasource has users.
+        let found = match username.as_deref() {
+            Some(user) => registry::get_with_credentials(&datasource_name, user, password.as_deref().unwrap_or(""))
+                .map_err(|e| {
+                    let _ = vm.raise_typed_exception("database", &e, "");
+                    e
+                })?,
+            None => registry::get(&datasource_name),
+        };
+        match found {
             Some(driver) => Some(driver),
             None => {
                 let message = if datasource_name.eq_ignore_ascii_case("default") {
@@ -370,9 +380,12 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         }
     };
 
+    // Inside a `transaction { }` block a query on the transaction's datasource runs on its connection.
+    let in_transaction = !is_qoq && username.is_none() && super::transaction::attach(vm, &datasource_name)?;
+
     let configured_cache_key = cache_key.clone();
     let cache_key =
-        cache_key.unwrap_or_else(|| format!("{}:{}:{:?}", datasource_name, sql, params));
+        cache_key.unwrap_or_else(|| format!("{}:{}:{}:{:?}", datasource_name, username.as_deref().unwrap_or(""), sql, params));
     let cache_expired = cache_timeout.is_some_and(|timeout| timeout < 0.0);
     if cache_expired {
         if let Some(cache) = QUERY_CACHE.get() {
@@ -426,12 +439,12 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                 .map(|(query, _)| query.clone())
                 .unwrap()
         } else {
-            let result = run_statement(vm, driver.as_ref(), &sql, &params)?;
+            let result = run_statement(vm, driver.as_ref(), in_transaction, &sql, &params, statement_timeout)?;
             cache.insert(cache_key.clone(), (result.clone(), Instant::now()));
             result
         }
     } else {
-        run_statement(vm, driver.as_ref(), &sql, &params)?
+        run_statement(vm, driver.as_ref(), in_transaction, &sql, &params, statement_timeout)?
     };
     Ok(result)
     })();
@@ -477,14 +490,6 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     let generated_key = result.generated_key.clone();
     let result_for_event = post_data.is_some().then(|| result.clone());
     let mut query = BxQuery::from_result(result);
-    if query.columns.is_empty() {
-        if let Some(cache) = QUERY_CACHE.get() {
-            cache
-                .lock()
-                .map_err(|_| "Query cache is poisoned".to_string())?
-                .clear();
-        }
-    }
     if let Some(max_rows) = max_rows {
         let row_count = query.record_count.min(max_rows);
         for column in &mut query.data {
@@ -497,7 +502,8 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
             sql: sql.clone(),
             params: params.clone(),
             columns: query.columns.clone(),
-            record_count: query.record_count,
+            // BoxLang reports 0 here for a query of queries.
+            record_count: if is_qoq { 0 } else { query.record_count },
             cached,
             cache_key: configured_cache_key.clone(),
             cache_timeout,
@@ -583,13 +589,92 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
 fn run_statement(
     vm: &dyn BxVM,
     driver: Option<&std::sync::Arc<dyn crate::datasource::traits::DbDriver>>,
+    in_transaction: bool,
     sql: &str,
     params: &[QueryParam],
+    timeout: Option<std::time::Duration>,
 ) -> Result<crate::datasource::traits::QueryResult, String> {
     match driver {
-        Some(driver) => driver.execute(sql, params),
+        Some(_) if in_transaction => super::transaction::execute(sql, params, timeout),
+        Some(driver) => execute_with_timeout(driver.as_ref(), sql, params, timeout),
         None => execute_qoq(vm, sql, params),
     }
+}
+
+/// The `timeout`, `username` and `password` options of a call. A `timeout` of 0 or less is no limit, and a
+/// `username` that is empty is none, as in BoxLang.
+#[cfg(feature = "bif-datasource")]
+fn call_settings(vm: &mut dyn BxVM, options: Option<BxValue>) -> (Option<std::time::Duration>, Option<String>, Option<String>) {
+    let Some(id) = options.and_then(|o| o.as_gc_id()) else { return (None, None, None) };
+    let timeout = vm.struct_get(id, "timeout");
+    let timeout = (timeout.is_number() && timeout.as_number() > 0.0).then(|| std::time::Duration::from_secs_f64(timeout.as_number()));
+    let text = |vm: &mut dyn BxVM, key: &str| {
+        let value = vm.struct_get(id, key);
+        (!value.is_null()).then(|| vm.to_string(value)).filter(|v| !v.is_empty())
+    };
+    let username = text(vm, "username");
+    let password = text(vm, "password");
+    (timeout, username, password)
+}
+
+/// Runs one statement, giving up after `timeout` when there is one.
+///
+/// A driver that reads the timeout itself (SQLite: a busy timeout) gets it as that. For the others a
+/// watchdog thread waits for the time to pass and then asks the driver to cancel the statement, which
+/// makes the statement fail. The call fails with a timeout error when the watchdog fired, even for a
+/// driver that cannot cancel and so ran to the end.
+///
+/// # Errors
+///
+/// Fails with the driver's error, or the timeout error.
+#[cfg(feature = "bif-datasource")]
+fn execute_with_timeout(
+    driver: &dyn crate::datasource::traits::DbDriver,
+    sql: &str,
+    params: &[QueryParam],
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::datasource::traits::QueryResult, String> {
+    let Some(timeout) = timeout else { return driver.execute(sql, params) };
+    let mut conn = driver.connect()?;
+    if conn.set_query_timeout(timeout) {
+        return conn.execute(sql, params);
+    }
+    run_on_connection_with_timeout(conn.as_mut(), sql, params, timeout)
+}
+
+/// Runs a statement on `conn` with a watchdog that cancels it after `timeout`. See [`execute_with_timeout`].
+///
+/// # Errors
+///
+/// Fails with the connection's error, or the timeout error.
+#[cfg(feature = "bif-datasource")]
+pub(crate) fn run_on_connection_with_timeout(
+    conn: &mut dyn crate::datasource::traits::DbConnection,
+    sql: &str,
+    params: &[QueryParam],
+    timeout: std::time::Duration,
+) -> Result<crate::datasource::traits::QueryResult, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let cancel = conn.canceller();
+    let fired = Arc::new(AtomicBool::new(false));
+    let (done, waiting) = mpsc::channel::<()>();
+    let watchdog = {
+        let fired = fired.clone();
+        std::thread::spawn(move || {
+            if waiting.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Timeout) {
+                fired.store(true, Ordering::SeqCst);
+                cancel();
+            }
+        })
+    };
+    let result = conn.execute(sql, params);
+    drop(done);
+    let _ = watchdog.join();
+    if fired.load(Ordering::SeqCst) {
+        return Err(format!("The statement did not finish within the timeout of {} seconds", timeout.as_secs_f64()));
+    }
+    result
 }
 
 /// Runs `sql` as a query of queries; the tables are queries found by name in the running program.
@@ -836,7 +921,7 @@ fn default_cache_key(rendered_sql: &str, datasource: &str) -> String {
 /// # Errors
 /// Fails with the listener's error.
 #[cfg(feature = "bif-datasource")]
-fn announce_query_event(
+pub(crate) fn announce_query_event(
     vm: &mut dyn BxVM,
     state: &str,
     fields: &[(&str, BxValue)],
@@ -1312,87 +1397,23 @@ pub fn query_get_result(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, 
     vm.native_object_call_method(query_id, "getresult", &[])
 }
 
-// ─── Transaction context ─────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn transaction_begin(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let contexts = TRANSACTION_CONTEXTS.get_or_init(|| Mutex::new(HashSet::new()));
-    contexts
-        .lock()
-        .map_err(|_| "Transaction context lock is poisoned".to_string())?
-        .insert(vm as *mut dyn BxVM as *mut () as usize);
-    Ok(BxValue::new_bool(true))
-}
-#[cfg(feature = "bif-datasource")]
-pub fn transaction_commit(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let contexts = TRANSACTION_CONTEXTS.get_or_init(|| Mutex::new(HashSet::new()));
-    let removed = contexts
-        .lock()
-        .map_err(|_| "Transaction context lock is poisoned".to_string())?
-        .remove(&(vm as *mut dyn BxVM as *mut () as usize));
-    if removed {
-        Ok(BxValue::new_bool(true))
-    } else {
-        Err(
-            "Transaction not started; Please place this method call inside a transaction{} block."
-                .to_string(),
-        )
-    }
-}
-#[cfg(feature = "bif-datasource")]
-pub fn transaction_rollback(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let contexts = TRANSACTION_CONTEXTS.get_or_init(|| Mutex::new(HashSet::new()));
-    let removed = contexts
-        .lock()
-        .map_err(|_| "Transaction context lock is poisoned".to_string())?
-        .remove(&(vm as *mut dyn BxVM as *mut () as usize));
-    if removed {
-        Ok(BxValue::new_bool(true))
-    } else {
-        Err(
-            "Transaction not started; Please place this method call inside a transaction{} block."
-                .to_string(),
-        )
-    }
-}
-#[cfg(feature = "bif-datasource")]
-pub fn is_within_transaction(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let contexts = TRANSACTION_CONTEXTS.get_or_init(|| Mutex::new(HashSet::new()));
-    let active = contexts
-        .lock()
-        .map_err(|_| "Transaction context lock is poisoned".to_string())?
-        .contains(&(vm as *mut dyn BxVM as *mut () as usize));
-    Ok(BxValue::new_bool(active))
-}
-#[cfg(feature = "bif-datasource")]
-pub fn is_in_transaction(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    is_within_transaction(vm, args)
-}
-
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 /// Coerce a BxValue to the appropriate SqlValue based on a CF SQL type hint.
 #[cfg(feature = "bif-datasource")]
 fn coerce_cf_sql_type(vm: &mut dyn BxVM, val: BxValue, cf_type: Option<&str>) -> SqlValue {
-    match cf_type.map(|s| s.to_uppercase()).as_deref() {
-        Some("CF_SQL_BIT") => {
+    // `CF_SQL_INTEGER` and `integer` name the same type.
+    let name = cf_type.map(|s| s.to_uppercase());
+    match name.as_deref().map(|n| n.strip_prefix("CF_SQL_").unwrap_or(n)) {
+        Some("BIT" | "BOOLEAN") => {
             let s = vm.to_string(val).to_lowercase();
             SqlValue::Bool(s == "true" || s == "1" || s == "yes")
         }
-        Some("CF_SQL_INTEGER")
-        | Some("CF_SQL_INT")
-        | Some("CF_SQL_SMALLINT")
-        | Some("CF_SQL_TINYINT")
-        | Some("CF_SQL_BIGINT") => {
+        Some("INTEGER" | "INT" | "SMALLINT" | "TINYINT" | "BIGINT") => {
             let s = vm.to_string(val);
             SqlValue::Int(s.parse::<i64>().unwrap_or(0))
         }
-        Some("CF_SQL_FLOAT")
-        | Some("CF_SQL_DOUBLE")
-        | Some("CF_SQL_DECIMAL")
-        | Some("CF_SQL_NUMERIC")
-        | Some("CF_SQL_REAL")
-        | Some("CF_SQL_MONEY")
-        | Some("CF_SQL_SMALLMONEY") => {
+        Some("FLOAT" | "DOUBLE" | "DECIMAL" | "NUMERIC" | "REAL" | "MONEY" | "SMALLMONEY") => {
             let s = vm.to_string(val);
             SqlValue::Float(s.parse::<f64>().unwrap_or(0.0))
         }
@@ -1521,6 +1542,16 @@ fn expand_named_parameters(
 #[cfg(feature = "bif-datasource")]
 fn parameter_values(vm: &mut dyn BxVM, value: BxValue) -> Result<Vec<QueryParam>, String> {
     if let Some(item_id) = value.as_gc_id().filter(|_| vm.is_struct_value(value)) {
+        // `null: true` binds NULL whatever the value is, as the `null` attribute of `bx:queryParam` does.
+        let null = vm.struct_get(item_id, "null");
+        if !null.is_null() && vm.is_truthy(null) {
+            let sql_type = ["cfsqltype", "sqltype"]
+                .iter()
+                .map(|key| vm.struct_get(item_id, key))
+                .find(|value| !value.is_null())
+                .map(|value| vm.to_string(value));
+            return Ok(vec![QueryParam { value: SqlValue::Null, sql_type }]);
+        }
         if vm.struct_key_exists(item_id, "value") {
             let raw_value = vm.struct_get(item_id, "value");
             let sql_type = ["cfsqltype", "sqltype"]
@@ -1533,9 +1564,11 @@ fn parameter_values(vm: &mut dyn BxVM, value: BxValue) -> Result<Vec<QueryParam>
                     return Err(format!("Unknown QueryColumnType: {}", sql_type));
                 }
             }
-            let is_list = vm.struct_get(item_id, "list").as_bool();
-            if is_list {
-                return list_parameter_values(vm, raw_value, sql_type.as_deref());
+            let list = vm.struct_get(item_id, "list");
+            if !list.is_null() && vm.is_truthy(list) {
+                let separator = vm.struct_get(item_id, "separator");
+                let separator = if separator.is_null() { ",".to_string() } else { vm.to_string(separator) };
+                return list_parameter_values(vm, raw_value, sql_type.as_deref(), &separator);
             }
             return Ok(vec![QueryParam {
                 value: coerce_query_value(vm, raw_value, sql_type.as_deref()),
@@ -1554,6 +1587,7 @@ fn list_parameter_values(
     vm: &mut dyn BxVM,
     value: BxValue,
     sql_type: Option<&str>,
+    separator: &str,
 ) -> Result<Vec<QueryParam>, String> {
     if let Some(array_id) = value.as_gc_id().filter(|_| vm.is_array_value(value)) {
         return Ok((0..vm.array_len(array_id))
@@ -1568,7 +1602,7 @@ fn list_parameter_values(
     }
     Ok(vm
         .to_string(value)
-        .split(',')
+        .split(separator)
         .map(|item| {
             let item_value = BxValue::new_ptr(vm.string_new(item.trim().to_string()));
             QueryParam {
@@ -1774,7 +1808,7 @@ fn render_sql(sql: &str, params: &[QueryParam]) -> String {
         }
         if character == '?' && !in_string {
             if let Some(parameter) = params.get(parameter_index) {
-                rendered.push_str(&sql_literal(&parameter.value));
+                rendered.push_str(&sql_literal(parameter));
                 parameter_index += 1;
                 continue;
             }
@@ -1784,10 +1818,23 @@ fn render_sql(sql: &str, params: &[QueryParam]) -> String {
     rendered
 }
 
+/// How BoxLang writes a parameter into the `sql` of the result details: text and untyped values between
+/// quotes, as they are, a value of a numeric SQL type as a number, `bit` as 1 or 0, `boolean` as `true` or
+/// `false`, and a null as the text `'null'`.
 #[cfg(feature = "bif-datasource")]
-fn sql_literal(value: &SqlValue) -> String {
-    match value {
-        SqlValue::Null => "NULL".to_string(),
+fn sql_literal(parameter: &QueryParam) -> String {
+    let sql_type = parameter.sql_type.as_deref().map(|t| t.to_ascii_lowercase());
+    let sql_type = sql_type.as_deref().map(|t| t.strip_prefix("cf_sql_").unwrap_or(t));
+    let numeric = matches!(
+        sql_type,
+        Some("integer" | "int" | "smallint" | "tinyint" | "bigint" | "float" | "double" | "decimal" | "numeric" | "real" | "money" | "smallmoney")
+    );
+    match &parameter.value {
+        SqlValue::Null => "'null'".to_string(),
+        SqlValue::Bool(value) if sql_type == Some("bit") => if *value { "1" } else { "0" }.to_string(),
+        SqlValue::Bool(value) if sql_type == Some("boolean") => value.to_string(),
+        SqlValue::Int(value) if numeric => value.to_string(),
+        SqlValue::Float(value) if numeric => value.to_string(),
         SqlValue::Bool(value) => format!("'{value}'"),
         SqlValue::Int(value) => format!("'{value}'"),
         SqlValue::Float(value) => format!("'{value}'"),
@@ -1873,5 +1920,84 @@ fn parse_col_type(s: &str) -> QueryColumnType {
             QueryColumnType::Blob
         }
         other => QueryColumnType::Other(other.to_string()),
+    }
+}
+
+#[cfg(all(test, feature = "bif-datasource"))]
+mod timeout_tests {
+    use super::*;
+    use crate::datasource::traits::{Canceller, DbConnection, QueryResult};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A connection whose statement runs until it is cancelled, or for `limit` when it never is.
+    struct Slow {
+        cancelled: Arc<AtomicBool>,
+        cancellable: bool,
+        limit: Duration,
+    }
+
+    impl DbConnection for Slow {
+        fn execute(&mut self, _sql: &str, _params: &[QueryParam]) -> Result<QueryResult, String> {
+            let start = Instant::now();
+            while start.elapsed() < self.limit {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    return Err("canceled".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(QueryResult::default())
+        }
+
+        fn canceller(&self) -> Canceller {
+            let (cancelled, cancellable) = (self.cancelled.clone(), self.cancellable);
+            Box::new(move || {
+                if cancellable {
+                    cancelled.store(true, Ordering::SeqCst);
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn a_cancellable_statement_stops_when_the_time_is_up() {
+        let mut conn = Slow { cancelled: Arc::default(), cancellable: true, limit: Duration::from_secs(30) };
+        let started = Instant::now();
+        let error = run_on_connection_with_timeout(&mut conn, "x", &[], Duration::from_millis(100)).unwrap_err();
+        assert!(error.contains("timeout"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_statement_that_cannot_be_cancelled_still_fails_when_it_overran() {
+        let mut conn = Slow { cancelled: Arc::default(), cancellable: false, limit: Duration::from_millis(300) };
+        let error = run_on_connection_with_timeout(&mut conn, "x", &[], Duration::from_millis(50)).unwrap_err();
+        assert!(error.contains("timeout"), "{error}");
+    }
+
+    /// Against each live server (see `datasource::drivers::live`): a statement that sleeps 3 seconds
+    /// fails under a timeout of 1 second, and the connection works afterwards.
+    #[test]
+    fn live_timeout_stops_a_sleeping_statement() {
+        for engine in crate::datasource::drivers::live::ENGINES {
+            let Some(config) = crate::datasource::drivers::live::config(engine) else { continue };
+            let driver = crate::datasource::drivers::create(&config).unwrap_or_else(|e| panic!("{engine}: {e}"));
+            let sleep = match engine {
+                "postgresql" => "SELECT pg_sleep(3)",
+                "mssql" => "WAITFOR DELAY '00:00:03'",
+                "mariadb" => "SELECT SLEEP(3)",
+                _ => "SELECT SLEEP(3)",
+            };
+            let error = execute_with_timeout(driver.as_ref(), sleep, &[], Some(Duration::from_secs(1))).unwrap_err();
+            assert!(error.contains("timeout"), "{engine}: {error}");
+            assert!(driver.execute("SELECT 1", &[]).is_ok(), "{engine}: usable after a timeout");
+        }
+    }
+
+    #[test]
+    fn a_statement_in_time_returns_its_result() {
+        let mut conn = Slow { cancelled: Arc::default(), cancellable: true, limit: Duration::from_millis(10) };
+        assert!(run_on_connection_with_timeout(&mut conn, "x", &[], Duration::from_secs(5)).is_ok());
     }
 }

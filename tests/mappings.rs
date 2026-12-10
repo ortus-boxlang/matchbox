@@ -48,6 +48,32 @@ fn qualified_static_calls_resolve_source_classes_without_constructing_them() {
     assert_eq!(out.trim(), "7");
 }
 
+/// A class can name itself inside its own methods, static or not, and an inherited method keeps naming the
+/// class that wrote it. This must work for a class that a module provides, like on the JVM.
+#[test]
+fn a_module_class_can_call_its_own_statics_by_name() {
+    let dir = project("selfname", &[
+        ("geo/ModuleConfig.bx", "class { function configure() {} }"),
+        (
+            "geo/core/Base.bx",
+            r#"class {
+                static function one() { return 1; }
+                static function two() { return Base::one() + 1; }
+                function three() { return Base::two() + 1; }
+            }"#,
+        ),
+        (
+            "main.bxs",
+            r#"import bxModules.geo.core.Base;
+println( Base::two() );
+println( new Base().three() );"#,
+        ),
+    ]);
+    let (ok, out, err) = run_in(&dir, &["--module", "geo", "main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(out.lines().collect::<Vec<_>>(), ["2", "3"]);
+}
+
 #[test]
 fn application_bx_mappings_resolve_new_and_import() {
     let dir = project(

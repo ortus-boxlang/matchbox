@@ -191,8 +191,56 @@ pub fn include_bif(
         .compile(&ast, &source)
         .map_err(|e| format!("Compile error in include {}: {}", file_path.display(), e))?;
 
-    vm.interpret_chunk(chunk)?;
+    // Run in the calling task so the template finishes before `include` returns.
+    vm.interpret_chunk_with_receiver(chunk, None)?;
     Ok(types::BxValue::new_null())
+}
+
+/// `__bxLoadClassFile( path )`: compiles a class file and defines its class in the VM, naming a
+/// nameless class after the file like classes loaded through `new`, and returns the class name. The
+/// scheduler service uses it for the scheduler classes of `scheduler.schedulers`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, parsed or compiled, or has no class.
+pub fn load_class_file_bif(
+    vm: &mut dyn types::BxVM,
+    args: &[types::BxValue],
+) -> Result<types::BxValue, String> {
+    let path = args.first().map(|a| vm.to_string(*a)).ok_or("__bxLoadClassFile() expects 1 argument")?;
+    let source = fs::read_to_string(&path).map_err(|e| format!("Failed to read class file {path}: {e}"))?;
+    let mut ast = parser::parse(&source, Some(&path)).map_err(|e| format!("Parse error in class file {path}: {e}"))?;
+    let stem = Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Scheduler").to_string();
+    let mut class_name = None;
+    for statement in ast.iter_mut() {
+        if let ast::StatementKind::ClassDecl { name, .. } = &mut statement.kind {
+            if name.is_empty() {
+                *name = stem.clone();
+            }
+            class_name = Some(name.clone());
+            break;
+        }
+    }
+    let class_name = class_name.ok_or_else(|| format!("The file {path} does not define a class"))?;
+    let chunk = compiler::Compiler::new(&path)
+        .compile(&ast, &source)
+        .map_err(|e| format!("Compile error in class file {path}: {e}"))?;
+    vm.interpret_chunk_with_receiver(chunk, None)?;
+    let name = vm.string_new(class_name);
+    Ok(types::BxValue::new_ptr(name))
+}
+
+/// Compiles the scheduler's script code (the boot and shutdown functions and what they call) and
+/// loads it into `vm`. The scheduler service calls it when the runtime starts with work to do.
+///
+/// # Errors
+///
+/// Fails when the code does not compile or run.
+fn load_scheduler_boot(vm: &mut dyn types::BxVM) -> Result<(), String> {
+    let keep = vec!["__bxSchedulerBoot".to_string(), "__bxSchedulerShutdownAll".to_string()];
+    let chunk = matchbox_compiler::compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])
+        .map_err(|e| format!("Cannot compile the scheduler: {e}"))?;
+    vm.interpret_chunk(chunk).map(|_| ())
 }
 
 fn collect_esp32_unsupported_features_in_stmt(
@@ -834,8 +882,11 @@ pub fn run() -> Result<()> {
             let mut vm = vm::VM::new_with_args(std_env::args().collect());
             #[cfg(feature = "jit")]
             vm.enable_jit();
-            application.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
-            return Ok(());
+            matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
+            let ran = application.run(&mut vm, &matchbox_vm::bundle::cache_root());
+            let ended = matchbox_vm::services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
+            ran?;
+            return ended;
         }
     }
     if let Ok(embedded_chunk) = load_embedded_bytecode() {
@@ -1309,10 +1360,10 @@ static RUNTIME_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 fn init_runtime(home: Option<&str>, config: Option<&str>, strict: bool) -> Result<()> {
     match matchbox_utility::bootstrap::bootstrap(home, config) {
         Ok(runtime) => {
-            // The scheduler reads its `cluster` and `scheduler` settings from the layered configuration.
-            matchbox_vm::bifs::scheduler::configure(&runtime.config.raw, &runtime.home).map_err(anyhow::Error::msg)?;
+            // The services read their settings (`caches`, `cluster`, `scheduler`, `security`) from the layered configuration.
+            matchbox_vm::services::configure(&matchbox_vm::services::ServiceConfig { raw: &runtime.config.raw, home: &runtime.home })
+                .map_err(anyhow::Error::msg)?;
             let _ = RUNTIME_HOME.set(runtime.home.clone());
-            matchbox_vm::bifs::cache::set_configured_caches(&runtime.config.raw).map_err(anyhow::Error::msg)?;
             Ok(())
         }
         Err(e) if strict => bail!("{e}"),
@@ -2274,7 +2325,7 @@ fn register_datasources_from_config(project_dir: &Path) -> Result<()> {
                 .collect(),
         };
         match matchbox_vm::datasource::drivers::create(&config) {
-            Ok(driver) => matchbox_vm::datasource::registry::register(&name, driver),
+            Ok(driver) => matchbox_vm::datasource::registry::register(&name, driver, config),
             Err(error) if error.starts_with("Unknown datasource driver") => {
                 eprintln!("Warning: datasource '{name}': {error}, skipping.");
             }
@@ -2311,6 +2362,10 @@ fn run_chunk_with_args(
         "include".to_string(),
         include_bif as types::BxNativeFunction,
     );
+    external_bifs.insert(
+        "__bxLoadClassFile".to_string(),
+        load_class_file_bif as types::BxNativeFunction,
+    );
 
     #[cfg(feature = "bif-tui")]
     {
@@ -2325,8 +2380,16 @@ fn run_chunk_with_args(
     #[cfg(feature = "jit")]
     vm.enable_jit();
 
+    matchbox_vm::services::set_boot_loader(load_scheduler_boot);
+    matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
     let ran: Result<()> = (|| {
-        if modules.is_empty() { vm.interpret(chunk)?; } else {
+        if modules.is_empty() {
+            matchbox_vm::services::announce_runtime_start(&mut vm).map_err(anyhow::Error::msg)?;
+            let ran = vm.interpret(chunk);
+            let ended = matchbox_vm::services::announce_runtime_shutdown(&mut vm, false).map_err(anyhow::Error::msg);
+            ran?;
+            ended?;
+        } else {
             #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
             {
                 let prepared = module_programs::prepare(modules, matchbox_vm::bundle::TARGET)?;
@@ -2340,8 +2403,8 @@ fn run_chunk_with_args(
         }
         Ok(())
     })();
-    // The cache service ends with the program, whether or not it worked, and tells its listeners.
-    let ended = matchbox_vm::bifs::cache::service_shutdown(&mut vm).map_err(anyhow::Error::msg);
+    // The services end with the program, whether or not it worked, and tell their listeners.
+    let ended = matchbox_vm::services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
     ran?;
     ended
 }

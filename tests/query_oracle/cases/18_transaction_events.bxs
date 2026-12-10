@@ -1,0 +1,15 @@
+// the events a transaction announces, in order, with the data each carries.
+function p( label, value ) { println( label & " = " & value ); }
+o = { datasource: "queryoracle" };
+queryExecute( "DROP TABLE IF EXISTS tx", [], o );
+queryExecute( "CREATE TABLE tx ( id INTEGER )", [], o );
+function mk( ev ) { return function( d ) { var ks = d.keyList().listSort("text"); var extra = ""; if ( d.keyExists("savepoint") ) extra &= " sp=" & ( d.savepoint ?: "null" ); if ( d.keyExists("method") ) extra &= " method=" & d.method; if ( d.keyExists("isolation") ) extra &= " iso=" & ( d.isolation ?: "null" ); if (d.keyExists("datasource")) extra &= " ds=" & ( isNull(d.datasource) ? "null" : d.datasource.toString() ); if (d.keyExists("connection")) extra &= " conn=" & !isNull( d.connection ); println( "EVENT " & ev & " " & d.keyList().listSort("text") & extra ); }; }
+for ( ev in [ "onTransactionBegin","onTransactionEnd","onTransactionCommit","onTransactionRollback","onTransactionSetSavepoint","onTransactionReleaseSavepoint","onTransactionAcquire","onTransactionRelease" ] ) {
+  boxRegisterInterceptor( mk( ev ), [ ev ] );
+}
+println( "--- empty" ); transaction { }
+println( "--- insert" ); transaction { queryExecute( "INSERT INTO tx VALUES ( 1 )", [], o ); }
+println( "--- rollback" ); transaction { queryExecute( "INSERT INTO tx VALUES ( 2 )", [], o ); transactionRollback(); }
+println( "--- savepoint" ); transaction { queryExecute( "INSERT INTO tx VALUES ( 3 )", [], o ); transactionSetSavepoint( "s1" ); transactionRollback( "s1" ); transactionReleaseSavepoint( "s1" ); transactionCommit(); }
+println( "--- iso+ds" ); transaction isolation="read_committed" datasource="queryoracle" { queryExecute( "INSERT INTO tx VALUES ( 4 )", [], o ); }
+println( "--- throw" ); try { transaction { queryExecute( "INSERT INTO tx VALUES ( 5 )", [], o ); throw "x"; } } catch( any e ) {}

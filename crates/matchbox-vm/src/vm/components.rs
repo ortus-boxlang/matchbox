@@ -173,6 +173,12 @@ impl VM {
         if !self.is_struct_value(attributes) {
             bail!("Component attributes must be a struct");
         }
+        // `bx:query` and `bx:queryParam` are built in, unless a module registers a component of that name.
+        #[cfg(feature = "bif-datasource")]
+        if crate::bifs::jdbc_components::is_builtin(name) && !self.component_names().iter().any(|registered| registered.eq_ignore_ascii_case(name)) {
+            crate::bifs::jdbc_components::run(self, name, attributes, body).map_err(anyhow::Error::msg)?;
+            return Ok(default_body_result(self));
+        }
         let registry = self
             .get_global(COMPONENTS)
             .and_then(|value| value.as_gc_id())

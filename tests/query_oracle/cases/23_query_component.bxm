@@ -1,0 +1,49 @@
+<!--- bx:query and bx:queryParam: the SQL is the body, each queryParam is a bound value. --->
+<bx:script>
+function p( label, value ) { writeOutput( label & " = " & value & char(10) ); }
+queryExecute( "DROP TABLE IF EXISTS qt", [], { datasource: "queryoracle" } );
+queryExecute( "CREATE TABLE qt ( id INTEGER, name TEXT, score REAL )", [], { datasource: "queryoracle" } );
+queryExecute( "INSERT INTO qt VALUES ( 1, 'Ann', 1.5 ), ( 2, 'Bob', 2.5 ), ( 3, NULL, 3.5 )", [], { datasource: "queryoracle" } );
+ids = "1,2";
+</bx:script>
+<bx:query name="a" datasource="queryoracle" result="ra">
+  SELECT id, name FROM qt WHERE id = <bx:queryparam value="2" sqltype="integer"> ORDER BY id
+</bx:query>
+<bx:script>p( "a rows", a.recordCount ); p( "a name", a.name ); p( "ra sql", ra.sql ); p( "ra params", ra.sqlParameters.toList() ); p( "ra rc", ra.recordCount );</bx:script>
+<bx:query name="b" datasource="queryoracle" result="rb">
+  SELECT id FROM qt WHERE id IN (<bx:queryparam value="#ids#" sqltype="integer" list="true">) ORDER BY id
+</bx:query>
+<bx:script>p( "b rows", b.recordCount ); p( "rb sql", rb.sql ); p( "rb params", rb.sqlParameters.toList() );</bx:script>
+<bx:query name="d" datasource="queryoracle" returnType="array" maxRows="2">
+  SELECT id FROM qt ORDER BY id
+</bx:query>
+<bx:script>p( "d isArray", isArray( d ) ); p( "d len", d.len() );</bx:script>
+<bx:query datasource="queryoracle" result="re">
+  UPDATE qt SET score = score + 1 WHERE id = <bx:queryparam value="1" sqltype="integer">
+</bx:query>
+<bx:script>p( "re rc", re.recordCount ); p( "re keys", re.keyList().listSort("text") );</bx:script>
+<bx:query name="f" datasource="queryoracle">
+  SELECT id FROM qt WHERE name = <bx:queryparam value="" null="true"> OR name = <bx:queryparam value="Ann" sqltype="varchar" maxLength="10">
+</bx:query>
+<bx:script>p( "f rows", f.recordCount );</bx:script>
+<bx:query name="g" datasource="queryoracle">
+  SELECT id FROM qt WHERE score > <bx:queryparam value="2.0" sqltype="double"> ORDER BY id
+</bx:query>
+<bx:script>p( "g rows", g.recordCount );</bx:script>
+<bx:query name="h" datasource="queryoracle" cache="true" cacheTimeout="#createTimespan(0,0,1,0)#" result="rh">
+  SELECT count(*) AS n FROM qt
+</bx:query>
+<bx:script>p( "h n", h.n ); p( "rh cached", rh.cached );</bx:script>
+<bx:query name="i" dbtype="query">
+  SELECT id FROM a
+</bx:query>
+<bx:script>p( "i rows", i.recordCount );
+try { q = queryExecute( "SELECT 1" ); } catch( any e ) { p( "noname", e.type ); }
+</bx:script>
+<bx:query name="j" datasource="queryoracle">
+  SELECT id FROM qt WHERE id = #1 + 1#
+</bx:query>
+<bx:script>p( "j id", j.id );</bx:script>
+<bx:query name="k" datasource="queryoracle" result="rk">
+  SELECT <bx:queryparam value="x" sqltype="varchar"> AS v
+</bx:query>

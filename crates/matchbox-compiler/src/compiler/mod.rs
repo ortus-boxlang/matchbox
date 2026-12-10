@@ -182,6 +182,9 @@ pub struct Compiler {
     jump_targets: Vec<(Option<String>, bool)>,
     pending_label: Option<String>,
     catch_exception_slots: Vec<usize>,
+    /// The `try` statements being compiled whose handler is active: how many jump targets were open when each
+    /// started, and its `finally` statements. A `break` or `continue` that leaves one pops its handler and runs them.
+    active_tries: Vec<(usize, Option<Vec<Statement>>)>,
     class_methods: HashSet<String>, // Method names of the current class being compiled
     /// Directory to resolve unqualified source paths against (e.g. sibling interfaces).
     pub source_dir: Option<PathBuf>,
@@ -231,6 +234,7 @@ impl Compiler {
             jump_targets: Vec::new(),
             pending_label: None,
             catch_exception_slots: Vec::new(),
+            active_tries: Vec::new(),
             class_methods: HashSet::new(),
             root_dir: source_dir.clone(),
             interface_stack: Vec::new(),
@@ -266,8 +270,23 @@ impl Compiler {
     pub fn compile(&mut self, ast: &[Statement], source: &str) -> Result<Chunk> {
         let _cache = CacheScope::open();
         self.chunk.source = source.to_string();
+        // BoxLang declares the functions of a script before it runs, so a call can come before the
+        // declaration. Imports go first because the function bodies resolve names through them.
         let len = ast.len();
+        for hoisted in [
+            |kind: &StatementKind| matches!(kind, StatementKind::Import { .. }),
+            |kind: &StatementKind| matches!(kind, StatementKind::FunctionDecl { .. }),
+        ] {
+            for stmt in ast {
+                if hoisted(&stmt.kind) {
+                    self.compile_statement(stmt, false)?;
+                }
+            }
+        }
         for (i, stmt) in ast.iter().enumerate() {
+            if matches!(stmt.kind, StatementKind::Import { .. } | StatementKind::FunctionDecl { .. }) {
+                continue;
+            }
             let is_last = i == len - 1;
             self.compile_statement(stmt, is_last)?;
         }
@@ -310,6 +329,34 @@ impl Compiler {
     }
 
     /// Pops the locals declared since the target loop or switch began.
+    /// Leaves the `try` statements a `break` or `continue` to `target` jumps out of: for each, innermost first,
+    /// pops its handler and runs its `finally` statements in place.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a `finally` statement fails to compile.
+    fn emit_leave_tries(&mut self, target: usize, line: u32) -> Result<()> {
+        let saved = self.active_tries.clone();
+        for index in (0..saved.len()).rev() {
+            let (opened, finally) = &saved[index];
+            if *opened <= target {
+                continue;
+            }
+            self.chunk.emit0(op::POP_HANDLER, line);
+            if let Some(statements) = finally {
+                // a jump inside these `finally` statements leaves only the tries around this one
+                self.active_tries.truncate(index);
+                self.begin_scope();
+                for statement in statements {
+                    self.compile_statement(statement, false)?;
+                }
+                self.end_scope();
+            }
+        }
+        self.active_tries = saved;
+        Ok(())
+    }
+
     fn emit_jump_out(&mut self, target: usize, line: u32) {
         let target_local_count = self.loop_locals[target];
         for _ in target_local_count..self.locals.len() {
@@ -733,6 +780,49 @@ impl Compiler {
                 self.end_scope();
                 Ok(())
             }
+            StatementKind::Component { name, attributes, body } if name.eq_ignore_ascii_case("transaction") => {
+                // `transaction attributes { body }` opens a transaction, runs the body, rolls back when it
+                // throws and always closes it; `bx:transaction action="..."` with no body acts on the open one.
+                let line = stmt.line;
+                let call = |function: &str, attributes: Option<&[(Expression, Expression)]>| {
+                    let args = attributes
+                        .map(|attributes| vec![crate::ast::Argument { name: None, value: Expression::new(ExpressionKind::Literal(Literal::Struct(attributes.to_vec())), line) }])
+                        .unwrap_or_default();
+                    Statement::new(
+                        StatementKind::Expression(Expression::new(
+                            ExpressionKind::FunctionCall { base: Box::new(Expression::new(ExpressionKind::Identifier(function.into()), line)), args },
+                            line,
+                        )),
+                        line,
+                    )
+                };
+                let Some(body) = body else {
+                    return self.compile_statement(&call("__bxTransactionAction", Some(attributes)), false);
+                };
+                self.compile_statement(&call("__bxTransactionBegin", Some(attributes)), false)?;
+                let guarded = Statement::new(
+                    StatementKind::TryCatch {
+                        // BoxLang ends only the block on `break` and `continue`, so the body is a loop that runs once.
+                        try_branch: vec![Statement::new(
+                            StatementKind::ForLoop {
+                                item: "__bxTransactionOnce".into(),
+                                index: None,
+                                collection: Expression::new(ExpressionKind::Literal(Literal::Array(vec![Expression::new(ExpressionKind::Literal(Literal::Number(1.0)), line)])), line),
+                                body: body.clone(),
+                            },
+                            line,
+                        )],
+                        catches: vec![crate::ast::CatchBlock {
+                            types: Vec::new(),
+                            exception_var: "__bxTransactionError".into(),
+                            body: vec![call("__bxTransactionAbort", None), Statement::new(StatementKind::Rethrow, line)],
+                        }],
+                        finally_branch: Some(vec![call("__bxTransactionEnd", None)]),
+                    },
+                    line,
+                );
+                self.compile_statement(&guarded, false)
+            }
             StatementKind::Component { name, .. } if name.eq_ignore_ascii_case("thread") => {
                 bail!("The thread component is not supported yet in MatchBox")
             }
@@ -794,6 +884,7 @@ impl Compiler {
                     return Ok(());
                 }
                 let target = self.jump_target_index(label.as_deref(), true)?;
+                self.emit_leave_tries(target, stmt.line as u32)?;
                 self.emit_jump_out(target, stmt.line as u32);
                 let jump_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP, 0, stmt.line as u32);
@@ -809,6 +900,7 @@ impl Compiler {
                     return Ok(());
                 }
                 let target = self.jump_target_index(label.as_deref(), false)?;
+                self.emit_leave_tries(target, stmt.line as u32)?;
                 self.emit_jump_out(target, stmt.line as u32);
                 let jump_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP, 0, stmt.line as u32);
@@ -1048,11 +1140,19 @@ impl Compiler {
                 // catch target means that this is a try/finally with no catch branch.
                 self.chunk.emit2(op::PUSH_HANDLER, 0, 0, stmt.line as u32);
 
+                self.active_tries.push((self.jump_targets.len(), finally_branch.clone()));
                 self.begin_scope();
-                for s in try_branch {
-                    self.compile_statement(s, false)?;
-                }
+                let try_result = (|| -> Result<()> {
+                    for s in try_branch {
+                        self.compile_statement(s, false)?;
+                    }
+                    Ok(())
+                })();
                 self.end_scope();
+                if try_result.is_err() {
+                    self.active_tries.pop();
+                }
+                try_result?;
 
                 self.chunk.emit0(op::POP_HANDLER, stmt.line as u32);
 
@@ -1104,6 +1204,7 @@ impl Compiler {
                         self.chunk.emit0(op::POP, stmt.line);
                     } else { catch_all = true; break; }
                 }
+                self.active_tries.pop();
                 if !catches.is_empty() && !catch_all { self.chunk.emit0(op::RETHROW, stmt.line); }
                 let finally_target = self.chunk.code.len();
                 for jump in completed { self.chunk.code[jump] |= ((finally_target - jump - 1) as u32) << 8; }

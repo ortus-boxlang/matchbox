@@ -811,7 +811,7 @@ mod tests {
         let response = runtime.invoke_json(json!({})).unwrap();
 
         assert_eq!(response["statusCode"], 200);
-        assert_eq!(response["body"], r#"{"count":2.0,"ok":true}"#);
+        assert_eq!(response["body"], r#"{"ok":true,"count":2.0}"#);
         assert_eq!(response["isBase64Encoded"], false);
     }
 

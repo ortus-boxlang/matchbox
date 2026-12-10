@@ -8,7 +8,7 @@
 use crate::scheduler::record::{RunOutcome, RunStart};
 use crate::scheduler::cluster::{self, ClusterConfig};
 use crate::scheduler::scheduler::{SchedulerCore, StartSkip, TaskStart};
-use crate::scheduler::settings::SchedulerSettings;
+use crate::scheduler::settings::{SchedulerSettings, SecuritySettings};
 use crate::scheduler::task::{Plan, PlanKind, TaskSpec, WhenGate};
 use crate::scheduler::time::{Clock, SystemClock, TimeUnit, ZoneId};
 use crate::types::{BxNativeObject, BxVM, BxValue, NativeBif};
@@ -78,6 +78,8 @@ thread_local! {
     static SETTINGS: RefCell<SchedulerSettings> = RefCell::new(SchedulerSettings::default());
     /// The task load of this node over the last minute, published in its node record.
     static LOAD: RefCell<cluster::LoadWindow> = RefCell::new(cluster::LoadWindow::default());
+    /// The `security` settings: the key that encrypts the credentials of persisted tasks.
+    static SECURITY: RefCell<SecuritySettings> = RefCell::new(SecuritySettings::default());
     /// The MatchBox home, where the default tasks file lives.
     static HOME: RefCell<std::path::PathBuf> = const { RefCell::new(std::path::PathBuf::new()) };
 }
@@ -89,6 +91,60 @@ pub fn tasks_file() -> std::path::PathBuf {
     let expanded = configured.replace("${boxlang-home}", &home.to_string_lossy()).replace("${matchbox-home}", &home.to_string_lossy());
     let path = std::path::PathBuf::from(expanded);
     std::path::absolute(&path).unwrap_or(path)
+}
+
+/// Whether the scheduler service has anything to start when the runtime starts: scheduler classes
+/// in `scheduler.schedulers`, or a tasks file with at least one task. A missing, empty or unreadable
+/// file is no work (the loader reports a corrupt file when it reads it).
+pub fn has_startup_work() -> bool {
+    if !settings().schedulers.is_empty() {
+        return true;
+    }
+    std::fs::read_to_string(tasks_file())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.as_array().map(|tasks| !tasks.is_empty()))
+        .unwrap_or(false)
+}
+
+/// `__bxSchedulerBootPaths()`: the paths of `scheduler.schedulers`, made absolute.
+fn boot_paths(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let array = vm.array_new();
+    for path in settings().schedulers {
+        let path = std::path::PathBuf::from(path);
+        let absolute = std::path::absolute(&path).unwrap_or(path);
+        let value = string(vm, absolute.to_string_lossy().to_string());
+        vm.array_push(array, value);
+    }
+    Ok(BxValue::new_ptr(array))
+}
+
+/// `__bxSchedulerSecurity()`: the key settings for the credentials of persisted tasks: `seed` (empty when
+/// the configuration has none), `algorithm` and `seedFile`, the file the key is kept in otherwise.
+fn security_settings(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let security = SECURITY.with(|s| s.borrow().clone());
+    let home = HOME.with(|h| h.borrow().clone());
+    let result = vm.struct_new();
+    let seed = string(vm, security.secret_seed.unwrap_or_default());
+    vm.struct_set(result, "seed", seed);
+    let algorithm = string(vm, security.secret_algorithm);
+    vm.struct_set(result, "algorithm", algorithm);
+    let file = string(vm, home.join("config").join(".seed").to_string_lossy().to_string());
+    vm.struct_set(result, "seedFile", file);
+    Ok(BxValue::new_ptr(result))
+}
+
+/// `__bxSchedulerRestrict( file )`: lets only the owner read a file, which the key file needs. Does nothing where there are no file modes.
+fn restrict_file(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = text_arg(vm, args, 0, "");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("Cannot restrict [{path}]: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (vm, args);
+    Ok(BxValue::new_null())
 }
 
 /// `__bxSchedulerTasksFile()`: the path of the tasks file.
@@ -112,6 +168,7 @@ pub fn configure(config: &serde_json::Value, home: &std::path::Path) -> Result<(
     set_cluster_config(Some(ClusterConfig::from_json(config)?));
     let settings = SchedulerSettings::from_json(config)?;
     SETTINGS.with(|s| *s.borrow_mut() = settings);
+    SECURITY.with(|s| *s.borrow_mut() = SecuritySettings::from_json(config));
     Ok(())
 }
 
@@ -1240,6 +1297,8 @@ fn claim_info(vm: &mut dyn BxVM, core: &Shared, name: &str, due: DateTime<Utc>, 
     set_text(vm, "cache", config.cache_name.clone());
     set_text(vm, "overlap", overlap.to_ascii_lowercase());
     set_text(vm, "mode", config.mode.name().to_string());
+    set_text(vm, "hostname", cluster::local_hostname().to_string());
+    set_text(vm, "ip", cluster::local_ip().to_string());
     vm.struct_set(info, "heartbeatSeconds", BxValue::new_number(config.heartbeat_seconds as f64));
     vm.struct_set(info, "ttl", BxValue::new_number(config.record_ttl_seconds() as f64));
     BxValue::new_ptr(info)
@@ -1289,6 +1348,8 @@ fn cluster_settings(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, Str
     set_text(vm, "nodeKeyPrefix", cluster::node_key(&config, ""));
     set_text(vm, "nodesKey", cluster::nodes_key(&config));
     set_text(vm, "mode", config.mode.name().to_string());
+    set_text(vm, "hostname", cluster::local_hostname().to_string());
+    set_text(vm, "ip", cluster::local_ip().to_string());
     vm.struct_set(settings, "heartbeatSeconds", BxValue::new_number(config.heartbeat_seconds as f64));
     vm.struct_set(settings, "windowSeconds", BxValue::new_number(cluster::LOAD_WINDOW_SECONDS as f64));
     vm.struct_set(settings, "nodeTtl", BxValue::new_number((config.heartbeat_seconds * 6) as f64));
@@ -1588,6 +1649,7 @@ fn scheduler_lifecycle(vm: &mut dyn BxVM, args: &[BxValue], restart: bool) -> Re
 /// Registers the `scheduler*` BIFs.
 pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulernew".to_string(), NativeBif::positional(scheduler_new));
+    bifs.insert("__bxschedulerbootpaths".to_string(), NativeBif::positional(boot_paths));
     bifs.insert("__bxschedulerwait".to_string(), NativeBif::positional(driver_wait));
     bifs.insert("__bxschedulerbegin".to_string(), NativeBif::positional(driver_begin));
     bifs.insert("__bxschedulerend".to_string(), NativeBif::positional(driver_end));
@@ -1597,6 +1659,8 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulerspawn".to_string(), NativeBif::positional(driver_spawn));
     bifs.insert("__bxclusternow".to_string(), NativeBif::positional(cluster_now));
     bifs.insert("__bxschedulertasksfile".to_string(), NativeBif::positional(tasks_file_bif));
+    bifs.insert("__bxschedulersecurity".to_string(), NativeBif::positional(security_settings));
+    bifs.insert("__bxschedulerrestrict".to_string(), NativeBif::positional(restrict_file));
     bifs.insert("__bxinjectvariable".to_string(), NativeBif::positional(inject_variable));
     bifs.insert("__bxschedulerremove".to_string(), NativeBif::positional(scheduler_remove));
     bifs.insert("__bxclustersettings".to_string(), NativeBif::positional(cluster_settings));

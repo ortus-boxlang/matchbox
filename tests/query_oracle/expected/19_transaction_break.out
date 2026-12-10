@@ -1,0 +1,7 @@
+break in for = a1,b1,c1,a2,c2,a3,b3,c3
+continue in for = a1,b1,c1,a2,c2,a3,b3,c3
+break in while = a1,b1,c1,a2,c2,a3,b3,c3
+inner loop break = j1,after1,j1,after2
+break in try = fin,c1,fin,c2
+continue in for-in = t1,e1,e2,t3,e3
+in tx after break = false

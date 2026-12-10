@@ -1,0 +1,15 @@
+result.recordCount = 0
+query.recordCount = 2
+columnList = id
+sql = SELECT id FROM qq
+post data.recordCount = 0
+executedQuery = 2
+meta = 0
+post data.recordCount = 0
+executedQuery = 2
+meta = 0
+transformer meta = 0
+post data.recordCount = 0
+executedQuery = 2
+meta = 0
+array rc = 0

@@ -606,11 +606,11 @@ impl<'a> Parser<'a> {
 
     // ---- Statement parsers ----
 
-    /// `lock name="a" { ... }` and `thread name="t" { ... }`: a component name followed by
+    /// `lock name="a" { ... }`, `thread name="t" { ... }` and `transaction { ... }`: a component name followed by
     /// an attribute or a body, so plain variables named `lock` or `thread` still work.
     fn is_script_component_start(&self) -> bool {
         self.kind(0) == Some(TokenKind::Identifier)
-            && self.token_text_lower(0).as_deref().is_some_and(|name| name == "lock" || name == "thread")
+            && self.token_text_lower(0).as_deref().is_some_and(|name| name == "lock" || name == "thread" || name == "transaction")
             && (self.kind(1) == Some(TokenKind::LeftBrace)
                 || (self.kind(1) == Some(TokenKind::Identifier) && self.kind(2) == Some(TokenKind::Equal)))
     }
