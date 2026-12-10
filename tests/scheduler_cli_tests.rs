@@ -259,3 +259,73 @@ fn the_key_is_created_in_the_home_when_there_is_no_seed() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_task_requests_its_url_on_the_port_it_is_given() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(_) => return String::from("no request arrived"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        let mut buffer = [0u8; 2048];
+        let read = stream.read(&mut buffer).unwrap();
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        String::from_utf8_lossy(&buffer[..read]).lines().next().unwrap_or_default().to_string()
+    });
+    let (text, dir) = run_component_script(
+        "port",
+        &format!(
+            r#"
+bx:schedule action="create" task="p" url="http://127.0.0.1:1/ping?x=1" port="{port}" interval="3600" startDate="2099-01-01";
+bx:schedule action="run" task="p";
+sleep( 500 );
+schedulerShutdown( "bxschedule" );
+"#
+        ),
+    );
+    let request = server.join().unwrap();
+    assert_eq!(request, "GET /ping?x=1 HTTP/1.1", "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_persisted_task_without_a_url_runs_its_template() {
+    let dir = report_dir("template", None);
+    let marker = dir.join("ran.txt");
+    std::fs::write(dir.join("job.bxs"), format!("fileWrite( \"{}\", \"template ran\" );\n", marker.display())).unwrap();
+    std::fs::write(
+        dir.join("tasks.json"),
+        format!("[ {{ \"task\": \"t\", \"scheduler\": \"bxschedule\", \"path\": \"{}\", \"file\": \"job.bxs\", \"interval\": \"3600\", \"startDate\": \"2099-01-01\" }} ]", dir.display()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("script.bxs"), "bx:schedule action=\"run\" task=\"t\";\nsleep( 300 );\nschedulerShutdown( \"bxschedule\" );\n").unwrap();
+    let out = matchbox()
+        .args(["--bx-home", dir.join("home").to_str().unwrap(), "--bx-config", dir.join("cfg.json").to_str().unwrap(), "script.bxs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "template ran", "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_task_with_no_target_is_refused_by_the_tag_and_by_the_loader() {
+    let (text, dir) = run_component_script(
+        "notarget",
+        r#"
+try { bx:schedule action="create" task="n" path="/tmp" interval="3600"; } catch ( any e ) { println( e.message ); }
+"#,
+    );
+    assert!(text.contains("Exactly one of [url] or [class] is required for schedule action [update]"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
