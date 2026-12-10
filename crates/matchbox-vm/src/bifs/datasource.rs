@@ -131,7 +131,7 @@ fn register_from_struct(vm: &mut dyn BxVM, name: &str, cfg_id: usize) -> Result<
     };
 
     let driver = crate::datasource::drivers::create(&config).map_err(|e| format!("Failed to create datasource '{name}': {e}"))?;
-    registry::register(&name, driver);
+    registry::register(&name, driver, config);
     Ok(BxValue::new_bool(true))
 }
 
@@ -352,10 +352,20 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     };
 
     let is_qoq = db_type == "query";
+    let (statement_timeout, username, password) = call_settings(vm, options_arg);
     let driver = if is_qoq {
         None
     } else {
-        match registry::get(&datasource_name) {
+        // `username` and `password` connect this call as another user, when the datasource has users.
+        let found = match username.as_deref() {
+            Some(user) => registry::get_with_credentials(&datasource_name, user, password.as_deref().unwrap_or(""))
+                .map_err(|e| {
+                    let _ = vm.raise_typed_exception("database", &e, "");
+                    e
+                })?,
+            None => registry::get(&datasource_name),
+        };
+        match found {
             Some(driver) => Some(driver),
             None => {
                 let message = if datasource_name.eq_ignore_ascii_case("default") {
@@ -372,7 +382,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
 
     let configured_cache_key = cache_key.clone();
     let cache_key =
-        cache_key.unwrap_or_else(|| format!("{}:{}:{:?}", datasource_name, sql, params));
+        cache_key.unwrap_or_else(|| format!("{}:{}:{}:{:?}", datasource_name, username.as_deref().unwrap_or(""), sql, params));
     let cache_expired = cache_timeout.is_some_and(|timeout| timeout < 0.0);
     if cache_expired {
         if let Some(cache) = QUERY_CACHE.get() {
@@ -426,12 +436,12 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                 .map(|(query, _)| query.clone())
                 .unwrap()
         } else {
-            let result = run_statement(vm, driver.as_ref(), &sql, &params)?;
+            let result = run_statement(vm, driver.as_ref(), &sql, &params, statement_timeout)?;
             cache.insert(cache_key.clone(), (result.clone(), Instant::now()));
             result
         }
     } else {
-        run_statement(vm, driver.as_ref(), &sql, &params)?
+        run_statement(vm, driver.as_ref(), &sql, &params, statement_timeout)?
     };
     Ok(result)
     })();
@@ -477,14 +487,6 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     let generated_key = result.generated_key.clone();
     let result_for_event = post_data.is_some().then(|| result.clone());
     let mut query = BxQuery::from_result(result);
-    if query.columns.is_empty() {
-        if let Some(cache) = QUERY_CACHE.get() {
-            cache
-                .lock()
-                .map_err(|_| "Query cache is poisoned".to_string())?
-                .clear();
-        }
-    }
     if let Some(max_rows) = max_rows {
         let row_count = query.record_count.min(max_rows);
         for column in &mut query.data {
@@ -585,11 +587,88 @@ fn run_statement(
     driver: Option<&std::sync::Arc<dyn crate::datasource::traits::DbDriver>>,
     sql: &str,
     params: &[QueryParam],
+    timeout: Option<std::time::Duration>,
 ) -> Result<crate::datasource::traits::QueryResult, String> {
     match driver {
-        Some(driver) => driver.execute(sql, params),
+        Some(driver) => execute_with_timeout(driver.as_ref(), sql, params, timeout),
         None => execute_qoq(vm, sql, params),
     }
+}
+
+/// The `timeout`, `username` and `password` options of a call. A `timeout` of 0 or less is no limit, and a
+/// `username` that is empty is none, as in BoxLang.
+#[cfg(feature = "bif-datasource")]
+fn call_settings(vm: &mut dyn BxVM, options: Option<BxValue>) -> (Option<std::time::Duration>, Option<String>, Option<String>) {
+    let Some(id) = options.and_then(|o| o.as_gc_id()) else { return (None, None, None) };
+    let timeout = vm.struct_get(id, "timeout");
+    let timeout = (timeout.is_number() && timeout.as_number() > 0.0).then(|| std::time::Duration::from_secs_f64(timeout.as_number()));
+    let text = |vm: &mut dyn BxVM, key: &str| {
+        let value = vm.struct_get(id, key);
+        (!value.is_null()).then(|| vm.to_string(value)).filter(|v| !v.is_empty())
+    };
+    let username = text(vm, "username");
+    let password = text(vm, "password");
+    (timeout, username, password)
+}
+
+/// Runs one statement, giving up after `timeout` when there is one.
+///
+/// A driver that reads the timeout itself (SQLite: a busy timeout) gets it as that. For the others a
+/// watchdog thread waits for the time to pass and then asks the driver to cancel the statement, which
+/// makes the statement fail. The call fails with a timeout error when the watchdog fired, even for a
+/// driver that cannot cancel and so ran to the end.
+///
+/// # Errors
+///
+/// Fails with the driver's error, or the timeout error.
+#[cfg(feature = "bif-datasource")]
+fn execute_with_timeout(
+    driver: &dyn crate::datasource::traits::DbDriver,
+    sql: &str,
+    params: &[QueryParam],
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::datasource::traits::QueryResult, String> {
+    let Some(timeout) = timeout else { return driver.execute(sql, params) };
+    let mut conn = driver.connect()?;
+    if conn.set_query_timeout(timeout) {
+        return conn.execute(sql, params);
+    }
+    run_on_connection_with_timeout(conn.as_mut(), sql, params, timeout)
+}
+
+/// Runs a statement on `conn` with a watchdog that cancels it after `timeout`. See [`execute_with_timeout`].
+///
+/// # Errors
+///
+/// Fails with the connection's error, or the timeout error.
+#[cfg(feature = "bif-datasource")]
+pub(crate) fn run_on_connection_with_timeout(
+    conn: &mut dyn crate::datasource::traits::DbConnection,
+    sql: &str,
+    params: &[QueryParam],
+    timeout: std::time::Duration,
+) -> Result<crate::datasource::traits::QueryResult, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let cancel = conn.canceller();
+    let fired = Arc::new(AtomicBool::new(false));
+    let (done, waiting) = mpsc::channel::<()>();
+    let watchdog = {
+        let fired = fired.clone();
+        std::thread::spawn(move || {
+            if waiting.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Timeout) {
+                fired.store(true, Ordering::SeqCst);
+                cancel();
+            }
+        })
+    };
+    let result = conn.execute(sql, params);
+    drop(done);
+    let _ = watchdog.join();
+    if fired.load(Ordering::SeqCst) {
+        return Err(format!("The statement did not finish within the timeout of {} seconds", timeout.as_secs_f64()));
+    }
+    result
 }
 
 /// Runs `sql` as a query of queries; the tables are queries found by name in the running program.
@@ -1873,5 +1952,84 @@ fn parse_col_type(s: &str) -> QueryColumnType {
             QueryColumnType::Blob
         }
         other => QueryColumnType::Other(other.to_string()),
+    }
+}
+
+#[cfg(all(test, feature = "bif-datasource"))]
+mod timeout_tests {
+    use super::*;
+    use crate::datasource::traits::{Canceller, DbConnection, QueryResult};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A connection whose statement runs until it is cancelled, or for `limit` when it never is.
+    struct Slow {
+        cancelled: Arc<AtomicBool>,
+        cancellable: bool,
+        limit: Duration,
+    }
+
+    impl DbConnection for Slow {
+        fn execute(&mut self, _sql: &str, _params: &[QueryParam]) -> Result<QueryResult, String> {
+            let start = Instant::now();
+            while start.elapsed() < self.limit {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    return Err("canceled".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(QueryResult::default())
+        }
+
+        fn canceller(&self) -> Canceller {
+            let (cancelled, cancellable) = (self.cancelled.clone(), self.cancellable);
+            Box::new(move || {
+                if cancellable {
+                    cancelled.store(true, Ordering::SeqCst);
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn a_cancellable_statement_stops_when_the_time_is_up() {
+        let mut conn = Slow { cancelled: Arc::default(), cancellable: true, limit: Duration::from_secs(30) };
+        let started = Instant::now();
+        let error = run_on_connection_with_timeout(&mut conn, "x", &[], Duration::from_millis(100)).unwrap_err();
+        assert!(error.contains("timeout"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_statement_that_cannot_be_cancelled_still_fails_when_it_overran() {
+        let mut conn = Slow { cancelled: Arc::default(), cancellable: false, limit: Duration::from_millis(300) };
+        let error = run_on_connection_with_timeout(&mut conn, "x", &[], Duration::from_millis(50)).unwrap_err();
+        assert!(error.contains("timeout"), "{error}");
+    }
+
+    /// Against each live server (see `datasource::drivers::live`): a statement that sleeps 3 seconds
+    /// fails under a timeout of 1 second, and the connection works afterwards.
+    #[test]
+    fn live_timeout_stops_a_sleeping_statement() {
+        for engine in crate::datasource::drivers::live::ENGINES {
+            let Some(config) = crate::datasource::drivers::live::config(engine) else { continue };
+            let driver = crate::datasource::drivers::create(&config).unwrap_or_else(|e| panic!("{engine}: {e}"));
+            let sleep = match engine {
+                "postgresql" => "SELECT pg_sleep(3)",
+                "mssql" => "WAITFOR DELAY '00:00:03'",
+                "mariadb" => "SELECT SLEEP(3)",
+                _ => "SELECT SLEEP(3)",
+            };
+            let error = execute_with_timeout(driver.as_ref(), sleep, &[], Some(Duration::from_secs(1))).unwrap_err();
+            assert!(error.contains("timeout"), "{engine}: {error}");
+            assert!(driver.execute("SELECT 1", &[]).is_ok(), "{engine}: usable after a timeout");
+        }
+    }
+
+    #[test]
+    fn a_statement_in_time_returns_its_result() {
+        let mut conn = Slow { cancelled: Arc::default(), cancellable: true, limit: Duration::from_millis(10) };
+        assert!(run_on_connection_with_timeout(&mut conn, "x", &[], Duration::from_secs(5)).is_ok());
     }
 }
