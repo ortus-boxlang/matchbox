@@ -2482,7 +2482,7 @@ impl VM {
 
     fn to_string_internal(&self, val: BxValue) -> String {
         if val.is_number() {
-            val.as_number().to_string()
+            crate::number::format_number(val.as_number())
         } else if val.is_int() {
             val.as_int().to_string()
         } else if val.is_bool() {
@@ -2583,7 +2583,7 @@ impl VM {
         }
 
         if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
-            if let Some(ordering) = na.partial_cmp(&nb) {
+            if let Some(ordering) = crate::number::compare(na, nb) {
                 return ordering;
             }
         }
@@ -2607,7 +2607,7 @@ impl VM {
         }
 
         if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
-            return na == nb;
+            return crate::number::near(na, nb);
         }
 
         if let (Some(id_a), Some(id_b)) = (a.as_gc_id(), b.as_gc_id()) {
@@ -4839,7 +4839,7 @@ impl VM {
                         }
                     };
                     if val.is_number() && limit.is_number() {
-                        if val.as_number() < limit.as_number() {
+                        if crate::number::less(val.as_number(), limit.as_number()) {
                             ip -= offset as usize;
                             if let Some(end) = timeslice_end {
                                 safe_point_count = safe_point_count.wrapping_add(1);
@@ -4889,7 +4889,7 @@ impl VM {
                     let should_loop = if next_val.is_int() && limit.is_int() {
                         next_val.as_int() < limit.as_int()
                     } else if next_val.is_number() && limit.is_number() {
-                        next_val.as_number() < limit.as_number()
+                        crate::number::less(next_val.as_number(), limit.as_number())
                     } else {
                         false
                     };
@@ -5118,7 +5118,7 @@ impl VM {
                     let val = self.fibers[fiber_idx].stack.pop().unwrap();
 
                     if val.is_number() && limit.is_number() {
-                        if val.as_number() < limit.as_number() {
+                        if crate::number::less(val.as_number(), limit.as_number()) {
                             ip -= offset as usize;
                         }
                     } else {
@@ -5203,7 +5203,7 @@ impl VM {
 
                     let limit = self.read_constant(fiber_idx, const_idx as usize)?;
                     if val.is_number() && limit.is_number() {
-                        if val.as_number() < limit.as_number() {
+                        if crate::number::less(val.as_number(), limit.as_number()) {
                             ip -= offset as usize;
                             if let Some(end) = timeslice_end {
                                 safe_point_count = safe_point_count.wrapping_add(1);
@@ -10188,7 +10188,7 @@ impl VM {
         if val.is_int() {
             serde_json::Value::Number(val.as_int().into())
         } else if val.is_number() {
-            serde_json::Number::from_f64(val.as_number())
+            serde_json::Number::from_f64(crate::number::snap(val.as_number()))
                 .map(serde_json::Value::Number)
                 .unwrap_or(serde_json::Value::Null)
         } else if val.is_bool() {

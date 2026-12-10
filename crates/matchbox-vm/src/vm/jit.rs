@@ -2510,7 +2510,42 @@ impl JitState {
                             op::GREATER_EQUAL => FloatCC::GreaterThanOrEqual,
                             _ => unreachable!(),
                         };
-                        let cmp = builder.ins().fcmp(float_cc, a_f64, b_f64);
+                        // Two numbers that agree to 15 significant digits are equal, as in the interpreter (see `number::near`).
+                        let diff = builder.ins().fsub(a_f64, b_f64);
+                        let distance = builder.ins().fabs(diff);
+                        let a_abs = builder.ins().fabs(a_f64);
+                        let b_abs = builder.ins().fabs(b_f64);
+                        let larger = builder.ins().fmax(a_abs, b_abs);
+                        let tolerance = builder.ins().f64const(crate::number::TOLERANCE);
+                        let allowed = builder.ins().fmul(larger, tolerance);
+                        let within = builder.ins().fcmp(FloatCC::LessThanOrEqual, distance, allowed);
+                        // An infinite distance (an infinity against a finite number) is never close.
+                        let infinity = builder.ins().f64const(f64::INFINITY);
+                        let finite = builder.ins().fcmp(FloatCC::LessThan, distance, infinity);
+                        let close = builder.ins().band(within, finite);
+                        let same = builder.ins().fcmp(FloatCC::Equal, a_f64, b_f64);
+                        let near = builder.ins().bor(close, same);
+                        let not_near = builder.ins().bxor_imm(near, 1);
+                        let cmp = match float_cc {
+                            FloatCC::Equal => near,
+                            FloatCC::NotEqual => not_near,
+                            FloatCC::LessThan => {
+                                let less = builder.ins().fcmp(FloatCC::LessThan, a_f64, b_f64);
+                                builder.ins().band(less, not_near)
+                            }
+                            FloatCC::LessThanOrEqual => {
+                                let less = builder.ins().fcmp(FloatCC::LessThan, a_f64, b_f64);
+                                builder.ins().bor(less, near)
+                            }
+                            FloatCC::GreaterThan => {
+                                let greater = builder.ins().fcmp(FloatCC::GreaterThan, a_f64, b_f64);
+                                builder.ins().band(greater, not_near)
+                            }
+                            _ => {
+                                let greater = builder.ins().fcmp(FloatCC::GreaterThan, a_f64, b_f64);
+                                builder.ins().bor(greater, near)
+                            }
+                        };
                         let true_bits = builder.ins().iconst(I64, 0xFFF9000000000001_u64 as i64);
                         let false_bits = builder.ins().iconst(I64, 0xFFF9000000000000_u64 as i64);
                         let result = builder.ins().select(cmp, true_bits, false_bits);

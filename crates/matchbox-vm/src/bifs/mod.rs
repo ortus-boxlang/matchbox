@@ -2434,7 +2434,7 @@ fn round(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
         None => 0,
     };
     let factor = 10_f64.powi(precision);
-    Ok(BxValue::new_number((number * factor).round() / factor))
+    Ok(BxValue::new_number((crate::number::snap(number * factor)).round() / factor))
 }
 
 fn floor_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -2442,7 +2442,7 @@ fn floor_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
         return Err("floor() expects exactly 1 argument".to_string());
     }
     let number = numeric_arg(vm, args[0], "floor")?;
-    Ok(BxValue::new_number(number.floor()))
+    Ok(BxValue::new_number(crate::number::snap(number).floor()))
 }
 
 pub(crate) fn int_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -2450,7 +2450,7 @@ pub(crate) fn int_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, St
         return Err("int() expects exactly 1 argument".to_string());
     }
     let number = numeric_arg(vm, args[0], "int")?;
-    Ok(BxValue::new_number(number.trunc()))
+    Ok(BxValue::new_number(crate::number::snap(number).trunc()))
 }
 
 fn ceiling_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -2458,7 +2458,7 @@ fn ceiling_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
         return Err("ceiling() expects exactly 1 argument".to_string());
     }
     let number = numeric_arg(vm, args[0], "ceiling")?;
-    Ok(BxValue::new_number(number.ceil()))
+    Ok(BxValue::new_number(crate::number::snap(number).ceil()))
 }
 
 fn abs_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
