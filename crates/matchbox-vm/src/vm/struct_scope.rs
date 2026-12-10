@@ -137,6 +137,9 @@ impl VM {
 
     /// Delete a key, telling listeners that it goes from its old value to null.
     pub fn remove_struct_key(&mut self, id: usize, key: &str) -> Result<bool, String> {
+        if self.struct_key_is_final(id, key) {
+            return Err(format!("Cannot delete final key [{key}] in scope [static]"));
+        }
         if self.change_listeners.contains_key(&id) && self.struct_key_exists(id, key) {
             let old = self.struct_get(id, key);
             self.notify_change_listeners(id, key, BxValue::new_null(), old)?;
