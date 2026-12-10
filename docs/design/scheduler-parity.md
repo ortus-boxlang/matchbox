@@ -174,3 +174,12 @@ The compiler turns `bx:schedule` into a call of the prelude function `__bxSchedu
 ## S17: port and template tasks
 
 `__bxScheduleFetcher` rewrites the port of the `url` with `reReplace` (`$1:port`; MatchBox's `reReplace` reads `$1`, not `\1`) and, for a task with no `url`, returns a closure that runs `include "#template#";` where `template` is `path/file` or `path`. The tag and the loader refuse a task with no url, no template and no class. `include_bif` now runs the template in the calling task (`interpret_chunk_with_receiver`), because the legacy path queued a fiber.
+
+## S18: runtime services
+
+BoxLang's `BoxRuntime` owns services (`IService`: `onConfigurationLoad`, `onStartup`, `onShutdown( force )`), starts them in a fixed order and stops them in another, and announces runtime events that modules hear. A scheduler that starts its persisted tasks at startup, watches `tasks.json` and stops at the end of the runtime is a service, so it needs this lifecycle.
+
+- **S18a** `matchbox_vm::services`: the `Service` trait and the `Runtime` (configure and start in order, shutdown in reverse, every service gets its turn). Cache then scheduler. Hosts call `services::configure`, `start` and `shutdown` on their thread. The CLI wrapper, `matchbox schedule` and native bundles use it; the server (one VM per application on its own thread) and the plain native runner join in S18c, because the scheduler needs a dedicated service VM there.
+- **S18b** lifecycle events for modules (`onConfigurationLoad`, `onRuntimeStart`, `onRuntimeShutdown`) and global services that modules register, as `putGlobalService` does.
+- **S18c** the scheduler service loads `tasks.json` and `scheduler.schedulers` at startup, watches the tasks file with `notify` (parent directory, 500 ms debounce, ignores its own writes), and shuts down gracefully. It is always registered: tasks can be added at any time (`bx:schedule`, a module, another process), so there is no compile time or startup decision that the scheduler is not needed.
+- **S18d** application and cluster services.

@@ -835,8 +835,11 @@ pub fn run() -> Result<()> {
             let mut vm = vm::VM::new_with_args(std_env::args().collect());
             #[cfg(feature = "jit")]
             vm.enable_jit();
-            application.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
-            return Ok(());
+            matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
+            let ran = application.run(&mut vm, &matchbox_vm::bundle::cache_root());
+            let ended = matchbox_vm::services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
+            ran?;
+            return ended;
         }
     }
     if let Ok(embedded_chunk) = load_embedded_bytecode() {
@@ -1310,10 +1313,10 @@ static RUNTIME_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 fn init_runtime(home: Option<&str>, config: Option<&str>, strict: bool) -> Result<()> {
     match matchbox_utility::bootstrap::bootstrap(home, config) {
         Ok(runtime) => {
-            // The scheduler reads its `cluster` and `scheduler` settings from the layered configuration.
-            matchbox_vm::bifs::scheduler::configure(&runtime.config.raw, &runtime.home).map_err(anyhow::Error::msg)?;
+            // The services read their settings (`caches`, `cluster`, `scheduler`, `security`) from the layered configuration.
+            matchbox_vm::services::configure(&matchbox_vm::services::ServiceConfig { raw: &runtime.config.raw, home: &runtime.home })
+                .map_err(anyhow::Error::msg)?;
             let _ = RUNTIME_HOME.set(runtime.home.clone());
-            matchbox_vm::bifs::cache::set_configured_caches(&runtime.config.raw).map_err(anyhow::Error::msg)?;
             Ok(())
         }
         Err(e) if strict => bail!("{e}"),
@@ -2326,6 +2329,7 @@ fn run_chunk_with_args(
     #[cfg(feature = "jit")]
     vm.enable_jit();
 
+    matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
     let ran: Result<()> = (|| {
         if modules.is_empty() { vm.interpret(chunk)?; } else {
             #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
@@ -2341,8 +2345,8 @@ fn run_chunk_with_args(
         }
         Ok(())
     })();
-    // The cache service ends with the program, whether or not it worked, and tells its listeners.
-    let ended = matchbox_vm::bifs::cache::service_shutdown(&mut vm).map_err(anyhow::Error::msg);
+    // The services end with the program, whether or not it worked, and tell their listeners.
+    let ended = matchbox_vm::services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
     ran?;
     ended
 }
