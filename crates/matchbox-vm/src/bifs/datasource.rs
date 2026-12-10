@@ -259,12 +259,14 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
                     Some(vm.to_string(value))
                 }
             };
+            // A number, or text that reads as one (a tag attribute is text). 0 and below mean no limit, as in BoxLang.
             let max_rows = ["maxRows", "maxrows"]
                 .iter()
                 .map(|key| vm.struct_get(opts_id, key))
-                .find(|value| value.is_number())
-                .filter(|value| value.as_number() > 0.0) // 0 and below mean no limit, as in BoxLang
-                .map(|value| value.as_number() as usize);
+                .filter_map(|value| if value.is_number() { Some(value.as_number()) } else if vm.is_string_value(value) { vm.to_string(value).trim().parse::<f64>().ok() } else { None })
+                .next()
+                .filter(|rows| *rows > 0.0)
+                .map(|rows| rows as usize);
             let cache_enabled = vm.struct_get(opts_id, "cache").as_bool();
             let cache_key = {
                 let value = vm.struct_get(opts_id, "cacheKey");
@@ -1400,26 +1402,18 @@ pub fn query_get_result(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, 
 /// Coerce a BxValue to the appropriate SqlValue based on a CF SQL type hint.
 #[cfg(feature = "bif-datasource")]
 fn coerce_cf_sql_type(vm: &mut dyn BxVM, val: BxValue, cf_type: Option<&str>) -> SqlValue {
-    match cf_type.map(|s| s.to_uppercase()).as_deref() {
-        Some("CF_SQL_BIT") => {
+    // `CF_SQL_INTEGER` and `integer` name the same type.
+    let name = cf_type.map(|s| s.to_uppercase());
+    match name.as_deref().map(|n| n.strip_prefix("CF_SQL_").unwrap_or(n)) {
+        Some("BIT" | "BOOLEAN") => {
             let s = vm.to_string(val).to_lowercase();
             SqlValue::Bool(s == "true" || s == "1" || s == "yes")
         }
-        Some("CF_SQL_INTEGER")
-        | Some("CF_SQL_INT")
-        | Some("CF_SQL_SMALLINT")
-        | Some("CF_SQL_TINYINT")
-        | Some("CF_SQL_BIGINT") => {
+        Some("INTEGER" | "INT" | "SMALLINT" | "TINYINT" | "BIGINT") => {
             let s = vm.to_string(val);
             SqlValue::Int(s.parse::<i64>().unwrap_or(0))
         }
-        Some("CF_SQL_FLOAT")
-        | Some("CF_SQL_DOUBLE")
-        | Some("CF_SQL_DECIMAL")
-        | Some("CF_SQL_NUMERIC")
-        | Some("CF_SQL_REAL")
-        | Some("CF_SQL_MONEY")
-        | Some("CF_SQL_SMALLMONEY") => {
+        Some("FLOAT" | "DOUBLE" | "DECIMAL" | "NUMERIC" | "REAL" | "MONEY" | "SMALLMONEY") => {
             let s = vm.to_string(val);
             SqlValue::Float(s.parse::<f64>().unwrap_or(0.0))
         }
@@ -1548,6 +1542,16 @@ fn expand_named_parameters(
 #[cfg(feature = "bif-datasource")]
 fn parameter_values(vm: &mut dyn BxVM, value: BxValue) -> Result<Vec<QueryParam>, String> {
     if let Some(item_id) = value.as_gc_id().filter(|_| vm.is_struct_value(value)) {
+        // `null: true` binds NULL whatever the value is, as the `null` attribute of `bx:queryParam` does.
+        let null = vm.struct_get(item_id, "null");
+        if !null.is_null() && vm.is_truthy(null) {
+            let sql_type = ["cfsqltype", "sqltype"]
+                .iter()
+                .map(|key| vm.struct_get(item_id, key))
+                .find(|value| !value.is_null())
+                .map(|value| vm.to_string(value));
+            return Ok(vec![QueryParam { value: SqlValue::Null, sql_type }]);
+        }
         if vm.struct_key_exists(item_id, "value") {
             let raw_value = vm.struct_get(item_id, "value");
             let sql_type = ["cfsqltype", "sqltype"]
@@ -1560,9 +1564,11 @@ fn parameter_values(vm: &mut dyn BxVM, value: BxValue) -> Result<Vec<QueryParam>
                     return Err(format!("Unknown QueryColumnType: {}", sql_type));
                 }
             }
-            let is_list = vm.struct_get(item_id, "list").as_bool();
-            if is_list {
-                return list_parameter_values(vm, raw_value, sql_type.as_deref());
+            let list = vm.struct_get(item_id, "list");
+            if !list.is_null() && vm.is_truthy(list) {
+                let separator = vm.struct_get(item_id, "separator");
+                let separator = if separator.is_null() { ",".to_string() } else { vm.to_string(separator) };
+                return list_parameter_values(vm, raw_value, sql_type.as_deref(), &separator);
             }
             return Ok(vec![QueryParam {
                 value: coerce_query_value(vm, raw_value, sql_type.as_deref()),
@@ -1581,6 +1587,7 @@ fn list_parameter_values(
     vm: &mut dyn BxVM,
     value: BxValue,
     sql_type: Option<&str>,
+    separator: &str,
 ) -> Result<Vec<QueryParam>, String> {
     if let Some(array_id) = value.as_gc_id().filter(|_| vm.is_array_value(value)) {
         return Ok((0..vm.array_len(array_id))
@@ -1595,7 +1602,7 @@ fn list_parameter_values(
     }
     Ok(vm
         .to_string(value)
-        .split(',')
+        .split(separator)
         .map(|item| {
             let item_value = BxValue::new_ptr(vm.string_new(item.trim().to_string()));
             QueryParam {
@@ -1801,7 +1808,7 @@ fn render_sql(sql: &str, params: &[QueryParam]) -> String {
         }
         if character == '?' && !in_string {
             if let Some(parameter) = params.get(parameter_index) {
-                rendered.push_str(&sql_literal(&parameter.value));
+                rendered.push_str(&sql_literal(parameter));
                 parameter_index += 1;
                 continue;
             }
@@ -1811,10 +1818,23 @@ fn render_sql(sql: &str, params: &[QueryParam]) -> String {
     rendered
 }
 
+/// How BoxLang writes a parameter into the `sql` of the result details: text and untyped values between
+/// quotes, as they are, a value of a numeric SQL type as a number, `bit` as 1 or 0, `boolean` as `true` or
+/// `false`, and a null as the text `'null'`.
 #[cfg(feature = "bif-datasource")]
-fn sql_literal(value: &SqlValue) -> String {
-    match value {
-        SqlValue::Null => "NULL".to_string(),
+fn sql_literal(parameter: &QueryParam) -> String {
+    let sql_type = parameter.sql_type.as_deref().map(|t| t.to_ascii_lowercase());
+    let sql_type = sql_type.as_deref().map(|t| t.strip_prefix("cf_sql_").unwrap_or(t));
+    let numeric = matches!(
+        sql_type,
+        Some("integer" | "int" | "smallint" | "tinyint" | "bigint" | "float" | "double" | "decimal" | "numeric" | "real" | "money" | "smallmoney")
+    );
+    match &parameter.value {
+        SqlValue::Null => "'null'".to_string(),
+        SqlValue::Bool(value) if sql_type == Some("bit") => if *value { "1" } else { "0" }.to_string(),
+        SqlValue::Bool(value) if sql_type == Some("boolean") => value.to_string(),
+        SqlValue::Int(value) if numeric => value.to_string(),
+        SqlValue::Float(value) if numeric => value.to_string(),
         SqlValue::Bool(value) => format!("'{value}'"),
         SqlValue::Int(value) => format!("'{value}'"),
         SqlValue::Float(value) => format!("'{value}'"),

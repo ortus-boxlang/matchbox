@@ -113,6 +113,8 @@ pub mod cache;
 pub mod cast;
 pub mod scheduler;
 pub(crate) mod cache_component;
+#[cfg(feature = "bif-datasource")]
+pub(crate) mod jdbc_components;
 pub(crate) mod cli;
 mod conversion;
 mod crypto;
