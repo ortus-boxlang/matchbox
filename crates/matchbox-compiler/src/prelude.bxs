@@ -1242,6 +1242,8 @@ function __bxClusterWriteNode(node) {
     var now = __bxClusterNow();
     store.set(s.nodeKeyPrefix & s.node, {
         nodeId: s.node,
+        hostname: s.hostname,
+        ip: s.ip,
         startedAt: node.startedAt,
         heartbeatAt: now,
         attributesUpdatedAt: now,
@@ -1347,6 +1349,8 @@ function __bxClusterRecord(info, claimId, status, claimedAt) {
         claimId: claimId,
         occurrenceId: info.occurrence,
         nodeId: info.node,
+        hostname: info.hostname,
+        ip: info.ip,
         status: status,
         claimedAt: claimedAt,
         heartbeatAt: now
