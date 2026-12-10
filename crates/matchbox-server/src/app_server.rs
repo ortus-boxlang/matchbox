@@ -1214,7 +1214,8 @@ async fn run_compiled_script_server(compiled: Arc<CompiledScriptApp>) -> anyhow:
     Ok(())
 }
 
-async fn shutdown_signal() {
+/// Resolves when the server is asked to stop: Ctrl+C, or SIGTERM on Unix.
+pub(crate) async fn shutdown_signal() {
     #[cfg(unix)]
     {
         let mut terminate =

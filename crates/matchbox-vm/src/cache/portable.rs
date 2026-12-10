@@ -31,6 +31,8 @@ pub enum PortableValue {
     Bytes(Vec<u8>),
     /// An array.
     Array(Vec<PortableValue>),
+    /// A query result: its columns and rows as plain data.
+    Query(Box<PortableQuery>),
     /// A struct with its key order and case flags.
     Struct {
         /// Whether the struct keeps insertion order.
@@ -40,6 +42,36 @@ pub enum PortableValue {
         /// Keys and values in the struct's own order.
         entries: Vec<(String, PortableValue)>,
     },
+}
+
+/// One cell of a [`PortableQuery`]. It mirrors what a database driver hands back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PortableCell {
+    /// `NULL`.
+    Null,
+    /// A boolean.
+    Bool(bool),
+    /// An integer of any width the driver returns.
+    Int(i64),
+    /// A floating point number.
+    Float(f64),
+    /// Text.
+    Text(String),
+    /// Binary data.
+    Bytes(Vec<u8>),
+}
+
+/// An owned copy of a query result, so a cache shared between VMs can hold it.
+///
+/// Rows are stored column by column, as the VM's query object keeps them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortableQuery {
+    /// Column names with the tag of their type, as `datasource::BxQuery::to_portable` writes it.
+    pub columns: Vec<(String, String)>,
+    /// The cells, `data[column][row]`.
+    pub data: Vec<Vec<PortableCell>>,
+    /// The number of rows.
+    pub record_count: usize,
 }
 
 impl PortableValue {

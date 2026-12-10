@@ -1,0 +1,59 @@
+// queryExecute caching goes through the cache service: keys, hits and misses, timeouts and the cache named by cacheProvider.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+ds = { datasource: "jdbcoracle" };
+queryExecute( "DROP TABLE IF EXISTS qc31", {}, ds );
+queryExecute( "CREATE TABLE qc31 ( id INTEGER, name TEXT )", {}, ds );
+queryExecute( "INSERT INTO qc31 VALUES ( 1, 'a' ), ( 2, 'b' )", {}, ds );
+c = cache();
+c.clearAll();
+c.clearStats();
+opts = { datasource: "jdbcoracle", cache: true, cacheKey: "q31a", cacheTimeout: createTimeSpan( 0, 0, 1, 0 ), result: "r1" };
+q1 = queryExecute( "SELECT * FROM qc31 ORDER BY id", {}, opts );
+p( "first rows", q1.recordCount );
+p( "keys after first", ts( c.getKeys() ) & " size=" & c.getSize() );
+p( "first cached", r1.cached );
+p( "stats after first", "hits=" & c.getStats().hits() & " misses=" & c.getStats().misses() );
+queryExecute( "INSERT INTO qc31 VALUES ( 3, 'c' )", {}, ds );
+opts.result = "r2";
+q2 = queryExecute( "SELECT * FROM qc31 ORDER BY id", {}, opts );
+p( "second rows (cached)", q2.recordCount );
+p( "second cached", r2.cached );
+p( "second cacheKey", r2.cacheKey );
+p( "second cacheProvider", r2.cacheProvider );
+p( "stats after second", "hits=" & c.getStats().hits() & " misses=" & c.getStats().misses() );
+p( "entry timeout", c.getCachedObjectMetadata( "q31a" ).timeout );
+// the timeouts of the call are the entry's
+queryExecute( "SELECT * FROM qc31", {}, { datasource: "jdbcoracle", cache: true, cacheKey: "q31b", cacheTimeout: createTimeSpan( 0, 0, 2, 0 ), cacheLastAccessTimeout: createTimeSpan( 0, 0, 0, 30 ) } );
+m = c.getCachedObjectMetadata( "q31b" );
+p( "entry timeouts", m.timeout & " " & m.lastAccessTimeout );
+queryExecute( "SELECT * FROM qc31", {}, { datasource: "jdbcoracle", cache: true, cacheKey: "q31c" } );
+m = c.getCachedObjectMetadata( "q31c" );
+p( "default timeouts", m.timeout & " " & m.lastAccessTimeout );
+// default keys: the statement, the values and the datasource
+function keyOf( sql, params ) {
+	var o = { datasource: "jdbcoracle", cache: true, result: "rk", cacheTimeout: createTimeSpan( 0, 0, 1, 0 ) };
+	queryExecute( sql, params, o );
+	return rk.cacheKey;
+}
+p( "key, integer value", keyOf( "SELECT * FROM qc31 WHERE id = :id", { id: 2 } ) );
+p( "key, string value", keyOf( "SELECT * FROM qc31 WHERE name = :n", { n: "b" } ) );
+p( "key, no values", keyOf( "SELECT * FROM qc31", {} ) );
+p( "key, positional", keyOf( "SELECT * FROM qc31 WHERE id = ? AND name = ?", [ 2, "b" ] ) );
+p( "default keys are in the cache", ts( c.getKeys().filter( ( k ) => k.startsWith( "BL_QUERY_" ) ).sort( "text" ) ) );
+// a negative timeout removes the entry and does not store
+queryExecute( "SELECT * FROM qc31", {}, { datasource: "jdbcoracle", cache: true, cacheKey: "q31a", cacheTimeout: createTimeSpan( 0, 0, 0, -1 ) } );
+p( "after negative timeout", c.lookup( "q31a" ) );
+// systemCacheClear( "query" ) removes the default keys
+c.set( "keepme", 1 );
+systemCacheClear( "query" );
+p( "after systemCacheClear query", ts( c.getKeys().sort( "text" ) ) );
+// cacheProvider names the cache
+other = cacheService().createCache( "qc31cache", "BoxCacheProvider", { reapFrequency: 3600 } );
+queryExecute( "SELECT * FROM qc31", {}, { datasource: "jdbcoracle", cache: true, cacheKey: "q31p", cacheProvider: "qc31cache", result: "rp" } );
+p( "in the named cache", ts( other.getKeys() ) & " not in default=" & !c.lookup( "q31p" ) );
+queryExecute( "INSERT INTO qc31 VALUES ( 4, 'd' )", {}, ds );
+q4 = queryExecute( "SELECT * FROM qc31", {}, { datasource: "jdbcoracle", cache: true, cacheKey: "q31p", cacheProvider: "qc31cache", result: "rp2" } );
+p( "hit in the named cache", q4.recordCount & " " & rp2.cached & " " & rp2.cacheProvider );
+try { queryExecute( "SELECT * FROM qc31", {}, { datasource: "jdbcoracle", cache: true, cacheProvider: "no_such_cache_31" } ); p( "unknown cacheProvider", "accepted" ); } catch ( any e ) { p( "unknown cacheProvider", e.type ); }
+queryExecute( "DROP TABLE qc31", {}, ds );

@@ -225,7 +225,7 @@ Findings from the BoxLang source worth knowing:
 
 ## Query caching through the cache (C11), systemCacheClear (C12)
 
-Status: C12 and C13 built, C11 planned. Reviewed against BoxLang `development` (`PendingQuery`, `QueryOptions`, `SystemCacheClear`) and probed on a jar built from it.
+Status: C11, C12 and C13 built. Reviewed against BoxLang `development` (`PendingQuery`, `QueryOptions`, `SystemCacheClear`) and probed on a jar built from it.
 
 ### What BoxLang does (probe 2026-12-10)
 
@@ -248,7 +248,7 @@ Status: C12 and C13 built, C11 planned. Reviewed against BoxLang `development` (
 
 | # | Task | Done when |
 | --- | --- | --- |
-| C11 | Query caching through the cache | Oracle cases for keys, hits, misses, negative timeout and `cacheProvider` pass in both modes |
+| C11 | Query caching through the cache | Oracle case 31 (keys, hits and misses, timeouts, negative timeout, `cacheProvider`) passes in both modes (done) |
 | C12 | `systemCacheClear()` | Oracle case 30 passes (done) |
 | C13 | The error suffixes, and the provider methods `isReportingEnabled` and `getCacheService` | Oracle case 29 passes (done). `getObjectStore` returns a Java `IObjectStore`, so it moves to the last task with the other interfaces |
 
@@ -257,3 +257,11 @@ Last, by decision of the project owner: the `java:` interface and stand-in class
 ### Built-in caches (C14)
 
 BoxLang's default configuration gives `bxSessions`, `bxHttpClients`, `bxCodeSnippets` and `bxRegex` their own properties, and a cache declared in `boxlang.json` under one of those names (or `default`) replaces the built-in cache wholesale: a probe with `bxSessions: { maxObjects: 5 }` gave `defaultTimeout` 3600, `resetTimeoutOnAccess` false and the `ConcurrentStore`, none of the built-in's settings. MatchBox does the same (`CacheService::new`, `build_service`). Nothing in MatchBox uses `bxSessions`, `bxHttpClients`, `bxCodeSnippets` or `bxRegex` yet, so they hold nothing; the server keeps its sessions in its own store.
+### Built as planned, with these findings (C11)
+
+- `bifs/datasource.rs` calls `query_cache_name`, `query_cache_get`, `query_cache_set` and `query_cache_clear` of `bifs/cache.rs`. The private map is gone.
+- A cached query is `PortableValue::Query` in the shared mode and in a store that writes entries down, and a retained query object otherwise. `datasource::BxQuery` has `to_portable`, `from_portable` and `to_result`.
+- The sample key decoded: the statement hashed is the one with `?` placeholders, the value hash is `List.hashCode` of the bound values (an Integer 2 gives 33), and the datasource hash is the Java hash of its name. The numbers are written one after the other with no separator.
+- A whole number is hashed as an `Integer` whatever its type in MatchBox, which holds every number as a decimal. A script that passes the decimal `2.0` gets the Integer key here and another key on BoxLang.
+- BoxLang caches an internal `ExecutedQuery`, so `isQuery( cache().get( key ).get() )` is false there and true here. Not compared.
+- A key that holds something other than a query fails with `ClassCastException` on BoxLang. MatchBox fails with a clear message. Not compared.

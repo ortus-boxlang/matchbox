@@ -227,6 +227,13 @@ fn copy_out(vm: &mut dyn BxVM, value: BxValue, depth: usize) -> Result<PortableV
             return Ok(PortableValue::Struct { ordered, case_sensitive, entries });
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(pointer) = vm.native_object_data(value, crate::datasource::QUERY_BRAND) {
+        // SAFETY: only `BxQuery::native_data` hands out a pointer for this brand, and it points at the
+        // query that is alive inside the VM for the duration of this call.
+        let query = unsafe { &*(pointer as *const crate::datasource::BxQuery) };
+        return Ok(PortableValue::Query(Box::new(query.to_portable())));
+    }
     Err(not_portable("a function, an object or another value"))
 }
 
@@ -241,6 +248,10 @@ fn copy_in(vm: &mut dyn BxVM, value: &PortableValue) -> BxValue {
         PortableValue::Date { instant, zone: Some(zone) } => BxValue::new_ptr(vm.datetime_new_with_timezone(*instant, zone)),
         PortableValue::Date { instant, zone: None } => date(vm, *instant),
         PortableValue::Bytes(bytes) => BxValue::new_ptr(vm.bytes_new(bytes.clone())),
+        #[cfg(not(target_arch = "wasm32"))]
+        PortableValue::Query(query) => object(vm, crate::datasource::BxQuery::from_portable(query)),
+        #[cfg(target_arch = "wasm32")]
+        PortableValue::Query(_) => BxValue::new_null(),
         PortableValue::Array(items) => {
             let id = vm.array_new();
             for item in items {
@@ -1151,6 +1162,115 @@ pub(super) fn find_cache<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result
 /// Like [`find_cache`], failing with the validation error `cache()` throws.
 pub(super) fn resolve_cache<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result<CacheHandle<V>, String> {
     find_cache::<V>(vm, name).map_err(|_| missing_cache::<V>(vm, name))
+}
+
+// ----------------------------------------------------------------------------
+// Query caching
+// ----------------------------------------------------------------------------
+
+/// The name of the cache that holds a query for the call that names `requested` (the `cacheProvider`
+/// option) or none. The lookup is the one `cache()` makes, so inside an application `<app>:default` wins.
+///
+/// # Errors
+///
+/// An `Application` exception, `Cache [x] does not exist. Valid caches are: [..]`, when the cache does not exist.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn query_cache_name(vm: &mut dyn BxVM, requested: Option<&str>) -> Result<String, String> {
+    let name = requested.unwrap_or(crate::cache::DEFAULT_CACHE);
+    if shared() { query_cache_name_of::<PortableValue>(vm, name) } else { query_cache_name_of::<Held>(vm, name) }
+}
+
+/// [`query_cache_name`] for one value mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_cache_name_of<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result<String, String> {
+    // BoxLang raises the service's own error here, an `Application` exception, not the validation error `cache()` throws.
+    let handle = find_cache::<V>(vm, name).map_err(|message| typed_error(vm, "Application", message))?;
+    let resolved = handle.locked().name().to_string();
+    Ok(resolved)
+}
+
+/// Reads a cached query, counting a hit or a miss like `cache().get()`. `None` is a miss.
+///
+/// # Errors
+///
+/// Fails when the cache is missing, its store cannot be read, or the key holds something that is not a query.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn query_cache_get(vm: &mut dyn BxVM, cache: &str, key: &str) -> Result<Option<crate::datasource::traits::QueryResult>, String> {
+    if shared() { query_cache_get_of::<PortableValue>(vm, cache, key) } else { query_cache_get_of::<Held>(vm, cache, key) }
+}
+
+/// [`query_cache_get`] for one value mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_cache_get_of<V: CacheValue>(vm: &mut dyn BxVM, cache: &str, key: &str) -> Result<Option<crate::datasource::traits::QueryResult>, String> {
+    let handle = V::service().locked().get_cache(cache)?;
+    let found = handle.locked().get(key, now())?;
+    announce_all_events::<V>(vm)?;
+    let Some(found) = found else { return Ok(None) };
+    let value = found.to_vm(vm)?;
+    let pointer = vm
+        .native_object_data(value, crate::datasource::QUERY_BRAND)
+        .ok_or_else(|| format!("The cache entry [{key}] of the cache [{cache}] is not a query."))?;
+    // SAFETY: only `BxQuery::native_data` hands out a pointer for this brand, and it points at the query
+    // that is alive inside the VM for the duration of this call.
+    Ok(Some(unsafe { &*(pointer as *const crate::datasource::BxQuery) }.to_result()))
+}
+
+/// Stores a query result under `key`. A `None` timeout is the cache's default and 0 is eternal.
+///
+/// # Errors
+///
+/// Fails when the cache is missing, the timeouts are negative, or its store cannot write the entry.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn query_cache_set(
+    vm: &mut dyn BxVM,
+    cache: &str,
+    key: &str,
+    result: &crate::datasource::traits::QueryResult,
+    timeout: Option<i64>,
+    last_access_timeout: Option<i64>,
+) -> Result<(), String> {
+    if shared() {
+        query_cache_set_of::<PortableValue>(vm, cache, key, result, timeout, last_access_timeout)
+    } else {
+        query_cache_set_of::<Held>(vm, cache, key, result, timeout, last_access_timeout)
+    }
+}
+
+/// [`query_cache_set`] for one value mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_cache_set_of<V: CacheValue>(
+    vm: &mut dyn BxVM,
+    cache: &str,
+    key: &str,
+    result: &crate::datasource::traits::QueryResult,
+    timeout: Option<i64>,
+    last_access_timeout: Option<i64>,
+) -> Result<(), String> {
+    let handle = V::service().locked().get_cache(cache)?;
+    let copy = handle.locked().holds_copies();
+    let query = object(vm, crate::datasource::BxQuery::from_result(result.clone()));
+    let value = V::from_vm(vm, query, copy)?;
+    let metadata = empty_metadata::<V>(vm, copy)?;
+    handle.locked().set(key, value, metadata, timeout, last_access_timeout, now())?;
+    announce_all_events::<V>(vm)
+}
+
+/// Removes a cached query, as `cache().clear( key )` does. A missing key is not an error.
+///
+/// # Errors
+///
+/// Fails when the cache is missing or its store cannot remove the entry.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn query_cache_clear(vm: &mut dyn BxVM, cache: &str, key: &str) -> Result<(), String> {
+    if shared() { query_cache_clear_of::<PortableValue>(vm, cache, key) } else { query_cache_clear_of::<Held>(vm, cache, key) }
+}
+
+/// [`query_cache_clear`] for one value mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_cache_clear_of<V: CacheValue>(vm: &mut dyn BxVM, cache: &str, key: &str) -> Result<(), String> {
+    let handle = V::service().locked().get_cache(cache)?;
+    handle.locked().clear(key)?;
+    announce_all_events::<V>(vm)
 }
 
 /// `cache( cacheName )` for one kind of cached value.
