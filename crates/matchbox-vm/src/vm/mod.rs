@@ -51,6 +51,18 @@ use std::vec;
 
 pub static INTERRUPT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// The exception type BoxLang gives a runtime error with this message.
+///
+/// A failed cast is a `BoxCastException`; every other error the VM or a built-in function reports is the
+/// `Application` type, which is what BoxLang's `BoxRuntimeException` carries by default.
+fn runtime_error_type(message: &str) -> &'static str {
+    if message.starts_with("Can't cast [") {
+        "BoxCastException"
+    } else {
+        "Application"
+    }
+}
+
 fn wait_until_instant(until: Instant) {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -5550,7 +5562,7 @@ impl VM {
                     if let (Some(na), Some(b_n)) = (self.numeric_value(a), self.numeric_value(b)) {
                         if b_n == 0.0 {
                             flush_ip!();
-                            self.throw_error(fiber_idx, "Division by zero")?;
+                            self.throw_error(fiber_idx, "You cannot divide by zero.")?;
                             frame_changed = true;
                             continue 'quantum;
                         } else {
@@ -5582,7 +5594,7 @@ impl VM {
                     };
                     if nb == 0.0 {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Division by zero")?;
+                        self.throw_error(fiber_idx, "You cannot divide by zero.")?;
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5599,7 +5611,7 @@ impl VM {
                         let right = nb.floor();
                         if right == 0.0 {
                             flush_ip!();
-                            self.throw_error(fiber_idx, "Division by zero")?;
+                            self.throw_error(fiber_idx, "You cannot divide by zero.")?;
                             frame_changed = true;
                             continue 'quantum;
                         }
@@ -5619,7 +5631,7 @@ impl VM {
                     if let (Some(na), Some(b_n)) = (self.numeric_value(a), self.numeric_value(b)) {
                         if b_n == 0.0 {
                             flush_ip!();
-                            self.throw_error(fiber_idx, "Division by zero (modulo)")?;
+                            self.throw_error(fiber_idx, "You cannot divide by zero.")?;
                             frame_changed = true;
                             continue 'quantum;
                         } else {
@@ -6091,7 +6103,7 @@ impl VM {
                         flush_ip!();
                         self.throw_error(
                             fiber_idx,
-                            &format!("Variable '{}' not found in class or global scope.", name),
+                            &format!("The requested key [{}] was not located in any scope or it's undefined", name),
                         )?;
                         frame_changed = true;
                         continue 'quantum;
@@ -6339,7 +6351,7 @@ impl VM {
                                     };
                                     if raw_index == 0 {
                                         flush_ip!();
-                                        self.throw_error(fiber_idx, "Array index must not be zero")?;
+                                        self.throw_error(fiber_idx, "Arrays cannot be accessed by an index of 0.")?;
                                         frame_changed = true;
                                         continue 'quantum;
                                     }
@@ -6353,7 +6365,8 @@ impl VM {
                                             self.fibers[fiber_idx].stack.push(BxValue::new_null());
                                         } else {
                                             flush_ip!();
-                                            self.throw_error(fiber_idx, "Array index out of bounds")?;
+                                            let message = format!("Array index [{}] is out of bounds for an array of length [{}]", raw_index, arr.len());
+                                            self.throw_error(fiber_idx, &message)?;
                                             frame_changed = true;
                                             continue 'quantum;
                                         }
@@ -6785,7 +6798,12 @@ impl VM {
                         }
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Member access only supported on structs, instances, JS objects, and native objects")?;
+                        let message = if base_val.is_null() {
+                            format!("Cannot dereference key [{}] on a null object", self.interner.resolve(name_id))
+                        } else {
+                            "Member access only supported on structs, instances, JS objects, and native objects".to_string()
+                        };
+                        self.throw_error(fiber_idx, &message)?;
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -8144,7 +8162,7 @@ impl VM {
         #[cfg(target_os = "espidf")]
         eprintln!("[matchbox-vm] throwing ExpressionException: {}", msg);
         self.collect_garbage();
-        let val = self.exception_from_message("ExpressionException", msg.to_string(), None);
+        let val = self.exception_from_message(runtime_error_type(msg), msg.to_string(), None);
         self.throw_value(fiber_idx, val)
     }
 

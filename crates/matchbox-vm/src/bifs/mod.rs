@@ -1689,7 +1689,7 @@ fn list_get_at(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     );
     let pos = args[1].as_number() as isize;
     if pos < 1 || pos as usize > items.len() {
-        return Err(format!("listGetAt() position {} out of range", pos));
+        return Err(format!("Index [{}] out of bounds for list with {} elements.", pos, items.len()));
     }
     Ok(BxValue::new_ptr(
         vm.string_new(items[(pos - 1) as usize].clone()),
