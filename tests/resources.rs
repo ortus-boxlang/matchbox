@@ -137,7 +137,8 @@ fn a_program_without_resources_builds_as_before() {
     let output = Command::new(&exe).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "plain\nfalse\n");
     let bytes = fs::read(&exe).unwrap();
-    assert!(bytes.ends_with(b"BOXLANG\x02"), "no resources: the plain native layout");
+    // Every native binary is an application envelope: it carries the scheduler's code even with no resources.
+    assert!(bytes.ends_with(matchbox_vm::bundle::MAGIC), "no resources: the application envelope, with no files in it");
 }
 
 #[test]
