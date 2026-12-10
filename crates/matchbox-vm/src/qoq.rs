@@ -2603,8 +2603,7 @@ impl<'a> QueryExecutor<'a> {
                 name: plan.output_name,
                 col_type: aggregate_output_type(plan.op, &output),
             }],
-            rows: vec![vec![output]],
-        }))
+            rows: vec![vec![output]], ..Default::default() }))
     }
 
     fn execute_select(&self, select: &SelectStatement) -> Result<QueryResult, ExecutionError> {
@@ -2692,8 +2691,7 @@ impl<'a> QueryExecutor<'a> {
         }
         Ok(QueryResult {
             columns,
-            rows: out_rows,
-        })
+            rows: out_rows, ..Default::default() })
     }
 
     fn execute_simple_identifier_projection(
@@ -2739,8 +2737,7 @@ impl<'a> QueryExecutor<'a> {
 
         Some(QueryResult {
             columns,
-            rows: out_rows,
-        })
+            rows: out_rows, ..Default::default() })
     }
 
     fn execute_grouped(
@@ -2785,8 +2782,7 @@ impl<'a> QueryExecutor<'a> {
         }
         Ok(QueryResult {
             columns,
-            rows: out_rows,
-        })
+            rows: out_rows, ..Default::default() })
     }
 
     fn projection_columns(

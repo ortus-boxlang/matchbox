@@ -1,0 +1,30 @@
+int 42.9 = 42
+int -42.9 = -42
+int '7' = 7
+int big ERR BoxCastException
+int text ERR BoxCastException
+int bool = 1
+long = 5
+long big = 3000000000
+short = 300
+short big ERR BoxCastException
+byte = 100
+byte big = 44
+double = 1.5
+float = 1.5
+boolean yes = true
+boolean no = false
+boolean 0 = false
+boolean 2 = true
+boolean text ERR BoxCastException
+string num = 12
+string bool = true
+char = x
+bigdecimal = 2.5
+null = null
+int of null = null
+int[] = array(1|2)
+array = array(1|2)
+array of text ERR BoxCastException
+unknown type ERR BoxCastException
+case = 4

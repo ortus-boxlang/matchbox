@@ -75,6 +75,8 @@ impl DbDriver for PostgresDriver {
             return Ok(QueryResult {
                 columns: vec![],
                 rows: vec![vec![]; affected as usize],
+                update_count: Some(affected as usize),
+                ..Default::default()
             });
         }
 
@@ -94,8 +96,7 @@ impl DbDriver for PostgresDriver {
         if rows.is_empty() {
             return Ok(QueryResult {
                 columns,
-                rows: vec![],
-            });
+                rows: vec![], ..Default::default() });
         }
 
         let result_rows: Vec<Vec<SqlValue>> = rows
@@ -105,8 +106,7 @@ impl DbDriver for PostgresDriver {
 
         Ok(QueryResult {
             columns,
-            rows: result_rows,
-        })
+            rows: result_rows, ..Default::default() })
     }
 }
 

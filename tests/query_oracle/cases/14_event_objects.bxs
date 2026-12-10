@@ -1,0 +1,36 @@
+// What the query events hand to a listener: the context, pendingQuery and executedQuery objects, and a listener that fails.
+function p( label, value ) { println( label & " = " & value ); }
+function show( v ) { return isNull( v ) ? "null" : ( isSimpleValue( v ) ? v : ( isArray( v ) ? "[" & v.toList( "|" ) & "]" : ( isQuery( v ) ? "query(" & v.recordCount & ")" : ( isStruct( v ) ? "struct" : "object" ) ) ) ); }
+o = { datasource: "queryoracle" };
+queryExecute( "DROP TABLE IF EXISTS people", [], o );
+queryExecute( "CREATE TABLE people ( id INTEGER, name TEXT )", [], o );
+queryExecute( "INSERT INTO people VALUES ( 1, 'Ann' ), ( 2, 'Bob' )", [], o );
+
+boxRegisterInterceptor( function( d ) {
+	var pq = d.pendingQuery;
+	p( "build isObject", isObject( pq ) & "," & isObject( d.context ) );
+	p( "build original sql", pq.getOriginalSql() );
+}, [ "onQueryBuild" ] );
+boxRegisterInterceptor( function( d ) {
+	var pq = d.pendingQuery;
+	p( "pre original sql", pq.getOriginalSql() );
+	p( "pre sql with values", pq.getSQLWithParamValues() );
+	p( "pre parameter values", show( pq.getParameterValues() ) );
+	p( "pre datasource name", pq.getDataSource().getOriginalName() );
+	p( "pre cache key is a string", isSimpleValue( pq.getCacheKey() ) );
+	p( "pre context is an object", isObject( pq.getContext() ) );
+}, [ "preQueryExecute" ] );
+boxRegisterInterceptor( function( d ) {
+	var exq = d.executedQuery;
+	p( "post isObject", isObject( exq ) );
+	p( "post getResults", show( exq.getResults() ) );
+	p( "post getRecordCount", exq.getRecordCount() );
+	p( "post getResultsAsArray", exq.getResultsAsArray().map( function( r ) { return r.name; } ).toList( "|" ) );
+	p( "post getResultsAsStruct", exq.getResultsAsStruct( "name" ).keyList().listSort( "text" ) );
+	p( "post getQueryMeta keys", exq.getQueryMeta().keyList().listSort( "text" ).listLen() );
+	p( "post getQueryMeta sql", exq.getQueryMeta().sql );
+	p( "post generatedKey", show( exq.getGeneratedKey() ) );
+}, [ "postQueryExecute" ] );
+queryExecute( "SELECT id, name FROM people WHERE id > ?", [ 0 ], o );
+queryExecute( "INSERT INTO people VALUES ( 3, 'Cy' )", [], o );
+queryExecute( "DROP TABLE people", [], o );
