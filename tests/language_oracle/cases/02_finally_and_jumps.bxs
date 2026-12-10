@@ -1,0 +1,22 @@
+// break and continue that leave a try run its finally, innermost first, and leave no handler behind.
+function p( label, value ) { println( label & " = " & value ); }
+log = [];
+for ( i = 1; i <= 3; i++ ) { try { if ( i == 2 ) break; log.append( "t" & i ); } finally { log.append( "f" & i ); } }
+p( "break", log.toList() );
+log = [];
+for ( i = 1; i <= 3; i++ ) { try { if ( i == 2 ) continue; log.append( "t" & i ); } finally { log.append( "f" & i ); } log.append( "e" & i ); }
+p( "continue", log.toList() );
+log = [];
+for ( i = 1; i <= 2; i++ ) { try { try { break; } finally { log.append( "inner" ); } } finally { log.append( "outer" ); } }
+p( "nested", log.toList() );
+log = [];
+for ( i = 1; i <= 2; i++ ) { try { throw( "x" ); } catch( any e ) { log.append( "c" & i ); continue; } finally { log.append( "f" & i ); } }
+p( "continue in catch", log.toList() );
+log = [];
+for ( i = 1; i <= 2; i++ ) { try { for ( j = 1; j <= 2; j++ ) { try { break; } finally { log.append( "j" & j ); } } log.append( "after" & i ); } finally { log.append( "i" & i ); } }
+p( "inner loop only", log.toList() );
+// no handler is left behind: a later throw is not caught by the try the loop left
+for ( i = 1; i <= 1; i++ ) { try { break; } catch( any e ) { println( "wrong catch" ); } }
+try { throw( "later" ); } catch( any e ) { p( "later", e.message ); }
+function f() { for ( i = 1; i <= 2; i++ ) { try { return "r" & i; } finally { log.append( "ret" ); } } }
+log = []; p( "return", f() & " " & log.toList() );

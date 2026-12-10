@@ -1,0 +1,21 @@
+// functions of a script exist before it runs: a call can come before the declaration.
+function p( label, value ) { println( label & " = " & value ); }
+p( "before", early() );
+function early() { return "early"; }
+function outer() { return later() & "+" & helper( 2 ); }
+p( "chain", outer() );
+function later() { return "later"; }
+function helper( n ) { return n * 10; }
+p( "defined", isDefined( "late2" ) );
+p( "forward in function", callsLate() );
+function callsLate() { return late2(); }
+function late2() { return "late2"; }
+// a function value assigned to a variable is not hoisted, a declaration is
+try { p( "variable", viaVar() ); } catch( any e ) { p( "variable", "not yet" ); }
+viaVar = function() { return "assigned"; };
+p( "variable after", viaVar() );
+// closures see the variables of the script as they are when called
+counter = 0;
+function bump() { counter++; return counter; }
+bump(); bump();
+p( "counter", counter );

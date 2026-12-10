@@ -78,3 +78,36 @@ impl SchedulerSettings {
         Ok(settings)
     }
 }
+
+/// The `security` settings of `boxlang.json` that encrypt the credentials of persisted tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecuritySettings {
+    /// `secretSeed`: the Base64 key, `None` to use the key in `config/.seed` of the MatchBox home.
+    pub secret_seed: Option<String>,
+    /// `secretAlgorithm`: the cipher, `AES` unless set.
+    pub secret_algorithm: String,
+}
+
+impl Default for SecuritySettings {
+    fn default() -> Self {
+        Self { secret_seed: None, secret_algorithm: "AES".to_string() }
+    }
+}
+
+impl SecuritySettings {
+    /// Reads the settings from the parsed `boxlang.json`. A missing block or key keeps BoxLang's default.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use matchbox_vm::scheduler::settings::SecuritySettings;
+    /// let json: serde_json::Value = serde_json::from_str(r#"{"security":{"secretSeed":"abc"}}"#).unwrap();
+    /// let settings = SecuritySettings::from_json(&json);
+    /// assert_eq!(settings.secret_seed.as_deref(), Some("abc"));
+    /// assert_eq!(settings.secret_algorithm, "AES");
+    /// ```
+    pub fn from_json(json: &serde_json::Value) -> Self {
+        let text = |key: &str| json.get("security").and_then(|s| s.get(key)).and_then(serde_json::Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        Self { secret_seed: text("secretSeed"), secret_algorithm: text("secretAlgorithm").unwrap_or_else(|| "AES".to_string()) }
+    }
+}

@@ -1,0 +1,40 @@
+
+
+
+a rows = 1
+a name = Bob
+ra sql = SELECT id, name FROM qt WHERE id = 2 ORDER BY id
+ra params = 2
+ra rc = 1
+
+
+b rows = 2
+rb sql = SELECT id FROM qt WHERE id IN (1, 2) ORDER BY id
+rb params = 1,2
+
+
+d isArray = true
+d len = 2
+
+
+re rc = 1
+re keys = cacheKey,cacheLastAccessTimeout,cacheProvider,cacheTimeout,cached,columnList,columnMetadata,executionTime,hashcode,recordCount,sql,sqlParameters,type,updateCount,updateCounts
+
+
+f rows = 1
+
+
+g rows = 3
+
+
+h n = 3
+rh cached = false
+
+
+i rows = 1
+noname = database
+
+
+j id = 2
+
+

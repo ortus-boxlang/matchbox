@@ -1,0 +1,4 @@
+outside read in tx = 1
+inside read = 1
+slow = false
+after = 1

@@ -32,5 +32,11 @@ file all paused = a:oracle9:true,b:oracle9:true,c:oracle9:true,d:oracle9:true
 all resumed = 0
 after delete = b:oracle9:false,c:oracle9:false,d:oracle9:false
 left = b,c,d,x
+stored username = bxsecret:|true
+stored password = bxsecret:ZT1BJ/vp+MBBb1bn/BGleA==
+no proxy user = []
+record keys = class,cluster,cronTime,endDate,endTime,eventhandler,exclude,executor,file,group,interval,isDaily,method,onException,oncomplete,overlap,overwrite,password,path,paused,port,proxyPassword,proxyPort,proxyServer,proxyUser,publish,repeat,resolveURL,retryCount,scheduler,startDate,startTime,task,url,username
+record defaults = |run|false|true|false|3|refire|false|false|oracle9
+record nulls = true|true|true
 reload without a file = 0
 scheduler registered after reload = 0

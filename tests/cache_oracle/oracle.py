@@ -53,7 +53,7 @@ def fetch() -> int:
 
 def selected(filters: list[str]) -> list[pathlib.Path]:
     """The case files whose name contains one of the filters (all of them when there are none)."""
-    cases = sorted([*CASES.glob("*.bxs"), *APP_CASES.glob("*.bxs")], key=lambda c: c.stem)
+    cases = sorted([*CASES.glob("*.bxs"), *CASES.glob("*.bxm"), *APP_CASES.glob("*.bxs")], key=lambda c: c.stem)
     if filters:
         cases = [c for c in cases if any(f in c.stem for f in filters)]
     return cases

@@ -1,0 +1,18 @@
+// the transaction and connection objects of the transaction events.
+function p( label, value ) { println( label & " = " & value ); }
+queryExecute( "DROP TABLE IF EXISTS tx", [], { datasource: "queryoracle" } );
+queryExecute( "CREATE TABLE tx ( id INTEGER )", [], { datasource: "queryoracle" } );
+boxRegisterInterceptor( function( d ) { try { d.transaction.getConnection(); } catch( any e ) { p( "begin getConnection", e.type & ": " & e.message ); } p( "begin datasource", isNull( d.transaction.getDataSource() ) ? "null" : "set" ); }, [ "onTransactionBegin" ] );
+boxRegisterInterceptor( function( d ) {
+  var t = d.transaction;
+  p( "datasource", t.getDataSource().getOriginalName() );
+  p( "isolation", t.getIsolationLevel() );
+  p( "autoCommit", d.connection.getAutoCommit() ); p( "connection isolation", d.connection.getTransactionIsolation() );
+  p( "readOnly", d.connection.isReadOnly() ); p( "closed", d.connection.isClosed() );
+  t.setSavepoint( "viaObject" ); p( "savepoints", t.getSavepoints().keyList() );
+  t.releaseSavepoint( "viaObject" ); p( "after release", t.getSavepoints().keyList() );
+  p( "getConnection", t.getConnection().getAutoCommit() );
+}, [ "onTransactionAcquire" ] );
+boxRegisterInterceptor( function( d ) { p( "savepoints at set event", d.transaction.getSavepoints().keyList() ); }, [ "onTransactionSetSavepoint" ] );
+transaction isolation="read_committed" { queryExecute( "INSERT INTO tx VALUES ( 1 )", [], { datasource: "queryoracle" } ); transactionSetSavepoint( "mine" ); p( "savepoints in block", "x" ); }
+p( "count", queryExecute( "SELECT count(*) AS n FROM tx", [], { datasource: "queryoracle" } ).n );
