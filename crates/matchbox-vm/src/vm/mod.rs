@@ -2253,13 +2253,15 @@ impl VM {
                 GcObject::NativeObject(Rc::new(RefCell::new(proxy))),
             )));
         }
-        // A class can name itself. This is lexical: a method keeps the class that declared it, even when inherited.
+        if found.is_none() && (!lambda || self.has_global_function(name)) {
+            found = self.get_global(name);
+        }
+        // A class can name itself, after locals and globals so it never hides a scope: the class in
+        // `Application.bx` is `Application`, and `application` in its methods is the application scope. This
+        // is lexical: a method keeps the class that declared it, even when inherited.
         if found.is_none() {
             let filename = self.fibers[fiber].frames.last().unwrap().function.chunk.filename.clone();
             found = self.classes_by_file.get(&(filename, name.to_lowercase())).copied();
-        }
-        if found.is_none() && (!lambda || self.has_global_function(name)) {
-            found = self.get_global(name);
         }
         found
     }
