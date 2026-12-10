@@ -8,7 +8,7 @@ fn run(dir: &std::path::Path, args: &[&str]) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
-/// A module's interceptor hears `onRuntimeStart` before the program body and `onRuntimeShutdown`
+/// A module's interceptor hears `onConfigurationLoad` and `onRuntimeStart` before the program body and `onRuntimeShutdown`
 /// after it, with `force` and the `boxRuntime` object, as BoxLang's modules do.
 #[test]
 fn a_module_hears_the_start_and_the_shutdown_around_the_program() {
@@ -27,6 +27,7 @@ class {
         module.join("interceptors/Lifecycle.bx"),
         r#"
 class {
+    function onConfigurationLoad( data ) { println( "config " & isStruct( data.config ) ); }
     function onRuntimeStart( data ) { println( "start [" & data.keyList() & "]" ); }
     function onRuntimeShutdown( data ) { println( "shutdown force=" & data.force & " runtime=" & !isNull( data.runtime ) ); }
 }
@@ -35,7 +36,7 @@ class {
     .unwrap();
     fs::write(dir.path().join("app.bxs"), r#"println( "body" );"#).unwrap();
     let text = run(dir.path(), &["--module", "module", "app.bxs"]);
-    assert_eq!(text.lines().collect::<Vec<_>>(), vec!["start []", "body", "shutdown force=false runtime=true"], "{text}");
+    assert_eq!(text.lines().collect::<Vec<_>>(), vec!["config true", "start []", "body", "shutdown force=false runtime=true"], "{text}");
 }
 
 /// A script that registers its own listener hears the shutdown, not the start (which came first).

@@ -306,6 +306,8 @@ impl Application {
             crate::resources::use_packed(std::mem::take(&mut self.resources));
         }
         vm.set_path_mappings(std::mem::take(&mut self.mappings));
+        // Module interceptors register while the modules load, so the lifecycle events must be known first.
+        crate::services::register_events(vm);
         let mut modules = self.modules;
         if let Some(home) = crate::module_bundle::modules_home(self.modules_home.as_deref()) {
             let installed = crate::module_bundle::read_home(&home, &modules)?;

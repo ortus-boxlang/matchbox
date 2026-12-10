@@ -21,8 +21,9 @@ use std::{cell::RefCell, path::Path};
 /// The lifecycle events of the runtime, in the order they are announced.
 pub const EVENTS: [&str; 3] = ["onConfigurationLoad", "onRuntimeStart", "onRuntimeShutdown"];
 
-/// Makes the lifecycle events known to the interceptor service, so listeners can register for them.
-fn register_events(vm: &mut dyn BxVM) {
+/// Makes the lifecycle events known to the interceptor service, so listeners can register for them. A host
+/// that loads modules calls this before it does, because their interceptors register while they load.
+pub fn register_events(vm: &mut dyn BxVM) {
     let _ = vm.append_interception_points(EVENTS.iter().map(|name| (*name).to_string()).collect());
 }
 
