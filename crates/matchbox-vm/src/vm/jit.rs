@@ -1057,7 +1057,17 @@ impl JitState {
                         let b_payload =
                             builder.ins().band_imm(b_i64, 0x0000FFFFFFFFFFFF_u64 as i64);
                         let b_32 = builder.ins().ireduce(I32, b_payload);
-                        let res_32 = builder.ins().iadd(a_32, b_32);
+                        // A sum that does not fit an int leaves the compiled code, and the interpreter carries on as a number.
+                        let a_wide = builder.ins().sextend(I64, a_32);
+                        let b_wide = builder.ins().sextend(I64, b_32);
+                        let wide_sum = builder.ins().iadd(a_wide, b_wide);
+                        let res_32 = builder.ins().ireduce(I32, wide_sum);
+                        let back = builder.ins().sextend(I64, res_32);
+                        let fits = builder.ins().icmp(IntCC::Equal, back, wide_sum);
+                        let fit_block = builder.create_block();
+                        builder.ins().brif(fits, fit_block, &[], deopt_exit, &current_header_args);
+                        builder.switch_to_block(fit_block);
+                        builder.seal_block(fit_block);
                         let res_64 = builder.ins().uextend(I64, res_32);
                         vstack.push(builder.ins().bor_imm(res_64, target_imm));
                     }
@@ -1630,7 +1640,23 @@ impl JitState {
                         let b_payload =
                             builder.ins().band_imm(b_i64, 0x0000FFFFFFFFFFFF_u64 as i64);
                         let b_32 = builder.ins().ireduce(I32, b_payload);
-                        let res_32 = builder.ins().iadd(a_32, b_32);
+                        // A sum that does not fit an int leaves the compiled code, and the interpreter carries on as a number.
+                        let a_wide = builder.ins().sextend(I64, a_32);
+                        let b_wide = builder.ins().sextend(I64, b_32);
+                        let wide_sum = builder.ins().iadd(a_wide, b_wide);
+                        let res_32 = builder.ins().ireduce(I32, wide_sum);
+                        let back = builder.ins().sextend(I64, res_32);
+                        let fits = builder.ins().icmp(IntCC::Equal, back, wide_sum);
+                        let fit_block = builder.create_block();
+                        {
+                            let deopt_args: Vec<BlockArg> = referenced
+                                .iter()
+                                .map(|s| BlockArg::from(*slot_val.get(s).unwrap()))
+                                .collect();
+                            builder.ins().brif(fits, fit_block, &[], deopt_exit, &deopt_args);
+                        }
+                        builder.switch_to_block(fit_block);
+                        builder.seal_block(fit_block);
                         let res_64 = builder.ins().uextend(I64, res_32);
                         vstack.push(builder.ins().bor_imm(res_64, target_imm));
                     }
