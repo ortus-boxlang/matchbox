@@ -161,7 +161,9 @@ fn shutdown_booted_schedulers(vm: &mut dyn BxVM, force: bool) -> Result<(), Stri
     if !BOOTED.with(|b| b.replace(false)) {
         return Ok(());
     }
-    call_global(vm, "__bxSchedulerShutdownAll", vec![BxValue::new_bool(force)])
+    let ended = call_global(vm, "__bxSchedulerShutdownAll", vec![BxValue::new_bool(force)]);
+    crate::bifs::scheduler::set_ended(true);
+    ended
 }
 
 impl Service for SchedulerService {
@@ -175,10 +177,11 @@ impl Service for SchedulerService {
 
     fn on_startup(&mut self, vm: &mut dyn BxVM) -> Result<(), String> {
         let loader = BOOT_LOADER.with(|l| *l.borrow());
-        let Some(loader) = loader.filter(|_| crate::bifs::scheduler::has_startup_work()) else {
+        let Some(loader) = loader.filter(|_| crate::bifs::scheduler::has_startup_work_or_watch()) else {
             return Ok(());
         };
         loader(vm)?;
+        crate::bifs::scheduler::set_ended(false);
         BOOTED.with(|b| b.set(true));
         vm.set_main_end_hook(|vm| {
             let _ = shutdown_booted_schedulers(vm, false);
