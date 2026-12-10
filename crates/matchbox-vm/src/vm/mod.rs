@@ -4382,6 +4382,13 @@ impl VM {
                     }
                     Err(e) => {
                         let fiber = self.fibers.swap_remove(i);
+                        // A program that failed ends as well: tell the host so it can stop what still runs.
+                        if Some(fiber.future_id) == self.main_future && !self.fibers.is_empty() {
+                            if let Some(hook) = self.main_end_hook.take() {
+                                self.current_fiber_idx = None;
+                                hook(self);
+                            }
+                        }
                         let mut handler = None;
                         let err_val = BxValue::new_ptr(
                             self.heap
