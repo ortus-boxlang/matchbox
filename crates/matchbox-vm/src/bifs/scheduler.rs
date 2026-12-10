@@ -107,6 +107,13 @@ pub fn has_startup_work() -> bool {
         .unwrap_or(false)
 }
 
+/// `__bxSchedulerLog( level, text )`: writes a line of the scheduler's log.
+fn log_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let (level, text) = (text_arg(vm, args, 0, "information"), text_arg(vm, args, 1, ""));
+    log_line(&level, &text);
+    Ok(BxValue::new_null())
+}
+
 /// `__bxSchedulerBootPaths()`: the paths of `scheduler.schedulers`, made absolute.
 fn boot_paths(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     let array = vm.array_new();
@@ -117,6 +124,156 @@ fn boot_paths(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
         vm.array_push(array, value);
     }
     Ok(BxValue::new_ptr(array))
+}
+
+/// How long a change of the tasks file must stay quiet before it is reloaded, like the 500 ms debounce
+/// of BoxLang's watcher.
+const WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long after the service wrote the tasks file itself that a change is taken for its own write, as
+/// BoxLang's `SELF_WRITE_GRACE_MS`.
+const WATCH_SELF_WRITE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the file system thread tells the scheduler about the tasks file.
+#[derive(Default)]
+struct WatchState {
+    /// When the file last changed, until the change is handled.
+    pending: Option<std::time::Instant>,
+    /// When the service last wrote the file itself.
+    self_write: Option<std::time::Instant>,
+}
+
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+mod tasks_watch {
+    use super::{WATCH_DEBOUNCE, WATCH_SELF_WRITE_GRACE, WatchState};
+    use notify::{RecursiveMode, Watcher};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    thread_local! {
+        /// The running watcher of this thread, with the state its file system thread writes to.
+        static WATCH: std::cell::RefCell<Option<(notify::RecommendedWatcher, Arc<Mutex<WatchState>>)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Watches the directory of the tasks file, like BoxLang's watcher: a file that does not exist yet
+    /// is noticed when it is created. Returns whether the watcher runs.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the message of the file system when the directory cannot be created or watched.
+    pub(super) fn start(file: &std::path::Path) -> Result<bool, String> {
+        if WATCH.with(|w| w.borrow().is_some()) {
+            return Ok(true);
+        }
+        let dir = file.parent().ok_or("The tasks file has no directory")?.to_path_buf();
+        let name = file.file_name().map(|n| n.to_os_string()).ok_or("The tasks file has no name")?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create the tasks directory: {e}"))?;
+        let state = Arc::new(Mutex::new(WatchState::default()));
+        let shared = state.clone();
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            let relevant = matches!(event.kind, notify::EventKind::Create(_) | notify::EventKind::Modify(_));
+            if relevant && event.paths.iter().any(|p| p.file_name() == Some(name.as_os_str())) {
+                if let Ok(mut state) = shared.lock() {
+                    state.pending = Some(Instant::now());
+                }
+            }
+        })
+        .map_err(|e| format!("Cannot watch the tasks file: {e}"))?;
+        watcher.watch(&dir, RecursiveMode::NonRecursive).map_err(|e| format!("Cannot watch the tasks file: {e}"))?;
+        WATCH.with(|w| *w.borrow_mut() = Some((watcher, state)));
+        Ok(true)
+    }
+
+    /// Whether the watcher runs.
+    pub(super) fn running() -> bool {
+        WATCH.with(|w| w.borrow().is_some())
+    }
+
+    /// Stops the watcher.
+    pub(super) fn stop() {
+        WATCH.with(|w| *w.borrow_mut() = None);
+    }
+
+    /// Notes that the service wrote the file, so the change it causes is not reloaded.
+    pub(super) fn self_write() {
+        WATCH.with(|w| {
+            if let Some((_, state)) = w.borrow().as_ref() {
+                if let Ok(mut state) = state.lock() {
+                    state.self_write = Some(Instant::now());
+                }
+            }
+        });
+    }
+
+    /// Whether the file changed outside the service and the change has been quiet for the debounce
+    /// time. A change within the self-write grace window is dropped.
+    pub(super) fn changed() -> bool {
+        WATCH.with(|w| {
+            let guard = w.borrow();
+            let Some((_, state)) = guard.as_ref() else { return false };
+            let Ok(mut state) = state.lock() else { return false };
+            let Some(at) = state.pending else { return false };
+            if at.elapsed() < WATCH_DEBOUNCE {
+                return false;
+            }
+            state.pending = None;
+            !state.self_write.is_some_and(|written| written.elapsed() < WATCH_SELF_WRITE_GRACE)
+        })
+    }
+}
+
+#[cfg(any(target_family = "wasm", target_os = "espidf"))]
+mod tasks_watch {
+    //! There is no file watching on this target.
+    pub(super) fn start(_file: &std::path::Path) -> Result<bool, String> {
+        Ok(false)
+    }
+    pub(super) fn running() -> bool {
+        false
+    }
+    pub(super) fn stop() {}
+    pub(super) fn self_write() {}
+    pub(super) fn changed() -> bool {
+        false
+    }
+}
+
+/// `__bxSchedulerWatchStart()`: starts watching the tasks file when `scheduler.reloadOnChange` is on.
+/// Returns whether a watcher runs.
+fn watch_start(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    if !settings().reload_on_change {
+        return Ok(BxValue::new_bool(false));
+    }
+    Ok(BxValue::new_bool(tasks_watch::start(&tasks_file()).unwrap_or(false)))
+}
+
+/// `__bxSchedulerWatching()`: whether the tasks file is being watched.
+fn watch_running(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    Ok(BxValue::new_bool(tasks_watch::running()))
+}
+
+/// `__bxSchedulerWatchChanged()`: whether the tasks file changed outside the service since the last call.
+fn watch_changed(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    Ok(BxValue::new_bool(tasks_watch::changed()))
+}
+
+/// `__bxSchedulerWatchSelfWrite()`: notes that the service wrote the tasks file.
+fn watch_self_write(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    tasks_watch::self_write();
+    Ok(BxValue::new_null())
+}
+
+/// `__bxSchedulerWatchStop()`: stops watching the tasks file.
+fn watch_stop(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    tasks_watch::stop();
+    Ok(BxValue::new_null())
+}
+
+/// Whether the service should start when the runtime starts: there is work, or the tasks file is
+/// watched (a file that appears later has to be noticed).
+pub fn has_startup_work_or_watch() -> bool {
+    has_startup_work() || settings().reload_on_change
 }
 
 /// `__bxSchedulerSecurity()`: the key settings for the credentials of persisted tasks: `seed` (empty when
@@ -1060,9 +1217,18 @@ impl BxNativeObject for SchedulerObject {
             "configure" | "onstartup" | "onshutdown" => Ok(this),
             "startup" => {
                 let first = !self.core.borrow().has_started();
+                let scheduler_name = self.core.borrow().name().to_string();
+                if !first {
+                    log_line("debug", &format!("+ Scheduler [{scheduler_name}] already started, skipping startup again"));
+                }
+                let began = Instant::now();
+                if first {
+                    log_line("debug", &format!("+ Starting up scheduler [{scheduler_name}] ..."));
+                }
                 start_scheduler(vm, &self.core)?;
                 if first {
                     call_target(vm, &self.core, "onStartup", vec![])?;
+                    log_line("information", &format!("+ Scheduler [{scheduler_name}] started in [{}]ms", began.elapsed().as_millis()));
                 }
                 Ok(this)
             }
@@ -1186,6 +1352,9 @@ fn find_task(vm: &mut dyn BxVM, args: &[BxValue], during_shutdown: bool) -> Resu
 /// `__bxSchedulerWait( scheduler, task, run )`: how many milliseconds the task's fiber sleeps
 /// before its next tick, or -1 when the fiber is done.
 fn driver_wait(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    if ENDED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(BxValue::new_number(-1.0));
+    }
     let Some((core, name)) = live_task(vm, args)? else { return Ok(BxValue::new_number(-1.0)) };
     let due = core.borrow().record(&name)?.payload.next_due;
     Ok(BxValue::new_number(match due {
@@ -1442,6 +1611,7 @@ fn shutdown_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool, timeout: Op
     if !core.borrow_mut().begin_shutdown() {
         return Ok(());
     }
+    log_line("information", &format!("+ Shutting down scheduler [{}]", core.borrow().name()));
     let running: usize = {
         let scheduler = core.borrow();
         scheduler.registered_tasks().iter().filter_map(|n| scheduler.record(n).ok()).map(|r| r.running).sum()
@@ -1514,6 +1684,21 @@ fn restart_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool) -> Result<()
 /// Set when the process is asked to stop (Ctrl+C), which ends the wait of `matchbox schedule`.
 static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the runtime has shut the schedulers down. A task fiber of a scheduler that something started
+/// afterwards (a reload that was running while the program ended) ends at its first wait.
+static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Writes a line of the scheduler's log (`scheduler.log`) at `level` (`information`, `warning`, `debug`...),
+/// as BoxLang's scheduler service does. A log that cannot be written never fails the scheduler.
+pub fn log_line(level: &str, text: &str) {
+    let _ = matchbox_utility::logger::write(text, level, "scheduler", false);
+}
+
+/// Tells the task fibers that the runtime ended, or (with `false`) that it starts.
+pub fn set_ended(ended: bool) {
+    ENDED.store(ended, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Asks the scheduler host to shut down and return. Safe to call from a signal handler thread.
 pub fn request_stop() {
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1576,6 +1761,10 @@ fn scheduler_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
         all.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
         all.push((name.clone(), core.clone()));
     });
+    if exists {
+        log_line("information", &format!("+ Replacing existing scheduler [{name}]"));
+    }
+    log_line("information", &format!("+ Registered scheduler [{name}]"));
     Ok(object(vm, SchedulerObject { core }))
 }
 
@@ -1650,6 +1839,12 @@ fn scheduler_lifecycle(vm: &mut dyn BxVM, args: &[BxValue], restart: bool) -> Re
 pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulernew".to_string(), NativeBif::positional(scheduler_new));
     bifs.insert("__bxschedulerbootpaths".to_string(), NativeBif::positional(boot_paths));
+    bifs.insert("__bxschedulerlog".to_string(), NativeBif::positional(log_bif));
+    bifs.insert("__bxschedulerwatchstart".to_string(), NativeBif::positional(watch_start));
+    bifs.insert("__bxschedulerwatching".to_string(), NativeBif::positional(watch_running));
+    bifs.insert("__bxschedulerwatchchanged".to_string(), NativeBif::positional(watch_changed));
+    bifs.insert("__bxschedulerwatchselfwrite".to_string(), NativeBif::positional(watch_self_write));
+    bifs.insert("__bxschedulerwatchstop".to_string(), NativeBif::positional(watch_stop));
     bifs.insert("__bxschedulerwait".to_string(), NativeBif::positional(driver_wait));
     bifs.insert("__bxschedulerbegin".to_string(), NativeBif::positional(driver_begin));
     bifs.insert("__bxschedulerend".to_string(), NativeBif::positional(driver_end));

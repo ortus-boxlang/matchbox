@@ -33,5 +33,5 @@ pub use policy::EvictionPolicy;
 pub use portable::PortableValue;
 pub use stats::CacheStats;
 pub use provider::{BoxCacheProvider, SetOutcome};
-pub use service::{CacheHandle, CacheService, DEFAULT_CACHE, Locked};
+pub use service::{CacheHandle, CacheService, DEFAULT_CACHE, Locked, is_builtin_cache};
 pub use store::{AnyStore, BlackHoleStore, ConcurrentStore, ObjectStore, StoreSettings, build_store};

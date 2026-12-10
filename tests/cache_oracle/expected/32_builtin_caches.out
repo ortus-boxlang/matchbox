@@ -1,0 +1,6 @@
+names = [bxCodeSnippets, bxHttpClients, bxRegex, bxSessions, default]
+default = defaultLastAccessTimeout=1800 defaultTimeout=3600 evictCount=1 evictionPolicy=LRU freeMemoryPercentageThreshold=0 maxObjects=1000 objectStore=ConcurrentStore reapFrequency=120 resetTimeoutOnAccess=false useLastAccessTimeouts=true 
+bxSessions = defaultLastAccessTimeout=1800 defaultTimeout=3600 evictCount=1 evictionPolicy=LRU freeMemoryPercentageThreshold=0 maxObjects=100000 objectStore=ConcurrentStore reapFrequency=120 resetTimeoutOnAccess=true useLastAccessTimeouts=false 
+bxHttpClients = defaultLastAccessTimeout=30 defaultTimeout=60 evictCount=1 evictionPolicy=LRU freeMemoryPercentageThreshold=0 maxObjects=1000 objectStore=ConcurrentStore reapFrequency=120 resetTimeoutOnAccess=false useLastAccessTimeouts=true 
+bxCodeSnippets = defaultLastAccessTimeout=1800 defaultTimeout=3600 evictCount=1 evictionPolicy=LRU freeMemoryPercentageThreshold=0 maxObjects=10000 objectStore=ConcurrentSoftReferenceStore reapFrequency=120 resetTimeoutOnAccess=false useLastAccessTimeouts=true 
+bxRegex = defaultLastAccessTimeout=1800 defaultTimeout=3600 evictCount=1 evictionPolicy=LRU freeMemoryPercentageThreshold=0 maxObjects=500 objectStore=ConcurrentSoftReferenceStore reapFrequency=120 resetTimeoutOnAccess=false useLastAccessTimeouts=true 

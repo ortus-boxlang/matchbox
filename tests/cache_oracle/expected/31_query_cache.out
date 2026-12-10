@@ -1,0 +1,22 @@
+first rows = 2
+keys after first = [q31a] size=1
+first cached = false
+stats after first = hits=0 misses=2
+second rows (cached) = 2
+second cached = true
+second cacheKey = q31a
+second cacheProvider = default
+stats after second = hits=1 misses=2
+entry timeout = 60
+entry timeouts = 120 30
+default timeouts = 3600 1800
+key, integer value = BL_QUERY_-190210031633238962745
+key, string value = BL_QUERY_1440655060129238962745
+key, no values = BL_QUERY_-16320662921238962745
+key, positional = BL_QUERY_14378466041121238962745
+default keys are in the cache = [BL_QUERY_-16320662921238962745, BL_QUERY_-190210031633238962745, BL_QUERY_14378466041121238962745, BL_QUERY_1440655060129238962745]
+after negative timeout = false
+after systemCacheClear query = [keepme, q31b, q31c]
+in the named cache = [q31p] not in default=true
+hit in the named cache = 3 true qc31cache
+unknown cacheProvider = Application

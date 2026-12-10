@@ -2245,6 +2245,7 @@ dependencies = [
  "matchbox_utility",
  "md-5",
  "mysql",
+ "notify",
  "postcard",
  "postgres",
  "r2d2",

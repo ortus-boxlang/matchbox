@@ -1503,8 +1503,13 @@ function __bxSchedulerLoad(className, name = "", force = false) {
  * file, then starts every registered scheduler.
  */
 function __bxSchedulerBoot() {
+    var began = getTickCount();
+    __bxSchedulerLog("information", "+ Starting up Scheduler Service...");
     for (var path in __bxSchedulerBootPaths()) {
         __bxSchedulerLoad(__bxLoadClassFile(path), "", true);
+    }
+    if (fileExists(__bxSchedulerTasksFile())) {
+        __bxSchedulerLog("information", "+ Loading persisted schedule tasks from [" & __bxSchedulerTasksFile() & "]");
     }
     for (var record in __bxScheduleRead()) {
         if (isStruct(record)) {
@@ -1514,14 +1519,68 @@ function __bxSchedulerBoot() {
     for (var name in schedulerList()) {
         schedulerGet(name).startup();
     }
+    if (__bxSchedulerWatchStart()) {
+        __bxSchedulerLog("information", "+ Scheduler Service tasks.json reload-on-change watcher started for [" & __bxSchedulerTasksFile() & "]");
+        __bxSchedulerSpawn(__bxSchedulerWatchLoop, {});
+    }
+    __bxSchedulerLog("information", "+ Scheduler Service started in [" & (getTickCount() - began) & "] ms");
 }
 
 /**
- * What the scheduler service runs when the runtime ends: shuts down every registered scheduler.
+ * What the scheduler service runs when the runtime ends: stops watching the tasks file and shuts down
+ * every registered scheduler.
  */
 function __bxSchedulerShutdownAll(force) {
+    __bxSchedulerWatchStop();
     for (var name in schedulerList()) {
         schedulerShutdown(name, force);
+    }
+    __bxSchedulerLog("information", "+ Scheduler Service shutdown");
+}
+
+/**
+ * Notices changes of the tasks file made outside the service (`scheduler.reloadOnChange`) and reloads
+ * the schedulers they affect. Ends when the watcher stops.
+ */
+function __bxSchedulerWatchLoop(unused) {
+    while (__bxSchedulerWatching()) {
+        sleep(250);
+        if (__bxSchedulerWatching() && __bxSchedulerWatchChanged()) {
+            __bxSchedulerReloadFromFile();
+        }
+    }
+}
+
+/**
+ * Reloads the schedulers of the tasks file after it changed: the schedulers loaded from it so far and
+ * the ones the file names now. A file that cannot be read keeps the tasks in memory and is reported.
+ */
+function __bxSchedulerReloadFromFile() {
+    var names = {};
+    if (structKeyExists(server, "__bxScheduleLoaded")) {
+        for (var loaded in structKeyArray(server.__bxScheduleLoaded)) {
+            names[loaded] = true;
+        }
+    }
+    var records = [];
+    try {
+        records = __bxScheduleRead();
+    } catch (any e) {
+        __bxSchedulerLog("error", "The tasks file changed but cannot be read, the tasks in memory are kept: " & e.message);
+        return;
+    }
+    for (var record in records) {
+        if (isStruct(record)) {
+            names[record.scheduler ?: "bxschedule"] = true;
+        }
+    }
+    __bxSchedulerLog("information", "+ tasks.json changed externally " & chr(8212) & " reloading affected schedulers...");
+    for (var name in structKeyArray(names)) {
+        try {
+            __bxScheduleReload(name);
+        } catch (any e) {
+            __bxSchedulerLog("error", "Failed to reload scheduler [" & name & "] on tasks.json change: " & e.message);
+        }
     }
 }
 
@@ -1964,6 +2023,7 @@ function __bxScheduleWrite(records) {
         }
     }
     directoryCreate(getDirectoryFromPath(path), true, true);
+    __bxSchedulerWatchSelfWrite();
     fileWrite(path, serializeJSON(records));
 }
 
@@ -2055,14 +2115,23 @@ function __bxScheduleLoad(schedulerName) {
  * Shuts a scheduler down, unregisters it and registers the tasks of the tasks file again, which brings the scheduler back when there are any.
  */
 function __bxScheduleReload(schedulerName) {
+    if (!structKeyExists(server, "__bxScheduleLoaded")) {
+        server.__bxScheduleLoaded = {};
+    }
+    server.__bxScheduleLoaded[schedulerName] = true;
+    __bxSchedulerLog("information", "+ Reloading scheduler [" & schedulerName & "] from disk...");
     if (__bxScheduleHasScheduler(schedulerName)) {
         schedulerShutdown(schedulerName, true);
         __bxSchedulerRemove(schedulerName);
     }
     __bxScheduleRegisterRecords(schedulerName);
+    if (!fileExists(__bxSchedulerTasksFile())) {
+        __bxSchedulerLog("information", "+ No tasks.json found " & chr(8212) & " scheduler [" & schedulerName & "] will start empty after reload");
+    }
     if (__bxScheduleHasScheduler(schedulerName)) {
         schedulerGet(schedulerName).startup();
     }
+    __bxSchedulerLog("information", "+ Scheduler [" & schedulerName & "] reloaded from disk");
 }
 
 /**
@@ -2078,8 +2147,9 @@ function __bxScheduleRegisterRecords(schedulerName) {
             if (record.paused ?: false) {
                 __bxScheduleTask(schedulerGet(schedulerName), record.task).disable();
             }
+            __bxSchedulerLog("information", "  + Loaded persisted task [" & record.task & "]");
         } catch (any e) {
-            writeLog(text = "Could not load task [" & (record.task ?: "") & "] from the tasks file: " & e.message, type = "warning", log = "scheduler");
+            __bxSchedulerLog("warning", "Could not load task [" & (record.task ?: "") & "] from the tasks file: " & e.message);
         }
     }
 }

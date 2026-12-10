@@ -285,8 +285,13 @@ fn new_vm() -> VM {
 fn main() -> Result<()> {
     // Load ~/.matchbox.env and ./.env, set up the MatchBox home, config and logs.
     #[cfg(not(target_family = "wasm"))]
-    if let Err(e) = matchbox_utility::bootstrap::bootstrap(None, None) {
-        eprintln!("[matchbox] runtime home setup failed: {e}");
+    match matchbox_utility::bootstrap::bootstrap(None, None) {
+        // The services (caches, scheduler) read their settings from the layered configuration.
+        Ok(runtime) => {
+            matchbox_vm::services::configure(&matchbox_vm::services::ServiceConfig { raw: &runtime.config.raw, home: &runtime.home })
+                .map_err(anyhow::Error::msg)?;
+        }
+        Err(e) => eprintln!("[matchbox] runtime home setup failed: {e}"),
     }
 
     // Keep the OS default Ctrl+C action: VM polling cannot interrupt blocked native calls.
