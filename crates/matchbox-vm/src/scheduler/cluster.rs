@@ -91,15 +91,46 @@ impl Default for ClusterConfig {
     }
 }
 
+/// The name of this machine, as the cluster records it: `HOSTNAME`, then `/etc/hostname`, and
+/// `localhost` when neither says. Read once.
+pub fn local_hostname() -> &'static str {
+    static HOSTNAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOSTNAME.get_or_init(|| {
+        std::env::var("HOSTNAME")
+            .ok()
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty())
+            .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()))
+            .unwrap_or_else(|| "localhost".to_string())
+    })
+}
+
+/// The address this machine's name resolves to, an IPv4 one when there is one, and `127.0.0.1` when
+/// the name does not resolve. Read once.
+pub fn local_ip() -> &'static str {
+    static IP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IP.get_or_init(|| {
+        use std::net::ToSocketAddrs;
+        let addresses: Vec<std::net::SocketAddr> = (local_hostname(), 0).to_socket_addrs().map(Iterator::collect).unwrap_or_default();
+        addresses
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addresses.first())
+            .map_or_else(|| "127.0.0.1".to_string(), |a| a.ip().to_string())
+    })
+}
+
 /// The node id used when none is configured: the host name and the process id, which is unique per
 /// process.
+///
+/// # Examples
+///
+/// ```
+/// use matchbox_vm::scheduler::cluster::{default_node_id, local_hostname};
+/// assert_eq!(default_node_id(), format!("{}-{}", local_hostname(), std::process::id()));
+/// ```
 pub fn default_node_id() -> String {
-    let host = std::env::var("HOSTNAME")
-        .ok()
-        .filter(|h| !h.trim().is_empty())
-        .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()))
-        .unwrap_or_else(|| "node".to_string());
-    format!("{host}-{}", std::process::id())
+    format!("{}-{}", local_hostname(), std::process::id())
 }
 
 impl ClusterConfig {
@@ -385,6 +416,12 @@ mod tests {
 
     fn config() -> ClusterConfig {
         ClusterConfig { enabled: true, node_id: "a".into(), ..ClusterConfig::default() }
+    }
+
+    #[test]
+    fn the_machine_has_a_name_and_an_address() {
+        assert!(!local_hostname().is_empty());
+        assert!(local_ip().parse::<std::net::IpAddr>().is_ok(), "{}", local_ip());
     }
 
     #[test]

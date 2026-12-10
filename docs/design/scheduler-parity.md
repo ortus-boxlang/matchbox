@@ -167,6 +167,10 @@ The compiler turns `bx:schedule` into a call of the prelude function `__bxSchedu
 
 `scheduler/cluster.rs` gained `ClusterMode`, the balanced pushback by rank (`balanced_pushback_millis`) and the node keys. The node fiber (`__bxClusterNodeLoop`, in the prelude) starts when the startup probe of a clustered scheduler succeeds (`__bxClusterJoin`), samples `__bxSchedulerRunningTotal()` every second into a 60 second window, writes the node record and the member list every heartbeat, and ends when `__bxClusterActive()` says no clustered scheduler runs. `__bxClusterDelay` gives the wait before a claim. Not ported: `sweepPeerRuns` (reporting the runs of vanished peers), hostname and IP.
 
+## Node identity
+
+`cluster::local_hostname()` and `cluster::local_ip()` (read once, standard library only) follow BoxLang's `NetworkUtil`: the host's name and the address it resolves to, `localhost` and `127.0.0.1` when they cannot be read. The node record and the claim records carry them (`__bxClusterSettings` and `claim_info` hand them to the prelude).
+
 ## S16: credentials
 
 `bx:schedule` keeps the credentials of a task in the tasks file as BoxLang does: `bxsecret:` and `encrypt( value, seed, "AES", "Base64" )`. The seed is `security.secretSeed`, else the key in `config/.seed` of the MatchBox home (`generateSecretKey`, mode 0600), read through `__bxSchedulerSecurity()`. `__bxScheduleRead` decrypts every `bxsecret:` value, `__bxScheduleWrite` encrypts the credential keys again, and `__bxSchedulePersist` writes BoxLang's record shape. Same seed, same ciphertext as BoxLang (oracle case 09). `date_time_add` saturates, which a task with `interval="once"` needs.
