@@ -151,9 +151,9 @@ impl<V: Clone + Persist> CacheService<V> {
     ///
     /// # Errors
     ///
-    /// `Cache [name] does not exist.` when there is none.
+    /// `Cache [name] does not exist. Valid caches are: [..]` when there is none.
     pub fn get_cache(&self, name: &str) -> Result<CacheHandle<V>, String> {
-        self.find(name).ok_or_else(|| format!("Cache [{name}] does not exist."))
+        self.find(name).ok_or_else(|| format!("Cache [{name}] does not exist. Valid caches are: [{}]", self.registered_caches().join(", ")))
     }
 
     /// The `default` cache.
@@ -167,7 +167,7 @@ impl<V: Clone + Persist> CacheService<V> {
     ///
     /// # Errors
     ///
-    /// `Cache [name] already exists.`, `No cache provider with the name [x] is registered.`, a
+    /// `Cache [name] already exists.`, `No cache provider with the name [x] is registered. Available providers are: [..]`, a
     /// config cast error, or the provider's creation error.
     pub fn create_cache(
         &mut self,
@@ -180,7 +180,7 @@ impl<V: Clone + Persist> CacheService<V> {
             return Err(format!("Cache [{name}] already exists."));
         }
         if !self.has_provider(provider) {
-            return Err(format!("No cache provider with the name [{provider}] is registered."));
+            return Err(format!("No cache provider with the name [{provider}] is registered. Available providers are: [{}]", self.registered_providers().join(", ")));
         }
         let config = CacheConfig::process(properties).map_err(|e| e.0)?;
         let cache = BoxCacheProvider::new(name, config, self.free_memory_percent, now)?;
@@ -326,9 +326,12 @@ mod tests {
         assert_eq!(svc.create_default_cache("svc_three", t()).unwrap().locked().config().int("maxObjects"), Some(1000));
         assert_eq!(
             svc.create_cache("svc_bad", "NoSuchProvider", &[], t()).err().unwrap(),
-            "No cache provider with the name [NoSuchProvider] is registered."
+            "No cache provider with the name [NoSuchProvider] is registered. Available providers are: [BoxCacheProvider]"
         );
-        assert_eq!(svc.get_cache("svc_never").err().unwrap(), "Cache [svc_never] does not exist.");
+        assert_eq!(
+            svc.get_cache("svc_never").err().unwrap(),
+            "Cache [svc_never] does not exist. Valid caches are: [default, bxSessions, bxHttpClients, bxCodeSnippets, bxRegex, svc_one, svc_three]"
+        );
     }
 
     #[test]
