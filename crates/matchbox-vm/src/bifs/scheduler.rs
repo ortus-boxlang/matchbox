@@ -1704,9 +1704,14 @@ pub fn request_stop() {
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Whether [`request_stop`] was called, for a host that waits for the process to stop.
+pub fn stop_requested() -> bool {
+    STOP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// `__bxSchedulerStopped()`: whether [`request_stop`] was called.
 fn scheduler_stopped(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    Ok(BxValue::new_bool(STOP.load(std::sync::atomic::Ordering::SeqCst)))
+    Ok(BxValue::new_bool(stop_requested()))
 }
 
 /// `__bxSchedulerClass( scheduler, instance )`: makes `instance` the class of `scheduler`. The

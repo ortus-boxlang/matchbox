@@ -344,13 +344,21 @@ fn main() -> Result<()> {
         }
         None => None,
     };
-    match vm.interpret(chunk) {
+    // The services (the caches among them) start with the program and end with it, as in the command line.
+    #[cfg(not(target_family = "wasm"))]
+    matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
+    let ran = vm.interpret(chunk);
+    #[cfg(not(target_family = "wasm"))]
+    let ended = matchbox_vm::services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
+    match ran {
         Ok(_val) => {
             #[cfg(target_os = "wasi")]
             if let Some(loaded) = loaded {
                 loaded.unload(&mut vm)?;
             }
             // println!("Result: {}", val);
+            #[cfg(not(target_family = "wasm"))]
+            ended?;
             Ok(())
         }
         Err(e) => {

@@ -44,12 +44,19 @@ impl SchedulerHost {
     pub(crate) fn stop(mut self) {
         matchbox_vm::bifs::scheduler::request_stop();
         if let Some(thread) = self.thread.take() {
+            // The thread parks until the server stops when it has nothing to run.
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
 }
 
-/// The scheduler thread: configures the services, starts them, and runs the VM until the server stops.
+/// The scheduler thread: configures the services, starts them, and keeps them until the server stops.
+///
+/// The services end with the server and not before: they include the cache service, whose shutdown
+/// removes every cache, and the caches are shared by every worker VM of the server. So the thread
+/// never shuts them down on its own, not when it has no work and not when its VM fails; it waits for
+/// [`SchedulerHost::stop`] first.
 fn host_main() -> anyhow::Result<()> {
     let mut vm = VM::new();
     if let Some((raw, home)) = services::process_config() {
@@ -59,13 +66,17 @@ fn host_main() -> anyhow::Result<()> {
     let keep = vec!["__bxSchedulerBoot".to_string(), "__bxSchedulerShutdownAll".to_string()];
     services::set_boot_chunk(compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])?);
     services::start(&mut vm).map_err(anyhow::Error::msg)?;
-    // Nothing to run (no tasks, no schedulers, no watched file): the thread has no work to wait for.
-    if !matchbox_vm::bifs::scheduler::has_startup_work_or_watch() {
-        return services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
+    // With nothing to run (no tasks, no schedulers, no watched file) the VM has no work to wait for.
+    let ran = if matchbox_vm::bifs::scheduler::has_startup_work_or_watch() {
+        let ast = parser::parse(HOST_PROGRAM, Some("scheduler-service"))?;
+        let chunk = compile_with_treeshaking("scheduler-service", &ast, HOST_PROGRAM, Vec::new(), false, false, false, &[])?;
+        vm.interpret(chunk).map(|_| ())
+    } else {
+        Ok(())
+    };
+    while !matchbox_vm::bifs::scheduler::stop_requested() {
+        std::thread::park();
     }
-    let ast = parser::parse(HOST_PROGRAM, Some("scheduler-service"))?;
-    let chunk = compile_with_treeshaking("scheduler-service", &ast, HOST_PROGRAM, Vec::new(), false, false, false, &[])?;
-    let ran = vm.interpret(chunk).map(|_| ());
     let stopped = services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
     ran?;
     stopped
