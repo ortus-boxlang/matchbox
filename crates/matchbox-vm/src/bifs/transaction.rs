@@ -13,6 +13,8 @@
 
 use std::cell::RefCell;
 
+use crate::types::BxNativeObject;
+
 use crate::datasource::registry;
 use crate::datasource::traits::{DbConnection, QueryParam, QueryResult};
 use crate::types::{BxVM, BxValue};
@@ -27,7 +29,9 @@ const NOT_STARTED: &str = "Transaction not started; Please place this method cal
 
 /// A savepoint a script created.
 struct Savepoint {
-    /// The name as the script gave it, lower case, which is how names are compared.
+    /// The name as the script gave it.
+    name: String,
+    /// The name in lower case, which is how names are compared.
     key: String,
     /// The identifier used in SQL, generated so a script's name never reaches the statement.
     sql_name: String,
@@ -100,10 +104,10 @@ fn announce(vm: &mut dyn BxVM, state: &str, connection: bool, savepoint: Option<
         return Ok(());
     }
     let context = crate::datasource::events::context_object(vm);
-    let transaction = crate::datasource::events::context_object(vm);
+    let transaction = crate::datasource::events::native_value(vm, TransactionObject);
     let mut fields = vec![("context", context), ("transaction", transaction)];
     if state != "onTransactionBegin" {
-        let value = if connection { crate::datasource::events::context_object(vm) } else { BxValue::new_null() };
+        let value = if connection { crate::datasource::events::native_value(vm, ConnectionObject) } else { BxValue::new_null() };
         fields.push(("connection", value));
     }
     if let Some(name) = savepoint {
@@ -386,13 +390,15 @@ pub fn transaction_set_savepoint(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<
         // BoxLang's message really does carry the braces.
         return Err(database_error(vm, "Savepoint {} already exists, not creating again".to_string()));
     }
+    // Listeners see the savepoint before it exists, as in BoxLang.
+    announce(vm, "onTransactionSetSavepoint", holds_connection(), Some(Some(&name)))?;
     let on_connection = CURRENT.with(|current| current.borrow().as_ref().and_then(|tx| tx.pinned.as_ref()).is_some_and(|p| p.begun));
     let sql_name = CURRENT.with(|current| {
         let mut current = current.borrow_mut();
         let tx = current.as_mut().expect("a transaction is open");
         tx.next_savepoint += 1;
         let sql_name = format!("mb_savepoint_{}", tx.next_savepoint);
-        tx.savepoints.push(Savepoint { key, sql_name: sql_name.clone(), created: false });
+        tx.savepoints.push(Savepoint { name: name.clone(), key, sql_name: sql_name.clone(), created: false });
         sql_name
     });
     if on_connection {
@@ -400,7 +406,6 @@ pub fn transaction_set_savepoint(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<
         run(vm, &sql)?;
         mark_created(&sql_name);
     }
-    announce(vm, "onTransactionSetSavepoint", holds_connection(), Some(Some(&name)))?;
     Ok(BxValue::new_null())
 }
 
@@ -580,4 +585,114 @@ pub fn execute(sql: &str, params: &[QueryParam], timeout: Option<std::time::Dura
             _ => pinned.conn.execute(sql, params),
         }
     })
+}
+
+/// The JDBC constant of an isolation level.
+fn isolation_constant(level: &str) -> Option<f64> {
+    match level {
+        "read_uncommitted" => Some(1.0),
+        "read_committed" => Some(2.0),
+        "repeatable_read" => Some(4.0),
+        "serializable" => Some(8.0),
+        _ => None,
+    }
+}
+
+/// The `transaction` of the transaction events: BoxLang's `Transaction`. It reads and acts on the open
+/// transaction, so it holds no data of its own.
+#[derive(Debug)]
+struct TransactionObject;
+
+impl BxNativeObject for TransactionObject {
+    fn get_property(&self, _name: &str) -> BxValue {
+        BxValue::new_null()
+    }
+
+    fn set_property(&mut self, _name: &str, _value: BxValue) {}
+
+    /// `getDataSource()`, `getIsolationLevel()`, `getSavepoints()`, `getConnection()` and
+    /// `getBoxConnection()`, and `commit()`, `rollback( [savepoint] )`, `setSavepoint( name )` and
+    /// `releaseSavepoint( name )`, which do what the functions of the same name do.
+    ///
+    /// # Errors
+    ///
+    /// Fails like the function it calls, or for any other method. `getConnection()` fails with an
+    /// `Application` exception when the transaction has no datasource yet, as in BoxLang.
+    fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
+        match name.to_ascii_lowercase().as_str() {
+            "getdatasource" => {
+                let datasource = CURRENT.with(|current| current.borrow().as_ref().and_then(|tx| tx.datasource.clone()));
+                Ok(match datasource {
+                    Some(name) => crate::datasource::events::data_source_object(vm, &name),
+                    None => BxValue::new_null(),
+                })
+            }
+            "getisolationlevel" => {
+                let level = CURRENT.with(|current| current.borrow().as_ref().and_then(|tx| tx.isolation.clone()));
+                Ok(level.as_deref().and_then(isolation_constant).map_or_else(BxValue::new_null, BxValue::new_number))
+            }
+            "getsavepoints" => {
+                let names: Vec<String> = CURRENT.with(|current| current.borrow().as_ref().map(|tx| tx.savepoints.iter().map(|s| s.name.clone()).collect()).unwrap_or_default());
+                let id = vm.struct_new();
+                for name in names {
+                    let value = BxValue::new_ptr(vm.string_new(name.clone()));
+                    vm.struct_set(id, &name, value);
+                }
+                Ok(BxValue::new_ptr(id))
+            }
+            "getconnection" | "getboxconnection" => {
+                let (datasource, held) = CURRENT.with(|current| {
+                    let current = current.borrow();
+                    (current.as_ref().and_then(|tx| tx.datasource.clone()), current.as_ref().is_some_and(|tx| tx.pinned.is_some()))
+                });
+                let Some(datasource) = datasource else {
+                    let message = "Transaction does not have a set datasource; cannot acquire connection.";
+                    let _ = vm.raise_typed_exception("Application", message, "");
+                    return Err(message.to_string());
+                };
+                if !held {
+                    attach(vm, &datasource)?;
+                }
+                Ok(crate::datasource::events::native_value(vm, ConnectionObject))
+            }
+            "commit" => transaction_commit(vm, &[]),
+            "rollback" => transaction_rollback(vm, args),
+            "setsavepoint" => transaction_set_savepoint(vm, args),
+            "releasesavepoint" => transaction_release_savepoint(vm, args),
+            _ => Err(format!("The transaction has no method {name}")),
+        }
+    }
+}
+
+/// The `connection` of the transaction events: a small part of BoxLang's `BoxConnection`. There is no
+/// JDBC connection to hand over, so it answers the questions about the state of the transaction.
+#[derive(Debug)]
+struct ConnectionObject;
+
+impl BxNativeObject for ConnectionObject {
+    fn get_property(&self, _name: &str) -> BxValue {
+        BxValue::new_null()
+    }
+
+    fn set_property(&mut self, _name: &str, _value: BxValue) {}
+
+    /// `getAutoCommit()` (always false), `getTransactionIsolation()`, `getCatalog()` (null),
+    /// `isReadOnly()` (false), `isClosed()` (false), `commit()` and `rollback( [savepoint] )`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for any other method.
+    fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
+        match name.to_ascii_lowercase().as_str() {
+            "getautocommit" | "isreadonly" | "isclosed" => Ok(BxValue::new_bool(false)),
+            "getcatalog" => Ok(BxValue::new_null()),
+            "gettransactionisolation" => {
+                let level = CURRENT.with(|current| current.borrow().as_ref().and_then(|tx| tx.isolation.clone()));
+                Ok(BxValue::new_number(level.as_deref().and_then(isolation_constant).unwrap_or(2.0)))
+            }
+            "commit" => transaction_commit(vm, &[]),
+            "rollback" => transaction_rollback(vm, args),
+            _ => Err(format!("The connection has no method {name}")),
+        }
+    }
 }

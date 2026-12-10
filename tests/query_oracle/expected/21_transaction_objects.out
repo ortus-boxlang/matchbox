@@ -1,0 +1,15 @@
+begin getConnection = Application: Transaction does not have a set datasource; cannot acquire connection.
+begin datasource = null
+datasource = queryoracle
+isolation = 2
+autoCommit = false
+connection isolation = 2
+readOnly = false
+closed = false
+savepoints at set event = 
+savepoints = viaObject
+after release = 
+getConnection = false
+savepoints at set event = 
+savepoints in block = x
+count = 1
