@@ -68,6 +68,18 @@ jobs:
           cache-executables: true
           max-size: 2GiB
           pr-comment: false
+      # Windows and macOS: sccache caches every rustc call, in the GitHub cache. That includes the
+      # release builds the Native Fusion and plugin tests start in their own folders, which keep
+      # RUSTC_WRAPPER; without it each of those builds all dependencies from scratch.
+      - name: Set Up sccache (Windows, macOS)
+        if: matrix.os != 'ubuntu-latest'
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      - name: Use sccache (Windows, macOS)
+        if: matrix.os != 'ubuntu-latest'
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
       - name: Install wasm-bindgen-cli
         shell: bash
         run: |
@@ -122,6 +134,10 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
         run: cargo test
+      - name: sccache statistics
+        if: always() && matrix.os != 'ubuntu-latest'
+        shell: bash
+        run: sccache --show-stats
 
   live:
     name: Live databases
