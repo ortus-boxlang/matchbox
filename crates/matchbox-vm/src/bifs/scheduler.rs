@@ -48,6 +48,8 @@ struct Payload {
     next_due: Option<Instant>,
     /// When the run in progress started.
     run_started: Option<Instant>,
+    /// The fibers of the runs in progress that the task's loop started, to interrupt them.
+    fibers: Vec<usize>,
 }
 
 impl std::fmt::Debug for Payload {
@@ -1429,6 +1431,10 @@ fn finish_begin(vm: &mut dyn BxVM, core: &Shared, name: &str, job: usize, begin:
             vm.struct_set(job, "run", BxValue::new_bool(false));
         }
         Begin::Run { body, method, .. } => {
+            // The loop fiber runs the body: remember it, so a shutdown can interrupt the run.
+            if let (Some(handle), Ok(record)) = (vm.current_fiber_handle(), core.borrow_mut().record_mut(name)) {
+                record.payload.fibers.push(handle);
+            }
             vm.struct_set(job, "run", BxValue::new_bool(true));
             match body {
                 Some(value) if vm.instance_class_name(value).is_ok() => {
@@ -1608,6 +1614,9 @@ fn driver_spawn(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
 /// a tick. A body that neither completed nor failed was aborted.
 fn driver_end(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let Some((core, name)) = find_task(vm, args, true)? else { return Ok(BxValue::new_null()) };
+    if let (Some(handle), Ok(record)) = (vm.current_fiber_handle(), core.borrow_mut().record_mut(&name)) {
+        record.payload.fibers.retain(|h| *h != handle);
+    }
     let flag = |i: usize| args.get(i).is_some_and(|v| v.is_bool() && v.as_bool());
     let outcome = if flag(3) { RunOutcome::Success } else if flag(4) { RunOutcome::Failure } else { RunOutcome::Abort };
     let result = args.get(5).copied().unwrap_or_else(BxValue::new_null);
@@ -1622,12 +1631,30 @@ fn driver_end(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     Ok(BxValue::new_null())
 }
 
+/// Interrupts the runs in progress of `core` that the task loops started: a run that waits (`sleep`) wakes and
+/// raises `sleep interrupted`, so its `catch` and `finally` run and its failure is recorded; a run that does not
+/// wait is not stopped. Returns how many runs were interrupted.
+fn interrupt_runs(vm: &mut dyn BxVM, core: &Shared) -> usize {
+    let handles: Vec<usize> = {
+        let scheduler = core.borrow();
+        scheduler.registered_tasks().iter().filter_map(|n| scheduler.record(n).ok()).flat_map(|r| r.payload.fibers.clone()).collect()
+    };
+    handles.into_iter().filter(|h| vm.interrupt_fiber(*h, "sleep interrupted")).count()
+}
+
+/// `__bxSchedulerInterrupt( name, run )`: interrupts the runs in progress of the scheduler, for the drain that
+/// waited the grace period for them. Does nothing when the scheduler started again since.
+fn interrupt_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let Some(core) = draining(vm, args)? else { return Ok(BxValue::new_number(0.0)) };
+    Ok(BxValue::new_number(interrupt_runs(vm, &core) as f64))
+}
+
 /// Shuts a scheduler down, as BoxLang does: no new work from this moment, the scheduled ticks stop,
 /// and the runs in progress get `timeout` seconds (`shutdownGraceSeconds` when none is given) to
 /// finish, then `shutdownInterruptGraceSeconds` more. A forced shutdown waits for nothing. A call
 /// cannot wait for the runs, which are fibers that need the VM, so when there are runs in progress
 /// a fiber of the prelude waits and then completes the shutdown: `hasStarted()` stays true until it does.
-/// A run cannot be interrupted: after the grace it is left to finish and its outcome is not recorded.
+/// After the grace the runs are interrupted (see [`interrupt_runs`]); a run that does not wait is left to finish.
 fn shutdown_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool, timeout: Option<u64>) -> Result<(), String> {
     if !core.borrow_mut().begin_shutdown() {
         return Ok(());
@@ -1638,6 +1665,11 @@ fn shutdown_scheduler(vm: &mut dyn BxVM, core: &Shared, force: bool, timeout: Op
         scheduler.registered_tasks().iter().filter_map(|n| scheduler.record(n).ok()).map(|r| r.running).sum()
     };
     let drain = DRAIN.with(|d| d.borrow().clone());
+    // A forced shutdown interrupts the runs now and waits for nothing, as a pool's `shutdownNow` does.
+    if force && running > 0 {
+        let interrupted = interrupt_runs(vm, core);
+        log_line("warning", &format!("+ Scheduler [{}] forced shutdown: interrupted [{interrupted}] running task(s)", core.borrow().name()));
+    }
     let Some(drain) = drain.filter(|_| !force && running > 0) else {
         core.borrow_mut().complete_shutdown();
         return Ok(());
@@ -1866,6 +1898,7 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulernew".to_string(), NativeBif::positional(scheduler_new));
     bifs.insert("__bxschedulerbootpaths".to_string(), NativeBif::positional(boot_paths));
     bifs.insert("__bxschedulerlog".to_string(), NativeBif::positional(log_bif));
+    bifs.insert("__bxschedulerinterrupt".to_string(), NativeBif::positional(interrupt_bif));
     bifs.insert("__bxschedulerwatchstart".to_string(), NativeBif::positional(watch_start));
     bifs.insert("__bxschedulerwatching".to_string(), NativeBif::positional(watch_running));
     bifs.insert("__bxschedulerwatchchanged".to_string(), NativeBif::positional(watch_changed));

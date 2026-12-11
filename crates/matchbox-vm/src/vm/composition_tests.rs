@@ -67,6 +67,8 @@ fn fixture(left: BxValue, right: f64) -> VM {
         variables: VM::new_variables_scope(), future_id, wait_until: None,
         yield_requested: false, running: false, blocked_on_future: false,
         finished: false, priority: 0, root_stack: Vec::new(),
+        interrupt: None,
+        interrupt_armed: false,
     });
     vm.current_fiber_idx = Some(0);
     vm.composition_probe = Some(Probe::default());

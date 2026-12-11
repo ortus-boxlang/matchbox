@@ -1,0 +1,47 @@
+// A shutdown interrupts a run that is still waiting after the grace period: the sleep raises, so the body's
+// catch and finally run and the run is recorded as failed.
+state = { caught: "", finished: 0, cleanup: 0, failures: 0 };
+s = schedulerNew( "interrupt" );
+s.task( "waits" )
+    .call( function() {
+        try { sleep( 60000 ); state.finished++; }
+        catch ( any e ) { state.caught = e.message; }
+        finally { state.cleanup++; }
+    } )
+    .every( 10, "seconds" );
+s.startup();
+sleep( 100 );
+s.shutdown( false, 0 );
+sleep( 400 );
+assert( state.caught == "sleep interrupted" );
+assert( state.finished == 0 );
+assert( state.cleanup == 1 );
+assert( !s.hasStarted() );
+
+// A forced shutdown interrupts at once and waits for nothing.
+forced = { caught: "", cleanup: 0 };
+f = schedulerNew( "forcedInterrupt" );
+f.task( "waits" )
+    .call( function() {
+        try { sleep( 60000 ); }
+        catch ( any e ) { forced.caught = e.message; }
+        finally { forced.cleanup++; }
+    } )
+    .every( 10, "seconds" );
+f.startup();
+sleep( 100 );
+f.shutdown( true );
+assert( !f.hasStarted() );
+sleep( 300 );
+assert( forced.caught == "sleep interrupted" );
+assert( forced.cleanup == 1 );
+
+// A run that is not waiting is not stopped, and a run that ends on its own is not interrupted.
+quick = { runs: 0, caught: "" };
+q = schedulerNew( "quick" );
+q.task( "short" ).call( function() { sleep( 50 ); quick.runs++; } ).every( 10, "seconds" );
+q.startup();
+sleep( 300 );
+q.shutdown( false, 5 );
+assert( quick.runs == 1 );
+println( "interrupt OK" );
