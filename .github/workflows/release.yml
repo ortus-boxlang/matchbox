@@ -61,96 +61,9 @@ jobs:
           fi
 
   test:
-    name: Test - ${{ matrix.os }}
+    name: Test
     needs: version
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      # build.rs reads Git/date and writes generated files outside OUT_DIR.
-      KACHE_BUILD_SCRIPT_CACHE: "0"
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        id: rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown, wasm32-wasip1, wasm32-wasip2
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
-        with:
-          key: test
-          cache-bin: false
-          # Cache only dependencies, not workspace or incremental artifacts.
-          # On the Linux pilot Kache owns compiler artifacts instead.
-          cache-targets: ${{ matrix.os != 'ubuntu-latest' }}
-      - name: Cache Kache Store
-        if: matrix.os == 'ubuntu-latest'
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/kache
-          key: kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('**/Cargo.lock') }}-
-            kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
-      - name: Set Up Kache (Linux Pilot)
-        if: matrix.os == 'ubuntu-latest'
-        uses: kunobi-ninja/kache-action@b3491d5f4893a6513cb0162a72c735357f066569 # v1
-        with:
-          version: v1.0.0
-          github-cache: false
-          cache-dir: ${{ runner.temp }}/kache
-          cache-executables: true
-          max-size: 2GiB
-          pr-comment: false
-      - name: Install wasm-bindgen-cli
-        shell: bash
-        run: |
-          VERSION="0.2.114"
-          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
-            URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-unknown-linux-musl.tar.gz"
-            DIR="wasm-bindgen-$VERSION-x86_64-unknown-linux-musl"
-          elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
-            # Check architecture
-            ARCH=$(uname -m)
-            if [[ "$ARCH" == "arm64" ]]; then
-              URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-aarch64-apple-darwin.tar.gz"
-              DIR="wasm-bindgen-$VERSION-aarch64-apple-darwin"
-            else
-              URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-apple-darwin.tar.gz"
-              DIR="wasm-bindgen-$VERSION-x86_64-apple-darwin"
-            fi
-          elif [[ "${{ matrix.os }}" == "windows-latest" ]]; then
-            URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-pc-windows-msvc.tar.gz"
-            DIR="wasm-bindgen-$VERSION-x86_64-pc-windows-msvc"
-          fi
-          
-          echo "Downloading wasm-bindgen from $URL"
-          curl -L "$URL" | tar -xz
-          echo "$(pwd)/$DIR" >> $GITHUB_PATH
-      - name: Setup Firefox
-        if: matrix.os == 'ubuntu-latest'
-        uses: browser-actions/setup-firefox@v1
-      - name: Install Browser Dependencies (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          # Ensure basic browser dependencies are met
-          sudo apt-get install -y libdbus-glib-1-2
-          # Use Playwright to install all system dependencies for Firefox
-          npx playwright install-deps firefox
-      - name: Build Web Runner Stub (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          mkdir -p stubs
-          cargo build --manifest-path crates/matchbox-runner/Cargo.toml --release --target wasm32-unknown-unknown --features js
-          cp target/wasm32-unknown-unknown/release/matchbox_runner.wasm stubs/runner_stub_wasm32-unknown-unknown.wasm
-          test -s stubs/runner_stub_wasm32-unknown-unknown.wasm
-      - name: Run Tests
-        run: cargo test
+    uses: ./.github/workflows/tests.yml
 
   build-stubs:
     name: Build Stubs - ${{ matrix.os }}
