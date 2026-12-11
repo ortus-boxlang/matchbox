@@ -3668,6 +3668,14 @@ impl VM {
                     "stringsort" => Some("stringsort".to_string()),
                      _ => None,
                  },
+                 GcObject::Array(_) if crate::bifs::set::is_set(id) && matches!(name.as_str(), "add" | "remove" | "addall" | "removeall" | "retainall") => match name.as_str() {
+                     // A set shares the array's storage but keeps its own operations.
+                     "add" => Some("arrayappend".to_string()),
+                     "remove" => Some("boxsetremove".to_string()),
+                     "addall" => Some("boxsetaddall".to_string()),
+                     "removeall" => Some("boxsetremoveall".to_string()),
+                     _ => Some("boxsetretainall".to_string()),
+                 },
                  GcObject::Array(_) => match name.as_str() {
                      "len" | "length" | "count" | "size" => Some("len".to_string()),
                      // The methods of BoxLang's Array class that are not BIFs.
