@@ -68,7 +68,7 @@ jobs:
   # The builds start alongside the tests; only build-image (it pushes the image) and publish
   # wait for the tests to pass.
   build-stubs:
-    name: Build Stubs - ${{ matrix.os }}
+    name: Build Stubs - ${{ matrix.tag }}
     needs: version
     runs-on: ${{ matrix.os }}
     env:
