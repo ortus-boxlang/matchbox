@@ -123,6 +123,8 @@ pub mod op {
     /// `op0` = slot of the collection a `for` loop walked. Puts a query back on its first row when the loop
     /// is left, by running out or by `break`. Does nothing for other collections.
     pub const ITER_END: u8 = 102;
+    /// Marks the struct on top of the stack, a fresh literal, as ordered: `[ "z": 1, "a": 2 ]`.
+    pub const MARK_ORDERED: u8 = 103;
 }
 
 pub fn opcode_name(op: u8) -> &'static str {
@@ -230,6 +232,7 @@ pub fn opcode_name(op: u8) -> &'static str {
         op::INDEX_REF => "INDEX_REF",
         op::INDEX_COLUMN => "INDEX_COLUMN",
         op::ITER_END => "ITER_END",
+        op::MARK_ORDERED => "MARK_ORDERED",
         _ => "UNKNOWN",
     }
 }

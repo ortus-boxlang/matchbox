@@ -1,0 +1,16 @@
+plain: z,a,m ordered=true count=3
+empty:  ordered=true count=0
+unquoted keys: z,a ordered=true count=2
+numbers: 3,1 ordered=true count=2
+nested: z,a ordered=true count=2
+values: a,b ordered=true count=2
+3 true
+{"z":1,"a":2}
+3 true
+true
+true true
+trailing comma: a,b ordered=true count=2
+string key with colon: a:b ordered=true count=1
+in call: q,b ordered=true count=2
+spread: a,b,c ordered=true count=3
+2 2 t 1
