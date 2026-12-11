@@ -596,7 +596,7 @@ fn collect_esp32_unsupported_features_in_expr(
                     );
                 }
             }
-            Literal::Struct(entries) => {
+            Literal::Struct(entries) | Literal::OrderedStruct(entries) => {
                 for (key, value) in entries {
                     collect_esp32_unsupported_features_in_expr(key, findings, embedded_web_enabled);
                     collect_esp32_unsupported_features_in_expr(

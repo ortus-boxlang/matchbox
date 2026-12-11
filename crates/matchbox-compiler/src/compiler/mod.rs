@@ -2171,6 +2171,11 @@ impl Compiler {
                     }
                     Ok(())
                 }
+                Literal::OrderedStruct(members) => {
+                    self.compile_expression(&Expression::new(ExpressionKind::Literal(Literal::Struct(members.clone())), expr.line))?;
+                    self.chunk.emit0(op::MARK_ORDERED, expr.line);
+                    Ok(())
+                }
                 Literal::Struct(members) => {
                     let has_spread = members
                         .iter()
@@ -4446,7 +4451,7 @@ impl DependencyTracker {
                         self.track_expression(item);
                     }
                 }
-                Literal::Struct(members) => {
+                Literal::Struct(members) | Literal::OrderedStruct(members) => {
                     for (k, v) in members {
                         self.track_expression(k);
                         self.track_expression(v);

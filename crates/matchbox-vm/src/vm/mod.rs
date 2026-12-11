@@ -6349,6 +6349,13 @@ impl VM {
                     let id = self.heap.alloc(GcObject::Array(result));
                     self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                 }
+                op::MARK_ORDERED => {
+                    if let Some(id) = self.fibers[fiber_idx].stack.last().and_then(|value| value.as_gc_id()) {
+                        if let GcObject::Struct(structure) = self.heap.get_mut(id) {
+                            structure.ordered = true;
+                        }
+                    }
+                }
                 op::STRUCT_SPREAD => {
                     let count = op0;
                     let mut resolved: Vec<(String, BxValue)> = Vec::new();
