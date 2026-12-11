@@ -612,8 +612,8 @@ fn a_task_that_is_still_waiting_when_the_program_ends_is_interrupted_after_the_g
         dir.join("cfg.json"),
         format!(
             "{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"schedulers\": [ \"{}\" ], \"shutdownGraceSeconds\": 1, \"shutdownInterruptGraceSeconds\": 2 }} }}",
-            dir.join("tasks.json").display(),
-            dir.join("Sleeper.bx").display()
+            json_path(&dir.join("tasks.json")),
+            json_path(&dir.join("Sleeper.bx"))
         ),
     )
     .unwrap();

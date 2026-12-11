@@ -231,7 +231,7 @@ fn cluster_node_dir(dir: &Path, node_id: &str, cache_name: &str, script: &str) -
         node_dir.join("boxlang.json"),
         format!(
             r#"{{ "cluster": {{ "enabled": true, "nodeId": "{node_id}", "cacheName": "{cache_name}", "heartbeatSeconds": 1 }}, "caches": {{ "bxcluster": {{ "provider": "BoxCacheProvider", "properties": {{ "objectStore": "FileSystemStore", "directory": "{}/cache" }} }} }} }}"#,
-            dir.display()
+            json_path(&dir)
         ),
     )
     .unwrap();

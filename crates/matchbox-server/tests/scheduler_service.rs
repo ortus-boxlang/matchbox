@@ -13,6 +13,11 @@ impl Drop for Server {
     }
 }
 
+/// `path` as the inside of a JSON string. A Windows path has backslashes, which JSON reads as escapes.
+fn json_path(path: &std::path::Path) -> String {
+    path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 /// Waits up to 30 seconds for `log` to contain `line`.
 fn wait_for_log(log: &std::path::Path, line: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -40,7 +45,7 @@ fn the_server_starts_the_persisted_tasks_and_shuts_them_down_with_it() {
     )
     .unwrap();
     let config = dir.path().join("cfg.json");
-    std::fs::write(&config, format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\" }} }}", tasks.display())).unwrap();
+    std::fs::write(&config, format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\" }} }}", json_path(&tasks))).unwrap();
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_matchbox_server"))
             .args(["--port", "0", "--host", "127.0.0.1", "--webroot"])
