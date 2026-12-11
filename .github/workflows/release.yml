@@ -107,7 +107,7 @@ jobs:
         # Plain apt-get: cache-apt-pkgs-action@latest stopped installing anything and cached an empty set.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf libc6-dev-arm64-cross libc6-dev-armhf-cross
 
       - name: Add i386 Architecture
         if: matrix.tag == 'linux-x86'
@@ -378,7 +378,7 @@ jobs:
         # Plain apt-get: cache-apt-pkgs-action@latest stopped installing anything and cached an empty set.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf libc6-dev-arm64-cross libc6-dev-armhf-cross
 
       - name: Add i386 Architecture
         if: matrix.target == 'i686-unknown-linux-gnu'
