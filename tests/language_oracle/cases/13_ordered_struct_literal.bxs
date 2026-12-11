@@ -1,0 +1,19 @@
+// [ "z": 1, a: 2 ] is an ordered struct and [:] an empty one; an array literal is unchanged.
+function show( label, s ){ println( label & ": " & ( isStruct( s ) ? s.keyList() & " ordered=" & structIsOrdered( s ) & " count=" & s.count() : "NOT A STRUCT" ) ); }
+show( "plain", [ "z":1, "a":2, "m":3 ] );
+show( "empty", [:] );
+show( "unquoted keys", [ z:1, a:2 ] );
+show( "numbers", [ 3:"c", 1:"a" ] );
+show( "nested", [ "x":[ "z":1, "a":2 ], "y":[1,2] ].x );
+show( "values", [ "a": 1 + 2, "b": "t" & "u" ] );
+x = [ "k1": [1,2,3], "k2": [ "inner": true ] ];
+println( x.k1.len() & " " & x.k2.inner );
+println( jsonSerialize( [ "z":1, "a":2 ] ) );
+a = [ 1, 2, 3 ]; println( a.len() & " " & isArray( a ) );
+b = [ "a" ]; println( isArray( b ) );
+println( isArray( [] ) & " " & isStruct( [:] ) );
+show( "trailing comma", [ "a":1, "b":2, ] );
+show( "string key with colon", [ "a:b":1 ] );
+show( "in call", ( function( s ){ return s; } )( [ "q":1, "b":2 ] ) );
+show( "spread", [ "a":1, ...{ b:2, c:3 } ] );
+println( [ 1, 2 ].len() & " " & [ "a:b", "c" ].len() & " " & [ true ? "t" : "f" ][ 1 ] & " " & [ [ "x":1 ] ][ 1 ].x );

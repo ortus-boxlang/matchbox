@@ -474,6 +474,11 @@ pub struct BxFiber {
     pub finished: bool,
     pub priority: u8,
     pub root_stack: Vec<BxValue>,
+    /// An interruption waiting for the fiber: the message of the exception it raises when it next resumes
+    /// from a wait, as a Java thread's `interrupt()` raises `InterruptedException` in a sleep.
+    pub interrupt: Option<String>,
+    /// Whether the fiber waits (or is about to) with an interruption pending, so it raises it when it resumes.
+    pub interrupt_armed: bool,
 }
 
 #[cfg(feature = "debugger")]
@@ -845,10 +850,31 @@ impl BxVM for VM {
 
     fn sleep(&mut self, ms: u64) {
         if let Some(idx) = self.current_fiber_idx {
-            let until = Instant::now() + Duration::from_millis(ms);
-            self.fibers[idx].wait_until = Some(until);
+            if self.fibers[idx].interrupt.is_some() {
+                // Interrupted before it slept: it does not wait, and raises the interruption when it resumes.
+                self.fibers[idx].interrupt_armed = true;
+                self.fibers[idx].wait_until = Some(Instant::now());
+            } else {
+                let until = Instant::now() + Duration::from_millis(ms);
+                self.fibers[idx].wait_until = Some(until);
+            }
             self.fibers[idx].yield_requested = true;
         }
+    }
+
+    fn current_fiber_handle(&self) -> Option<usize> {
+        self.current_fiber_idx.map(|idx| self.fibers[idx].future_id)
+    }
+
+    fn interrupt_fiber(&mut self, handle: usize, message: &str) -> bool {
+        let Some(fiber) = self.fibers.iter_mut().find(|f| f.future_id == handle && !f.finished) else { return false };
+        fiber.interrupt = Some(message.to_string());
+        // A fiber that waits now wakes and raises it; one that is running raises it at its next wait.
+        if fiber.wait_until.is_some() {
+            fiber.wait_until = Some(Instant::now());
+            fiber.interrupt_armed = true;
+        }
+        true
     }
 
     fn get_root_shape(&self) -> u32 {
@@ -2518,6 +2544,8 @@ impl VM {
             finished: false,
             priority,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.fibers.push(fiber);
@@ -3966,6 +3994,8 @@ impl VM {
             finished: false,
             priority: 0,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.main_future = Some(future_id);
@@ -4031,6 +4061,8 @@ impl VM {
             finished: false,
             priority: 0,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.fibers.push(fiber);
@@ -4198,6 +4230,8 @@ impl VM {
             finished: false,
             priority: 0,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.fibers.push(fiber);
@@ -4438,6 +4472,8 @@ impl VM {
             finished: false,
             priority,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.fibers.push(fiber);
@@ -4733,6 +4769,14 @@ impl VM {
         fiber_idx: usize,
         timeslice_end: Option<Instant>,
     ) -> Result<Option<BxValue>> {
+        // An interrupted fiber raises its interruption where it waited, so its `catch` and `finally` run.
+        if self.fibers[fiber_idx].interrupt_armed {
+            self.fibers[fiber_idx].interrupt_armed = false;
+            if let Some(message) = self.fibers[fiber_idx].interrupt.take() {
+                self.fibers[fiber_idx].wait_until = None;
+                self.throw_error(fiber_idx, &message)?;
+            }
+        }
         // Host-driven synchronous callbacks must honor sleep just like the main scheduler.
         if let Some(until) = self.fibers[fiber_idx].wait_until.take() {
             wait_until_instant(until);
@@ -5919,6 +5963,13 @@ impl VM {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                     } else if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
+                        // Zero to a negative power divides by zero, which BoxLang reports instead of returning infinity.
+                        if na == 0.0 && nb < 0.0 {
+                            flush_ip!();
+                            self.throw_error(fiber_idx, "Division by zero")?;
+                            frame_changed = true;
+                            continue 'quantum;
+                        }
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_number(na.powf(nb)));
@@ -6379,6 +6430,13 @@ impl VM {
                     }
                     let id = self.heap.alloc(GcObject::Array(result));
                     self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
+                }
+                op::MARK_ORDERED => {
+                    if let Some(id) = self.fibers[fiber_idx].stack.last().and_then(|value| value.as_gc_id()) {
+                        if let GcObject::Struct(structure) = self.heap.get_mut(id) {
+                            structure.ordered = true;
+                        }
+                    }
                 }
                 op::STRUCT_SPREAD => {
                     let count = op0;
@@ -8855,6 +8913,8 @@ impl VM {
             finished: false,
                         priority: 0,
                         root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
                     };
                     self.fibers.push(fiber);
                     let fiber_idx = self.fibers.len() - 1;
@@ -8989,6 +9049,8 @@ impl VM {
             finished: false,
             priority: 0,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
         self.fibers.push(fiber);
         let fiber_idx = self.fibers.len() - 1;

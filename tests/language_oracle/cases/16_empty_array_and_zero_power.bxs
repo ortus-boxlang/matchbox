@@ -1,0 +1,25 @@
+// first, last, shift, min, max and avg of an empty array, and zero to a negative power.
+function t( label, fn ){ try { r = fn(); println( label & " => returned [" & ( isNull( r ) ? "null" : ( isSimpleValue( r ) ? r : "complex" ) ) & "]" ); } catch( any e ){ println( label & " => THREW " & e.message ); } }
+t( "[].first()", ()=>[].first() );
+t( "[].last()", ()=>[].last() );
+t( "arrayFirst", ()=>arrayFirst( [] ) );
+t( "arrayLast", ()=>arrayLast( [] ) );
+t( "arrayFirst default", ()=>arrayFirst( [], "d" ) );
+t( "[].first('d')", ()=>[].first( "d" ) );
+t( "[].pop()", ()=>[].pop() );
+t( "[].shift()", ()=>[].shift() );
+t( "arrayShift default", ()=>arrayShift( [], "d" ) );
+t( "arrayMin []", ()=>arrayMin( [] ) );
+t( "arrayMax []", ()=>arrayMax( [] ) );
+t( "arrayAvg []", ()=>arrayAvg( [] ) );
+t( "arraySum []", ()=>arraySum( [] ) );
+t( "arrayAvg [2,4]", ()=>arrayAvg( [ 2, 4 ] ) );
+t( "arrayMin [3,1,2]", ()=>arrayMin( [ 3, 1, 2 ] ) );
+t( "arrayFirst [5,6]", ()=>arrayFirst( [ 5, 6 ] ) );
+t( "arrayLast [5,6]", ()=>arrayLast( [ 5, 6 ] ) );
+t( "structKeyArray({}).first()", ()=>structKeyArray( {} ).first() );
+t( "0 ^ -1", ()=>0 ^ -1 );
+t( "0.0 ^ -2", ()=>0.0 ^ -2 );
+t( "0 ^ 0", ()=>0 ^ 0 );
+t( "2 ^ -1", ()=>2 ^ -1 );
+t( "0 ^ 2", ()=>0 ^ 2 );

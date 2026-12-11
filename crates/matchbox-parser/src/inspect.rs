@@ -554,7 +554,7 @@ impl<'a> Export<'a> {
                 "BoxArrayLiteral",
                 json!({"values":values.iter().map(|value|self.expression(value)).collect::<Vec<_>>() }),
             ),
-            Literal::Struct(entries) => (
+            Literal::Struct(entries) | Literal::OrderedStruct(entries) => (
                 "BoxStructLiteral",
                 json!({"values":entries.iter().flat_map(|(key,value)|[self.expression(key),self.expression(value)]).collect::<Vec<_>>() }),
             ),

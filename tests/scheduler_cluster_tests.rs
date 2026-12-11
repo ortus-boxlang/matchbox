@@ -150,15 +150,15 @@ fn startup_needs_the_coordination_cache() {
 #[test]
 fn startup_needs_a_cache_that_returns_what_it_stores() {
     let dir = scratch("blackhole");
-    fs::write(dir.join("boxlang.json"), r#"{ "cluster": { "enabled": true, "cacheName": "void" } }"#).unwrap();
+    // The cache is declared in the configuration, as BoxLang needs it: the cluster service proves it when the runtime starts.
     fs::write(
-        dir.join("one.bxs"),
-        "cacheService().createCache( 'void', 'BoxCacheProvider', { objectStore: 'BlackHoleStore' } );\ns = schedulerNew( 'main' );\ns.task( 'report' ).call( function() {} ).every( 10, 'seconds' ).onOneServer();\ntry { s.startup(); println( 'started' ); } catch ( any e ) { println( e.message ); }\n",
+        dir.join("boxlang.json"),
+        r#"{ "cluster": { "enabled": true, "cacheName": "void" }, "caches": { "void": { "provider": "BoxCacheProvider", "properties": { "objectStore": "BlackHoleStore" } } } }"#,
     )
     .unwrap();
-    let out = matchbox().arg("one.bxs").current_dir(&dir).output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = startup_error(&dir, &[]);
     assert!(text.contains("The cluster coordination cache [void] did not return what was written to it."), "{text}");
+    assert!(!text.contains("started"), "the program must not run: {text}");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -206,7 +206,11 @@ fn balanced_nodes_publish_records_and_share_occurrences() {
 #[test]
 fn balanced_mode_needs_a_longer_period() {
     let dir = scratch("balanced-floor");
-    fs::write(dir.join("boxlang.json"), r#"{ "cluster": { "enabled": true, "cacheName": "x" }, "scheduler": { "clusterMode": "balanced" } }"#).unwrap();
+    fs::write(
+        dir.join("boxlang.json"),
+        r#"{ "cluster": { "enabled": true, "cacheName": "x" }, "scheduler": { "clusterMode": "balanced" }, "caches": { "x": { "provider": "BoxCacheProvider", "properties": {} } } }"#,
+    )
+    .unwrap();
     fs::write(
         dir.join("one.bxs"),
         "s = schedulerNew( 'main' );\ns.task( 'report' ).call( function() {} ).every( 6, 'seconds' ).onOneServer();\ntry { s.startup(); } catch ( any e ) { println( e.message ); }\n",
@@ -215,5 +219,84 @@ fn balanced_mode_needs_a_longer_period() {
     let out = matchbox().arg("one.bxs").current_dir(&dir).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("is clustered with a period of 6s, below the minimum of 8s for cluster mode [balanced]."), "{text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A node directory with a cluster config (a file store cache under `dir/cache`), `node_id` and the cache `cache_name`
+/// that the cluster coordinates through, and `script` as `node.bxs`.
+fn cluster_node_dir(dir: &Path, node_id: &str, cache_name: &str, script: &str) -> std::path::PathBuf {
+    let node_dir = dir.join(node_id);
+    fs::create_dir_all(&node_dir).unwrap();
+    fs::write(
+        node_dir.join("boxlang.json"),
+        format!(
+            r#"{{ "cluster": {{ "enabled": true, "nodeId": "{node_id}", "cacheName": "{cache_name}", "heartbeatSeconds": 1 }}, "caches": {{ "bxcluster": {{ "provider": "BoxCacheProvider", "properties": {{ "objectStore": "FileSystemStore", "directory": "{}/cache" }} }} }} }}"#,
+            json_path(&dir)
+        ),
+    )
+    .unwrap();
+    fs::write(node_dir.join("node.bxs"), script).unwrap();
+    node_dir
+}
+
+/// Runs `node.bxs` of `node_dir` and returns what it printed and whether it succeeded.
+fn run_node(node_dir: &Path) -> (String, bool) {
+    let out = matchbox().arg("node.bxs").current_dir(node_dir).output().unwrap();
+    (format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), out.status.success())
+}
+
+#[test]
+fn the_cluster_service_publishes_the_node_while_the_program_runs_and_withdraws_it_at_the_end() {
+    let dir = scratch("service");
+    let node_dir = cluster_node_dir(
+        &dir,
+        "solo",
+        "bxcluster",
+        "sleep( 2500 );\ns = __bxClusterSettings();\nprintln( \"node \" & cache( \"bxcluster\" ).get( s.nodeKeyPrefix & s.node ).isPresent() );\n",
+    );
+    let (text, ok) = run_node(&node_dir);
+    assert!(ok, "{text}");
+    assert_eq!(text.trim(), "node true", "no scheduler runs, the service alone keeps the node: {text}");
+    // After the program ended the node withdrew its record.
+    let left: Vec<String> = fs::read_dir(dir.join("cache"))
+        .map(|entries| entries.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .unwrap_or_default();
+    assert!(!left.iter().any(|name| name.contains("node") && name.contains("solo")), "the node record is withdrawn: {left:?}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_missing_coordination_cache_fails_at_startup_before_the_program_runs() {
+    let dir = scratch("nocache");
+    let node_dir = cluster_node_dir(&dir, "solo", "nowhere", "println( \"ran\" );\n");
+    let (text, ok) = run_node(&node_dir);
+    assert!(!ok, "{text}");
+    assert!(text.contains("The cluster coordination cache [nowhere] does not exist"), "{text}");
+    assert!(!text.contains("ran"), "the program must not run: {text}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn applications_still_running_end_before_the_cache_service() {
+    let dir = scratch("apps");
+    fs::write(dir.join("boxlang.json"), "{}").unwrap();
+    fs::write(
+        dir.join("node.bxs"),
+        r#"
+function listen( state, fn ) { boxRegisterInterceptor( fn, state ); }
+listen( "afterCacheRemoval", ( data ) => { println( "removed " & data.cacheName ); } );
+listen( "beforeCacheServiceShutdown", ( data ) => { println( "service shutdown" ); } );
+__bxCacheApplicationStart( "demo", { c: { provider: "BoxCacheProvider", properties: {} } } );
+println( "body" );
+"#,
+    )
+    .unwrap();
+    let (text, ok) = run_node(&dir);
+    assert!(ok, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let removed = lines.iter().position(|l| l.starts_with("removed demo:c")).unwrap_or(usize::MAX);
+    let service = lines.iter().position(|l| *l == "service shutdown").unwrap_or(usize::MAX);
+    assert!(lines.first() == Some(&"body"), "{text}");
+    assert!(removed < service, "the application ends first: {text}");
     let _ = fs::remove_dir_all(dir);
 }

@@ -1,7 +1,11 @@
 name: Tests
 
 # The test suite on Linux, macOS and Windows, and the live database tests. Runs on every pull
-# request, and the release workflow calls it before it builds a snapshot or a release.
+# request. The release workflow calls it twice: Linux, macOS and the live databases gate the
+# release; Windows runs alongside and gates nothing.
+#
+# The suite runs under cargo-nextest (config in .config/nextest.toml): every test is its own process
+# and tests from all test binaries run at once. Locally: cargo nextest run, or cargo test.
 #
 # Live databases: locally, set MATCHBOX_TEST_<ENGINE> (POSTGRESQL, MYSQL, MARIADB, MSSQL) to
 # host,port,database,user,password and run
@@ -11,15 +15,25 @@ on:
   pull_request:
     branches: [develop, main]
   workflow_call:
+    inputs:
+      os:
+        description: Runners for the test suite, as a JSON array.
+        type: string
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      skip_live:
+        description: Skip the live database tests.
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
   contents: read
 
 # A new push to a pull request cancels its older run. A call from the release workflow runs
-# under the caller's event, so it gets a group of its own and is never cancelled from here.
+# under the caller's event, so it gets a group of its own and is never cancelled from here; the
+# runner list is in the group so that the release workflow's two calls do not wait on each other.
 concurrency:
-  group: tests-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: tests-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}-${{ inputs.os }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -27,15 +41,28 @@ jobs:
     name: Test - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      # Windows builds on a Dev Drive mounted at .devdrive (see "Set Up Dev Drive" below).
+      CARGO_TARGET_DIR: ${{ github.workspace }}/${{ matrix.os == 'windows-latest' && '.devdrive/target' || 'target' }}
       # build.rs reads Git/date and writes generated files outside OUT_DIR.
       KACHE_BUILD_SCRIPT_CACHE: "0"
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Pull requests and manual runs get all three; inputs.os is empty for them.
+        os: ${{ fromJSON(inputs.os || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
+      # A ReFS Dev Drive for the build output: Windows Defender scans it far less than the system
+      # drive, and Rust builds write many small files. It is mounted inside the workspace, after the
+      # checkout (which would try to wipe it), and before the cache restores into it.
+      - name: Set Up Dev Drive (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: samypr100/setup-dev-drive@cf663fdf88945e3faaa980ec525b5bc2350fbf9d # v3
+        with:
+          drive-size: 40GB
+          drive-format: ReFS
+          mount-path: ${{ github.workspace }}/.devdrive
+          trusted-dev-drive: true
       - name: Install Rust
         id: rust
         uses: dtolnay/rust-toolchain@stable
@@ -46,6 +73,7 @@ jobs:
         with:
           key: test
           cache-bin: false
+          workspaces: ${{ matrix.os == 'windows-latest' && '. -> .devdrive/target' || '. -> target' }}
           # Cache only dependencies, not workspace or incremental artifacts.
           # On the Linux pilot Kache owns compiler artifacts instead.
           cache-targets: ${{ matrix.os != 'ubuntu-latest' }}
@@ -123,6 +151,10 @@ jobs:
           cargo build --manifest-path crates/matchbox-runner/Cargo.toml --release --target wasm32-unknown-unknown --features js
           cp target/wasm32-unknown-unknown/release/matchbox_runner.wasm stubs/runner_stub_wasm32-unknown-unknown.wasm
           test -s stubs/runner_stub_wasm32-unknown-unknown.wasm
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cargo-nextest
       - name: Run Tests
         env:
           # Line numbers in backtraces without full debug info: faster compiles and links.
@@ -133,7 +165,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
-        run: cargo test
+        run: cargo nextest run --profile ci
       - name: sccache statistics
         if: always() && matrix.os != 'ubuntu-latest'
         shell: bash
@@ -141,6 +173,8 @@ jobs:
 
   live:
     name: Live databases
+    # inputs.skip_live is empty for pull requests and manual runs, so they run it.
+    if: ${{ !inputs.skip_live }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:

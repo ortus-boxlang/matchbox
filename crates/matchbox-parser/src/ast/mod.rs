@@ -318,6 +318,8 @@ pub enum Literal {
     Null,
     Array(Vec<Expression>),
     Struct(Vec<(Expression, Expression)>),
+    /// `[ "z": 1, a: 2 ]`: a struct that keeps its keys in the order they were written, as `structNew( "ordered" )` does.
+    OrderedStruct(Vec<(Expression, Expression)>),
     Function {
         params: Vec<FunctionParam>,
         body: FunctionBody,

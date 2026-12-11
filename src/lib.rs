@@ -237,7 +237,7 @@ pub fn load_class_file_bif(
 ///
 /// Fails when the code does not compile.
 fn scheduler_boot_chunk() -> Result<Chunk> {
-    let keep = vec!["__bxSchedulerBoot".to_string(), "__bxSchedulerShutdownAll".to_string()];
+    let keep = matchbox_vm::services::SCRIPT_ROOTS.iter().map(|root| (*root).to_string()).collect();
     matchbox_compiler::compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])
 }
 
@@ -596,7 +596,7 @@ fn collect_esp32_unsupported_features_in_expr(
                     );
                 }
             }
-            Literal::Struct(entries) => {
+            Literal::Struct(entries) | Literal::OrderedStruct(entries) => {
                 for (key, value) in entries {
                     collect_esp32_unsupported_features_in_expr(key, findings, embedded_web_enabled);
                     collect_esp32_unsupported_features_in_expr(
