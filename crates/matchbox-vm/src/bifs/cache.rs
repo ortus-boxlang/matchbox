@@ -90,10 +90,23 @@ pub fn set_configured_caches(config: &serde_json::Value) -> Result<(), String> {
 /// A cache service with the default caches and the caches the configuration declares. A declared
 /// cache that cannot be created is left out and reported on stderr.
 fn new_service<V: CacheValue>() -> CacheService<V> {
-    let mut service = CacheService::new(free_memory_probe(), Utc::now());
     let definitions = CONFIGURED_CACHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    build_service(&definitions)
+}
+
+/// A cache service with the built-in caches and `definitions`. A definition that has the name of a built-in
+/// cache (`default`, `bxSessions`, ...) replaces it, as in BoxLang: the cache is built from the declared
+/// properties and the cache defaults, and keeps nothing of the built-in's own settings.
+fn build_service<V: CacheValue>(definitions: &[CacheDefinition]) -> CacheService<V> {
+    let mut service = CacheService::new(free_memory_probe(), Utc::now());
     for (name, provider, properties) in definitions {
-        if let Err(message) = service.create_cache_if_absent(&name, &provider, &properties, Utc::now()) {
+        if crate::cache::is_builtin_cache(name) {
+            let builtin = service.registered_caches().into_iter().find(|n| n.eq_ignore_ascii_case(name));
+            if let Some(builtin) = builtin {
+                service.shutdown_cache(&builtin);
+            }
+        }
+        if let Err(message) = service.create_cache_if_absent(name, provider, properties, Utc::now()) {
             eprintln!("The cache [{name}] declared in the configuration could not be created: {message}");
         }
     }
@@ -214,6 +227,13 @@ fn copy_out(vm: &mut dyn BxVM, value: BxValue, depth: usize) -> Result<PortableV
             return Ok(PortableValue::Struct { ordered, case_sensitive, entries });
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(pointer) = vm.native_object_data(value, crate::datasource::QUERY_BRAND) {
+        // SAFETY: only `BxQuery::native_data` hands out a pointer for this brand, and it points at the
+        // query that is alive inside the VM for the duration of this call.
+        let query = unsafe { &*(pointer as *const crate::datasource::BxQuery) };
+        return Ok(PortableValue::Query(Box::new(query.to_portable())));
+    }
     Err(not_portable("a function, an object or another value"))
 }
 
@@ -228,6 +248,10 @@ fn copy_in(vm: &mut dyn BxVM, value: &PortableValue) -> BxValue {
         PortableValue::Date { instant, zone: Some(zone) } => BxValue::new_ptr(vm.datetime_new_with_timezone(*instant, zone)),
         PortableValue::Date { instant, zone: None } => date(vm, *instant),
         PortableValue::Bytes(bytes) => BxValue::new_ptr(vm.bytes_new(bytes.clone())),
+        #[cfg(not(target_arch = "wasm32"))]
+        PortableValue::Query(query) => object(vm, crate::datasource::BxQuery::from_portable(query)),
+        #[cfg(target_arch = "wasm32")]
+        PortableValue::Query(_) => BxValue::new_null(),
         PortableValue::Array(items) => {
             let id = vm.array_new();
             for item in items {
@@ -929,6 +953,9 @@ impl<V: CacheValue> CacheObject<V> {
                 Ok(object(vm, CacheObject::<V> { cache }))
             }
             "isenabled" => Ok(BxValue::new_bool(cache.locked().is_enabled())),
+            // BoxCacheProvider switches reporting on when it is configured, and nothing switches it off.
+            "isreportingenabled" => Ok(BxValue::new_bool(true)),
+            "getcacheservice" => Ok(object(vm, ServiceObject::<V>(PhantomData))),
             "getsize" => {
                 let n = cache.locked().size(first_filter.as_ref());
                 Ok(int(n))
@@ -1135,6 +1162,115 @@ pub(super) fn find_cache<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result
 /// Like [`find_cache`], failing with the validation error `cache()` throws.
 pub(super) fn resolve_cache<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result<CacheHandle<V>, String> {
     find_cache::<V>(vm, name).map_err(|_| missing_cache::<V>(vm, name))
+}
+
+// ----------------------------------------------------------------------------
+// Query caching
+// ----------------------------------------------------------------------------
+
+/// The name of the cache that holds a query for the call that names `requested` (the `cacheProvider`
+/// option) or none. The lookup is the one `cache()` makes, so inside an application `<app>:default` wins.
+///
+/// # Errors
+///
+/// An `Application` exception, `Cache [x] does not exist. Valid caches are: [..]`, when the cache does not exist.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn query_cache_name(vm: &mut dyn BxVM, requested: Option<&str>) -> Result<String, String> {
+    let name = requested.unwrap_or(crate::cache::DEFAULT_CACHE);
+    if shared() { query_cache_name_of::<PortableValue>(vm, name) } else { query_cache_name_of::<Held>(vm, name) }
+}
+
+/// [`query_cache_name`] for one value mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_cache_name_of<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result<String, String> {
+    // BoxLang raises the service's own error here, an `Application` exception, not the validation error `cache()` throws.
+    let handle = find_cache::<V>(vm, name).map_err(|message| typed_error(vm, "Application", message))?;
+    let resolved = handle.locked().name().to_string();
+    Ok(resolved)
+}
+
+/// Reads a cached query, counting a hit or a miss like `cache().get()`. `None` is a miss.
+///
+/// # Errors
+///
+/// Fails when the cache is missing, its store cannot be read, or the key holds something that is not a query.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn query_cache_get(vm: &mut dyn BxVM, cache: &str, key: &str) -> Result<Option<crate::datasource::traits::QueryResult>, String> {
+    if shared() { query_cache_get_of::<PortableValue>(vm, cache, key) } else { query_cache_get_of::<Held>(vm, cache, key) }
+}
+
+/// [`query_cache_get`] for one value mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_cache_get_of<V: CacheValue>(vm: &mut dyn BxVM, cache: &str, key: &str) -> Result<Option<crate::datasource::traits::QueryResult>, String> {
+    let handle = V::service().locked().get_cache(cache)?;
+    let found = handle.locked().get(key, now())?;
+    announce_all_events::<V>(vm)?;
+    let Some(found) = found else { return Ok(None) };
+    let value = found.to_vm(vm)?;
+    let pointer = vm
+        .native_object_data(value, crate::datasource::QUERY_BRAND)
+        .ok_or_else(|| format!("The cache entry [{key}] of the cache [{cache}] is not a query."))?;
+    // SAFETY: only `BxQuery::native_data` hands out a pointer for this brand, and it points at the query
+    // that is alive inside the VM for the duration of this call.
+    Ok(Some(unsafe { &*(pointer as *const crate::datasource::BxQuery) }.to_result()))
+}
+
+/// Stores a query result under `key`. A `None` timeout is the cache's default and 0 is eternal.
+///
+/// # Errors
+///
+/// Fails when the cache is missing, the timeouts are negative, or its store cannot write the entry.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn query_cache_set(
+    vm: &mut dyn BxVM,
+    cache: &str,
+    key: &str,
+    result: &crate::datasource::traits::QueryResult,
+    timeout: Option<i64>,
+    last_access_timeout: Option<i64>,
+) -> Result<(), String> {
+    if shared() {
+        query_cache_set_of::<PortableValue>(vm, cache, key, result, timeout, last_access_timeout)
+    } else {
+        query_cache_set_of::<Held>(vm, cache, key, result, timeout, last_access_timeout)
+    }
+}
+
+/// [`query_cache_set`] for one value mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_cache_set_of<V: CacheValue>(
+    vm: &mut dyn BxVM,
+    cache: &str,
+    key: &str,
+    result: &crate::datasource::traits::QueryResult,
+    timeout: Option<i64>,
+    last_access_timeout: Option<i64>,
+) -> Result<(), String> {
+    let handle = V::service().locked().get_cache(cache)?;
+    let copy = handle.locked().holds_copies();
+    let query = object(vm, crate::datasource::BxQuery::from_result(result.clone()));
+    let value = V::from_vm(vm, query, copy)?;
+    let metadata = empty_metadata::<V>(vm, copy)?;
+    handle.locked().set(key, value, metadata, timeout, last_access_timeout, now())?;
+    announce_all_events::<V>(vm)
+}
+
+/// Removes a cached query, as `cache().clear( key )` does. A missing key is not an error.
+///
+/// # Errors
+///
+/// Fails when the cache is missing or its store cannot remove the entry.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn query_cache_clear(vm: &mut dyn BxVM, cache: &str, key: &str) -> Result<(), String> {
+    if shared() { query_cache_clear_of::<PortableValue>(vm, cache, key) } else { query_cache_clear_of::<Held>(vm, cache, key) }
+}
+
+/// [`query_cache_clear`] for one value mode.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_cache_clear_of<V: CacheValue>(vm: &mut dyn BxVM, cache: &str, key: &str) -> Result<(), String> {
+    let handle = V::service().locked().get_cache(cache)?;
+    handle.locked().clear(key)?;
+    announce_all_events::<V>(vm)
 }
 
 /// `cache( cacheName )` for one kind of cached value.
@@ -1462,13 +1598,111 @@ fn cache_service(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String
     })
 }
 
-/// Registers the five BoxLang cache BIFs.
+/// The values `systemCacheClear()` accepts, in BoxLang's spelling. Most name a JVM structure that MatchBox
+/// does not have (class resolvers, compiled pages, method handles): BoxLang accepts those names too, and
+/// they clear nothing here.
+const SYSTEM_CACHES: [&str; 17] = [
+    "all", "applicationdescriptor", "cfc", "class", "classfiles", "codesnippets", "component", "ct", "customtag", "function", "http",
+    "methodhandle", "object", "page", "query", "tag", "template",
+];
+
+/// The key prefix of a cached query, which `systemCacheClear( "query" )` removes.
+pub(crate) const QUERY_CACHE_PREFIX: &str = "BL_QUERY_";
+
+/// `systemCacheClear( cacheName = "all" )`: clears system level caches. Of BoxLang's list, `query` removes
+/// the keys of cached queries from the default cache, `object` and `template` empty the default cache, and
+/// `codesnippets` and `http` empty the internal cache of that name. The other names are accepted and clear nothing.
+///
+/// # Errors
+///
+/// A `BoxValidationException` for a name that is not in the list.
+fn system_cache_clear(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().filter(|a| !a.is_null()).map_or_else(|| "all".to_string(), |a| vm.to_string(*a)).to_lowercase();
+    if !SYSTEM_CACHES.contains(&name.as_str()) {
+        let message = format!(
+            "Input [cacheName] for component [systemCacheClear] must be one of the following values: {}",
+            SYSTEM_CACHES.join(", ")
+        );
+        return Err(typed_error(vm, "BoxValidationException", message));
+    }
+    if shared() { system_cache_clear_of::<PortableValue>(vm, &name)? } else { system_cache_clear_of::<Held>(vm, &name)? }
+    Ok(BxValue::new_null())
+}
+
+/// [`system_cache_clear`] for one value mode, with the name already checked and lower case.
+fn system_cache_clear_of<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result<(), String> {
+    let all = name == "all";
+    let svc = V::service();
+    let default = svc.locked().default_cache();
+    if all || name == "query" {
+        let filter = KeyFilter::wildcard(&format!("{QUERY_CACHE_PREFIX}*"), true)?;
+        default.locked().clear_all(Some(&filter))?;
+    }
+    if all || name == "object" || name == "template" {
+        default.locked().clear_all(None)?;
+    }
+    for (kind, cache_name) in [("http", "bxHttpClients"), ("codesnippets", "bxCodeSnippets")] {
+        if all || name == kind {
+            let cache = svc.locked().get_cache(cache_name).ok();
+            if let Some(cache) = cache {
+                cache.locked().clear_all(None)?;
+            }
+        }
+    }
+    announce_all_events::<V>(vm)
+}
+
+/// Registers the BoxLang cache BIFs.
 pub fn register_cache_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("cache".to_string(), NativeBif { func: cache, params: params!["cachename" = Str("default")] });
     bifs.insert("cacheFilter".to_string(), NativeBif { func: cache_filter, params: params!["filter", "useregex" = Bool(false)] });
     bifs.insert("cacheNames".to_string(), NativeBif { func: cache_names, params: params![] });
     bifs.insert("cacheProviders".to_string(), NativeBif { func: cache_providers, params: params![] });
     bifs.insert("cacheService".to_string(), NativeBif { func: cache_service, params: params![] });
+    bifs.insert("systemCacheClear".to_string(), NativeBif { func: system_cache_clear, params: params!["cachename" = Str("all")] });
     bifs.insert("__bxcacheapplicationstart".to_string(), NativeBif::positional(application_start_bif));
     bifs.insert("__bxcacheapplicationend".to_string(), NativeBif::positional(application_end_bif));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cache definition with text properties, as the configuration reader builds them.
+    fn definition(name: &str, properties: &[(&str, &str)]) -> CacheDefinition {
+        (name.to_string(), "BoxCacheProvider".to_string(), properties.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect())
+    }
+
+    /// Oracle case 32: BoxLang's built-in caches have their own properties.
+    #[test]
+    fn built_in_caches_have_boxlangs_properties() {
+        let service = build_service::<Held>(&[]);
+        let max_objects = |name: &str| service.get_cache(name).unwrap().locked().config().int("maxObjects");
+        assert_eq!(max_objects("default"), Some(1000));
+        assert_eq!(max_objects("bxSessions"), Some(100_000));
+        assert_eq!(max_objects("bxRegex"), Some(500));
+        assert_eq!(service.get_cache("bxHttpClients").unwrap().locked().config().int("defaultTimeout"), Some(60));
+        assert_eq!(service.get_cache("bxCodeSnippets").unwrap().locked().config().str("objectStore"), Some("ConcurrentSoftReferenceStore"));
+    }
+
+    /// A configured cache with a built-in name replaces it and keeps none of its settings, as BoxLang does
+    /// (probe of `boxlang.json` with `bxSessions`, `bxRegex` and `default` declared).
+    #[test]
+    fn a_configured_cache_replaces_a_built_in_one() {
+        let service = build_service::<Held>(&[
+            definition("bxSessions", &[("maxObjects", "5")]),
+            definition("bxRegex", &[("defaultTimeout", "11")]),
+            definition("default", &[("maxObjects", "55")]),
+            definition("extra", &[("maxObjects", "7")]),
+        ]);
+        let config = |name: &str| service.get_cache(name).unwrap().locked().config().clone();
+        assert_eq!(config("default").int("maxObjects"), Some(55));
+        assert_eq!(config("bxSessions").int("maxObjects"), Some(5));
+        assert_eq!(config("bxSessions").int("defaultTimeout"), Some(3600), "nothing of the built-in's own properties is kept");
+        assert_eq!(config("bxRegex").int("maxObjects"), Some(1000));
+        assert_eq!(config("bxRegex").str("objectStore"), Some("ConcurrentStore"));
+        assert_eq!(config("bxRegex").int("defaultTimeout"), Some(11));
+        assert_eq!(config("extra").int("maxObjects"), Some(7));
+        assert_eq!(service.registered_caches().len(), 6, "a replaced cache is not registered twice");
+    }
 }

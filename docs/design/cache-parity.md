@@ -222,3 +222,56 @@ Findings from the BoxLang source worth knowing:
 - `registerProvider`, `removeProvider` and `getProvider` work on a map of custom providers. The core provider is not in it, so `removeProvider( "BoxCacheProvider" )` is false and `registerProvider( "BoxCacheProvider", .. )` is the duplicate error.
 - `replaceCache( name, cache )` uses `name` only to find the cache to remove. The new cache is registered under its own name. The oracle pins this (case 27); it looks odd but matches the Javadoc's "a new one of the same name", so MatchBox does the same.
 - In the Lambda runner every invocation builds a fresh VM, so the application caches are shared between VMs. In the ESP32 runner there is one VM and they keep the objects.
+
+## Query caching through the cache (C11), systemCacheClear (C12)
+
+Status: C11, C12 and C13 built. Reviewed against BoxLang `development` (`PendingQuery`, `QueryOptions`, `SystemCacheClear`) and probed on a jar built from it.
+
+### What BoxLang does (probe 2026-12-10)
+
+- `queryExecute( sql, params, { cache: true } )` stores the result in a cache of the cache service: the one named by `cacheProvider` (default: the default cache, application aware like `cache()`). `cache().getKeys()` lists the key and `getSize()` counts it.
+- Key: `cacheKey` when given, otherwise `BL_QUERY_` followed by the decimal text of `sql.hashCode()`, the hash of the list of parameter values, the hash of the datasource name, and, when given, of the username and the password. No separator. Probe: `BL_QUERY_1444305602` + `33` + `238962745` for `SELECT * FROM qc WHERE id = ?` with `[ 2 ]` on `jdbcoracle`.
+- A call reads the key with `get` (a hit or a miss is counted: the first run of a query counts two misses, the second run one hit), runs the statement on a miss, and stores it with `set( key, result, cacheTimeout, cacheLastAccessTimeout )`. A missing timeout means the cache's default.
+- A hit returns a copy of the stored query whose metadata has `cached`, `cacheKey`, `cacheProvider` (the cache's name), `cacheTimeout` and `cacheLastAccessTimeout`.
+- A negative `cacheTimeout` removes the key and does not store.
+- `cacheTimeout` and `cacheLastAccessTimeout` must be a `createTimeSpan()`. A plain number throws a `ClassCastException` in BoxLang. That looks like a BoxLang bug (its own `queryExecute` doc says "timespan|seconds", the unguarded `(Duration)` cast in `QueryOptions` says otherwise). MatchBox keeps accepting seconds, and the oracle cases use `createTimeSpan()`.
+
+### Shape in MatchBox
+
+- No new BIF. `queryExecute` keeps its options.
+- `bifs/datasource.rs` drops its private `QUERY_CACHE` map and calls the cache service: `get`, `set`, `clear` on the cache `cacheProvider` names. Entries are seen by `cache()`, count against `maxObjects` and obey eviction and events.
+- A query is a cache value. In the rooted mode (CLI, Lambda, ESP32, WASM) the cache holds the query object itself and a hit returns a copy. In the shared mode (server) it holds a copy: `PortableValue` gets a `Query` variant (column names and types, rows as portable values). `cache().set( "q", someQuery )` then works in both modes too.
+- The default key follows BoxLang's formula. The hash of the parameter list is the Java `List.hashCode` of the bound values, which MatchBox computes for strings, integers, decimals, booleans and null. Other value types are listed in the docs as not matching.
+- `systemCacheClear( cacheName )` (C12): `all`, `query` (the default cache's keys that start with `BL_QUERY_`), `object` and `template` (the default cache), `http` (the HTTP client cache), `codesnippets`, and the compatibility names BoxLang accepts and ignores (`ct`, `customtag`, `function`, `tag`, `cfc`, `component`, `class`, `classfiles`, `page`, `methodhandle`, `applicationdescriptor`). An unknown name fails with BoxLang's message.
+
+### Tasks
+
+| # | Task | Done when |
+| --- | --- | --- |
+| C11 | Query caching through the cache | Oracle case 31 (keys, hits and misses, timeouts, negative timeout, `cacheProvider`) passes in both modes (done) |
+| C12 | `systemCacheClear()` | Oracle case 30 passes (done) |
+| C13 | The error suffixes, and the provider methods `isReportingEnabled` and `getCacheService` | Oracle case 29 passes (done). `getObjectStore` returns a Java `IObjectStore`, so it moves to the last task with the other interfaces |
+
+Last, by decision of the project owner: the `java:` interface and stand-in class work (`setQuiet`, the class argument of `registerProvider`).
+
+### Built-in caches (C14)
+
+BoxLang's default configuration gives `bxSessions`, `bxHttpClients`, `bxCodeSnippets` and `bxRegex` their own properties, and a cache declared in `boxlang.json` under one of those names (or `default`) replaces the built-in cache wholesale: a probe with `bxSessions: { maxObjects: 5 }` gave `defaultTimeout` 3600, `resetTimeoutOnAccess` false and the `ConcurrentStore`, none of the built-in's settings. MatchBox does the same (`CacheService::new`, `build_service`). Nothing in MatchBox uses `bxSessions`, `bxHttpClients`, `bxCodeSnippets` or `bxRegex` yet, so they hold nothing; the server keeps its sessions in its own store.
+### Built as planned, with these findings (C11)
+
+- `bifs/datasource.rs` calls `query_cache_name`, `query_cache_get`, `query_cache_set` and `query_cache_clear` of `bifs/cache.rs`. The private map is gone.
+- A cached query is `PortableValue::Query` in the shared mode and in a store that writes entries down, and a retained query object otherwise. `datasource::BxQuery` has `to_portable`, `from_portable` and `to_result`.
+- The sample key decoded: the statement hashed is the one with `?` placeholders, the value hash is `List.hashCode` of the bound values (an Integer 2 gives 33), and the datasource hash is the Java hash of its name. The numbers are written one after the other with no separator.
+- A whole number is hashed as an `Integer` whatever its type in MatchBox, which holds every number as a decimal. A script that passes the decimal `2.0` gets the Integer key here and another key on BoxLang.
+- BoxLang caches an internal `ExecutedQuery`, so `isQuery( cache().get( key ).get() )` is false there and true here. Not compared.
+- A key that holds something other than a query fails with `ClassCastException` on BoxLang. MatchBox fails with a clear message. Not compared.
+
+### Where each host starts and ends the services (C15)
+
+The service layer (`matchbox_vm::services`) is per thread, and `CacheService::on_shutdown` removes every cache, so the host that ends the services must be the one that ends the process:
+
+| Host | Starts and ends the services | Notes |
+| --- | --- | --- |
+| Command line, native bundles, native runner | Yes, on the main thread, around the program | The runner's plain bytecode path did not before. |
+| Web server | Yes, on the scheduler service thread, when the server stops | The caches are shared by every worker VM, so this thread must not end the services early. It did when it had no work, which removed every cache at startup: `cache()` failed on every request. A test starts the real server (`tests/server_cache.rs`). Listeners registered in request VMs do not hear the shutdown events, which are announced on the scheduler's own VM. |
+| AWS Lambda, ESP32, WebAssembly | No | There is no moment at which the process ends and still runs code (the platform freezes or kills it), so shutdown events cannot be announced there. |

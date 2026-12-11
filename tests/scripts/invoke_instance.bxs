@@ -1,0 +1,12 @@
+// invoke( instance, name, args ) calls a method by name, as BoxLang does.
+class Greeter {
+    function hello( name ) { return "hello " & name; }
+    function twice( n ) { return n * 2; }
+}
+g = new Greeter();
+name = "hello";
+assert invoke( g, name, [ "bx" ] ) == "hello bx";
+assert invoke( g, "twice", [ 4 ] ) == 8;
+assert invoke( { f : () => "from struct" }, "f" ) == "from struct";
+try { invoke( g, "missing", [] ); assert false; } catch ( any e ) { assert e.message != ""; }
+println( "invoke instance ok" );

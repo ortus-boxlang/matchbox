@@ -70,6 +70,18 @@ Every case runs with the working directory `tests/cache_oracle/config`. Its `mat
 
 `cacheService()` mirrors `ortus.boxlang.runtime.services.CacheService`. Read that class first when a method or event is missing: the methods and the events they announce are in the same file. `cache/service.rs` holds the registry (caches, and the custom providers `registerProvider` adds); the glue in `bifs/cache.rs` (`ServiceObject::dispatch`) announces the events. BoxLang takes a JVM class in `registerProvider`; MatchBox takes the name of a core provider, so that path has no oracle case and is covered by Rust unit tests. `replaceCache( name, cache )` registers the new cache under its own name. A script gets a cache it can register again by calling `shutdownCache` and then `setName()` on the object it kept. `service_shutdown` (called by the CLI after the script) announces `beforeCacheServiceShutdown` and `afterCacheServiceShutdown`; `afterCacheServiceStartup` is not announced because no script can hear it on BoxLang either. A shutdown prints in an order BoxLang does not fix (a parallel stream), so a case only listens to the two service events.
 
+## systemCacheClear and BoxLang bugs found
+
+`systemCacheClear()` is in `bifs/cache.rs` (`SYSTEM_CACHES`, `system_cache_clear_of`). BoxLang validates the name with a set, so its error lists the values in hash order: a case strips the list. When BoxLang looks wrong, report it and do not copy it. Known: `queryExecute` with a plain number as `cacheTimeout` throws a `ClassCastException` (the option is cast straight to `Duration`, while the BIF's doc says "timespan|seconds"). Cases use `createTimeSpan()`.
+
+## Query caching
+
+`queryExecute` stores cached results through `query_cache_*` in `bifs/cache.rs` (called from `bifs/datasource.rs`), so a cached query is an entry of the default cache or of the cache `cacheProvider` names. The default key is BoxLang's `BL_QUERY_` plus decimal hashes with no separator (`default_cache_key`); decode a key from BoxLang's output before changing it. A query is `PortableValue::Query` when the cache holds copies. Cases read the result details with `result: "r"`, because `getMetadata( query )` is not supported. Never pass a plain number as `cacheTimeout` to BoxLang: use `createTimeSpan()`.
+
+## Shutting the services down
+
+`CacheService::on_shutdown` removes every cache, so whatever calls `services::shutdown` must be the end of the process. The server's scheduler thread calls it only after `SchedulerHost::stop`: calling it earlier removed every shared cache (case `tests/server_cache.rs`). Test a change to a host by starting the real binary, not only in-process.
+
 ## Application caches in the runners
 
 The CLI wrapper and the server call `application_start`. The Lambda runner calls it per invocation after `share_caches_between_vms()` (each invocation is a new VM), the ESP32 runner once in `run_application_start`. A runner needs `this.name` for the caches to exist.

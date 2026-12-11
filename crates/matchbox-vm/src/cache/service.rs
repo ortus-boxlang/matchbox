@@ -26,8 +26,20 @@ impl<T> Locked<T> for Mutex<T> {
 /// Name of the cache `cache()` returns without arguments.
 pub const DEFAULT_CACHE: &str = "default";
 
-/// The caches BoxLang registers at startup besides `default`, used for its own sessions, HTTP clients, code snippets and regexes.
-const INTERNAL_CACHES: [&str; 4] = ["bxSessions", "bxHttpClients", "bxCodeSnippets", "bxRegex"];
+/// The caches BoxLang registers at startup besides `default`, used for its own sessions, HTTP clients, code
+/// snippets and regexes, with the properties BoxLang's default configuration gives them. Everything not
+/// listed is the cache default.
+const INTERNAL_CACHES: [(&str, &[(&str, &str)]); 4] = [
+    ("bxSessions", &[("maxObjects", "100000"), ("resetTimeoutOnAccess", "true"), ("useLastAccessTimeouts", "false")]),
+    ("bxHttpClients", &[("defaultTimeout", "60"), ("defaultLastAccessTimeout", "30")]),
+    ("bxCodeSnippets", &[("maxObjects", "10000"), ("objectStore", "ConcurrentSoftReferenceStore")]),
+    ("bxRegex", &[("maxObjects", "500"), ("objectStore", "ConcurrentSoftReferenceStore")]),
+];
+
+/// True when `name` is `default` or one of BoxLang's internal caches, which a configuration may redefine.
+pub fn is_builtin_cache(name: &str) -> bool {
+    DEFAULT_CACHE.eq_ignore_ascii_case(name) || INTERNAL_CACHES.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+}
 
 /// The provider names `createCache` accepts, in the order `getRegisteredProviders` lists the first.
 const PROVIDERS: [&str; 2] = ["BoxCacheProvider", "BoxCache"];
@@ -53,8 +65,10 @@ impl<V: Clone + Persist> CacheService<V> {
     /// Never in practice: the built-in caches use default properties, which always build.
     pub fn new(free_memory_percent: Option<fn() -> f64>, now: DateTime<Utc>) -> Self {
         let mut service = Self { custom_providers: Vec::new(), caches: Vec::new(), free_memory_percent };
-        for name in std::iter::once(DEFAULT_CACHE).chain(INTERNAL_CACHES) {
-            service.create_default_cache(name, now).expect("default properties always build");
+        service.create_default_cache(DEFAULT_CACHE, now).expect("default properties always build");
+        for (name, properties) in INTERNAL_CACHES {
+            let properties: Vec<(String, String)> = properties.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect();
+            service.create_cache(name, PROVIDERS[0], &properties, now).expect("the built-in properties always build");
         }
         service
     }
@@ -151,9 +165,9 @@ impl<V: Clone + Persist> CacheService<V> {
     ///
     /// # Errors
     ///
-    /// `Cache [name] does not exist.` when there is none.
+    /// `Cache [name] does not exist. Valid caches are: [..]` when there is none.
     pub fn get_cache(&self, name: &str) -> Result<CacheHandle<V>, String> {
-        self.find(name).ok_or_else(|| format!("Cache [{name}] does not exist."))
+        self.find(name).ok_or_else(|| format!("Cache [{name}] does not exist. Valid caches are: [{}]", self.registered_caches().join(", ")))
     }
 
     /// The `default` cache.
@@ -167,7 +181,7 @@ impl<V: Clone + Persist> CacheService<V> {
     ///
     /// # Errors
     ///
-    /// `Cache [name] already exists.`, `No cache provider with the name [x] is registered.`, a
+    /// `Cache [name] already exists.`, `No cache provider with the name [x] is registered. Available providers are: [..]`, a
     /// config cast error, or the provider's creation error.
     pub fn create_cache(
         &mut self,
@@ -180,7 +194,7 @@ impl<V: Clone + Persist> CacheService<V> {
             return Err(format!("Cache [{name}] already exists."));
         }
         if !self.has_provider(provider) {
-            return Err(format!("No cache provider with the name [{provider}] is registered."));
+            return Err(format!("No cache provider with the name [{provider}] is registered. Available providers are: [{}]", self.registered_providers().join(", ")));
         }
         let config = CacheConfig::process(properties).map_err(|e| e.0)?;
         let cache = BoxCacheProvider::new(name, config, self.free_memory_percent, now)?;
@@ -326,9 +340,12 @@ mod tests {
         assert_eq!(svc.create_default_cache("svc_three", t()).unwrap().locked().config().int("maxObjects"), Some(1000));
         assert_eq!(
             svc.create_cache("svc_bad", "NoSuchProvider", &[], t()).err().unwrap(),
-            "No cache provider with the name [NoSuchProvider] is registered."
+            "No cache provider with the name [NoSuchProvider] is registered. Available providers are: [BoxCacheProvider]"
         );
-        assert_eq!(svc.get_cache("svc_never").err().unwrap(), "Cache [svc_never] does not exist.");
+        assert_eq!(
+            svc.get_cache("svc_never").err().unwrap(),
+            "Cache [svc_never] does not exist. Valid caches are: [default, bxSessions, bxHttpClients, bxCodeSnippets, bxRegex, svc_one, svc_three]"
+        );
     }
 
     #[test]

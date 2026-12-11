@@ -1214,7 +1214,8 @@ async fn run_compiled_script_server(compiled: Arc<CompiledScriptApp>) -> anyhow:
     Ok(())
 }
 
-async fn shutdown_signal() {
+/// Resolves when the server is asked to stop: Ctrl+C, or SIGTERM on Unix.
+pub(crate) async fn shutdown_signal() {
     #[cfg(unix)]
     {
         let mut terminate =
@@ -2895,7 +2896,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
-            r#"{"fromPrc":"42","id":"42"}"#
+            r#"{"id":"42","fromPrc":"42"}"#
         );
     }
 
@@ -3345,7 +3346,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
-            r#"{"cleared":true,"except":{"extra":"1","fromSetValue":"yes","id":"42"},"hasId":true,"hasMissing":false,"invalidated":true,"methodAlias":"GET","only":{"fromSetValue":"yes","id":"42"},"secret":"private","sessionExists":true}"#
+            r#"{"hasId":true,"hasMissing":false,"only":{"id":"42","fromSetValue":"yes"},"except":{"extra":"1","id":"42","fromSetValue":"yes"},"secret":"private","sessionExists":true,"methodAlias":"GET","cleared":true,"invalidated":true}"#
         );
     }
 
@@ -3392,7 +3393,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
-            r#"{"currentRoute":"/meta/:id","isAjax":true,"isJson":true,"routeParams":{"id":"42"}}"#
+            r#"{"currentRoute":"/meta/:id","routeParams":{"id":"42"},"isJson":true,"isAjax":true}"#
         );
     }
 

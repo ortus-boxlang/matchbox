@@ -1,0 +1,14 @@
+// int() is a floor: toward negative infinity. fix() cuts toward zero.
+function p( label, v ){ println( label & " = " & v ); }
+p( "int(1.5)", int( 1.5 ) );
+p( "int(-1.5)", int( -1.5 ) );
+p( "int(-1.2)", int( -1.2 ) );
+p( "int(-0.5)", int( -0.5 ) );
+p( "int(-3)", int( -3 ) );
+p( "int(3.999)", int( 3.999 ) );
+p( "int('-2.5')", int( "-2.5" ) );
+p( "floor(-1.5)", floor( -1.5 ) );
+p( "fix(-1.5)", fix( -1.5 ) );
+p( "fix(1.5)", fix( 1.5 ) );
+p( "ceiling(-1.5)", ceiling( -1.5 ) );
+p( "int(-0.1*10)", int( -0.1 * 10 ) );

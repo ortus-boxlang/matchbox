@@ -344,7 +344,8 @@ fn run_script_with_deadline(dir: &std::path::Path) -> String {
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            panic!("the process did not end by itself");
+            let out = child.wait_with_output().unwrap();
+            panic!("the process did not end by itself: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -368,6 +369,20 @@ fn persisted_tasks_are_started_when_the_runtime_starts() {
     .unwrap();
     let text = run_script_with_deadline(&dir);
     assert_eq!(text.lines().collect::<Vec<_>>(), vec!["bxschedule", "true", "true"], "{text}");
+    // BoxLang's scheduler service writes its lifecycle to scheduler.log.
+    let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
+    for line in [
+        "+ Starting up Scheduler Service...",
+        "+ Loading persisted schedule tasks from [",
+        "+ Registered scheduler [bxschedule]",
+        "  + Loaded persisted task [t]",
+        "+ Scheduler [bxschedule] started in [",
+        "+ Scheduler Service started in [",
+        "+ Shutting down scheduler [bxschedule]",
+        "+ Scheduler Service shutdown",
+    ] {
+        assert!(log.contains(line), "missing {line:?} in\n{log}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -406,5 +421,176 @@ fn scheduler_classes_of_the_configuration_are_registered_and_started() {
     std::fs::write(dir.join("script.bxs"), "println( schedulerList().toList() );\nprintln( schedulerGet( \"configured\" ).hasStarted() );\n").unwrap();
     let text = run_script_with_deadline(&dir);
     assert_eq!(text.lines().collect::<Vec<_>>(), vec!["configured", "true"], "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A task record for the tasks file.
+fn url_task(name: &str) -> String {
+    format!("{{ \"task\": \"{name}\", \"scheduler\": \"bxschedule\", \"url\": \"http://127.0.0.1:1/x\", \"interval\": \"3600\", \"startDate\": \"2099-01-01\" }}")
+}
+
+/// A directory whose config has `reloadOnChange` set to `reload`.
+fn watch_dir(name: &str, reload: bool) -> std::path::PathBuf {
+    let dir = report_dir(name, None);
+    std::fs::write(
+        dir.join("cfg.json"),
+        format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"reloadOnChange\": {reload} }} }}", dir.join("tasks.json").display()),
+    )
+    .unwrap();
+    dir
+}
+
+/// Runs `script.bxs` in `dir`, and runs `during` on another thread once the script has started (the runtime
+/// is up, so a watcher runs), and returns what the script printed.
+fn run_script_while(dir: &std::path::Path, during: impl FnOnce() + Send + 'static) -> String {
+    let marker = dir.join("started.txt");
+    let script = std::fs::read_to_string(dir.join("script.bxs")).unwrap();
+    std::fs::write(dir.join("script.bxs"), format!("fileWrite( \"{}\", \"1\" );\n{script}", marker.display())).unwrap();
+    let helper = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Let the watcher settle before the file changes.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        during();
+    });
+    let text = run_script_with_deadline(dir);
+    helper.join().unwrap();
+    text
+}
+
+/// A script that waits up to 15 seconds for a task named `task` in `bxschedule`, then prints what it found.
+fn wait_for_task_script(task: &str) -> String {
+    format!(
+        "found = false;\nfor ( i = 1; i <= 60; i++ ) {{\n    if ( schedulerList().contains( \"bxschedule\" ) && schedulerGet( \"bxschedule\" ).hasTask( \"{task}\" ) ) {{ found = true; break; }}\n    sleep( 250 );\n}}\nprintln( \"found \" & found );\nschedulerShutdown( \"bxschedule\" );\n"
+    )
+}
+
+#[test]
+fn a_tasks_file_that_appears_later_is_loaded_when_reload_on_change_is_on() {
+    let dir = watch_dir("watch-new", true);
+    std::fs::write(dir.join("script.bxs"), wait_for_task_script("later")).unwrap();
+    let file = dir.join("tasks.json");
+    let text = run_script_while(&dir, move || std::fs::write(file, format!("[ {} ]", url_task("later"))).unwrap());
+    assert_eq!(text.trim(), "found true", "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_edit_of_the_tasks_file_reloads_the_scheduler() {
+    let dir = watch_dir("watch-edit", true);
+    std::fs::write(dir.join("tasks.json"), format!("[ {} ]", url_task("first"))).unwrap();
+    std::fs::write(
+        dir.join("script.bxs"),
+        "found = false;\nfor ( i = 1; i <= 60; i++ ) {\n    if ( schedulerList().contains( \"bxschedule\" ) && schedulerGet( \"bxschedule\" ).hasTask( \"second\" ) ) { found = true; break; }\n    sleep( 250 );\n}\nprintln( \"second \" & found & \" first \" & schedulerGet( \"bxschedule\" ).hasTask( \"first\" ) );\nschedulerShutdown( \"bxschedule\" );\n",
+    )
+    .unwrap();
+    let file = dir.join("tasks.json");
+    let text = run_script_while(&dir, move || std::fs::write(file, format!("[ {} ]", url_task("second"))).unwrap());
+    assert_eq!(text.trim(), "second true first false", "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_tasks_file_that_appears_later_is_ignored_without_reload_on_change() {
+    let dir = watch_dir("watch-off", false);
+    std::fs::write(dir.join("script.bxs"), "sleep( 3000 );\nprintln( \"lists \" & schedulerList().len() );\n").unwrap();
+    let file = dir.join("tasks.json");
+    let text = run_script_while(&dir, move || std::fs::write(file, format!("[ {} ]", url_task("later"))).unwrap());
+    assert_eq!(text.trim(), "lists 0", "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_services_own_write_does_not_reload_the_scheduler() {
+    let dir = watch_dir("watch-self", true);
+    std::fs::write(
+        dir.join("script.bxs"),
+        "bx:schedule action=\"create\" task=\"mine\" url=\"http://127.0.0.1:1/x\" interval=\"3600\" startDate=\"2099-01-01\";\nbefore = schedulerGet( \"bxschedule\" ).getSchedulerName();\nsleep( 2500 );\nprintln( \"has \" & schedulerGet( \"bxschedule\" ).hasTask( \"mine\" ) & \" started \" & schedulerGet( \"bxschedule\" ).hasStarted() );\nschedulerShutdown( \"bxschedule\" );\n",
+    )
+    .unwrap();
+    let text = run_script_with_deadline(&dir);
+    assert!(text.contains("has true"), "{text}");
+    let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
+    assert!(!log.contains("The tasks file changed"), "{log}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_corrupt_tasks_file_keeps_the_tasks_in_memory_and_is_reported() {
+    let dir = watch_dir("watch-corrupt", true);
+    std::fs::write(dir.join("tasks.json"), format!("[ {} ]", url_task("kept"))).unwrap();
+    std::fs::write(dir.join("script.bxs"), "sleep( 3000 );\nprintln( \"kept \" & schedulerGet( \"bxschedule\" ).hasTask( \"kept\" ) );\nschedulerShutdown( \"bxschedule\" );\n").unwrap();
+    let file = dir.join("tasks.json");
+    let text = run_script_while(&dir, move || std::fs::write(file, "this is not json").unwrap());
+    assert_eq!(text.trim(), "kept true", "{text}");
+    let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
+    assert!(log.contains("cannot be read, the tasks in memory are kept"), "{log}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Builds `script.bxs` of `dir` as a native binary named `app` there, and fails when the build does.
+fn build_native(dir: &std::path::Path) {
+    let out = matchbox()
+        .current_dir(dir)
+        .env("MATCHBOX_NATIVE_CACHE", dir.join("cache"))
+        .args(["--target", "native", "--output", "app", "script.bxs"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "build failed: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// Runs the native binary `app` of `dir` with the home and config of `dir`, and returns what it printed. Fails
+/// when it does not end by itself within 60 seconds.
+fn run_native_with_deadline(dir: &std::path::Path) -> String {
+    let mut child = std::process::Command::new(dir.join("app"))
+        .current_dir(dir)
+        .env("MATCHBOX_HOME", dir.join("home"))
+        .env("MATCHBOX_CONFIG", dir.join("cfg.json"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!("the binary did not end by itself: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_binary_starts_the_tasks_file_that_exists_when_it_runs() {
+    let dir = report_dir("native", None);
+    std::fs::write(
+        dir.join("script.bxs"),
+        "println( schedulerList().toList() );\nprintln( schedulerGet( \"bxschedule\" ).hasStarted() );\n",
+    )
+    .unwrap();
+    // Built before there is a tasks file: the binary still has to start the scheduler when one appears.
+    build_native(&dir);
+    std::fs::write(dir.join("tasks.json"), format!("[ {} ]", url_task("t"))).unwrap();
+    let text = run_native_with_deadline(&dir);
+    assert_eq!(text.lines().collect::<Vec<_>>(), vec!["bxschedule", "true"], "{text}");
+    let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
+    assert!(log.contains("+ Scheduler Service shutdown"), "{log}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_binary_without_a_tasks_file_starts_nothing() {
+    let dir = report_dir("nativenone", None);
+    std::fs::write(dir.join("script.bxs"), "println( schedulerList().len() );\n").unwrap();
+    build_native(&dir);
+    let text = run_native_with_deadline(&dir);
+    assert_eq!(text.trim(), "0", "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }

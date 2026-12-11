@@ -1,0 +1,68 @@
+// `value.$bx` mirrors BoxLang's metadata object, so one script runs on both runtimes.
+function expect( actual, expected, label ) {
+    if ( actual != expected ) { throw "#label# failed: expected [#expected#], got [#actual#]"; }
+}
+
+// struct metadata
+s = { a: 1 };
+expect( isStruct( s.$bx.meta ), true, "struct meta is a struct" );
+expect( s.$bx.meta.casesensitive, false, "struct meta casesensitive" );
+expect( s.$bx.meta.unmodifiable, false, "struct meta unmodifiable" );
+expect( s.$bx.meta.soft, false, "struct meta soft" );
+expect( s.$bx.meta.type == "DEFAULT" || s.$bx.meta.type == "LINKED", true, "struct meta type" );
+expect( s.$bx.$class.getName(), "ortus.boxlang.runtime.types.Struct", "struct $class" );
+expect( s.$bx.getTarget().a, 1, "getTarget returns the value" );
+expect( s[ "$bx" ].meta.soft, false, "bracket access to $bx" );
+
+// array metadata
+a = [ 1, 2 ];
+expect( a.$bx.$class.getName(), "ortus.boxlang.runtime.types.Array", "array $class" );
+expect( a.$bx.meta.class.getName(), "ortus.boxlang.runtime.types.Array", "array meta $class" );
+expect( a.$bx.getTarget()[ 2 ], 2, "array getTarget" );
+
+// registerChangeListener returns the target, so it chains
+seen = [];
+r = s.$bx.registerChangeListener( ( key, newValue, oldValue, target ) => {
+    seen.append( key & ":" & newValue );
+    return newValue;
+} );
+expect( r.a, 1, "registerChangeListener returns the target" );
+s.b = 2;
+expect( seen.len(), 1, "catch-all listener fired" );
+
+// one listener per key: registering again replaces it
+count = 0;
+s.$bx.registerChangeListener( "b", ( key, newValue, oldValue, target ) => { count++; return newValue; } );
+s.$bx.registerChangeListener( "b", ( key, newValue, oldValue, target ) => { count += 10; return newValue; } );
+s.b = 3;
+expect( count, 10, "second listener for a key replaces the first" );
+// a key listener wins over the catch-all, which is only the fallback
+expect( seen.len(), 1, "key listener took the event from the catch-all" );
+s.c = 4;
+expect( seen.len(), 2, "catch-all still handles other keys" );
+
+// removeChangeListener( key )
+s.$bx.removeChangeListener( "b" );
+s.b = 5;
+expect( count, 10, "removed listener no longer fires" );
+expect( seen.len(), 3, "catch-all handles the key again after removal" );
+
+// a class instance exposes class metadata
+class Meta {
+    function hello( required string name, boolean loud ) { return name; }
+}
+m = new Meta();
+expect( m.$bx.meta.type, "Class", "class meta type" );
+expect( m.$bx.meta.name contains "Meta", true, "class meta name" );
+expect( isArray( m.$bx.meta.functions ), true, "class meta functions" );
+hello = m.$bx.meta.functions.filter( ( f ) => f.name == "hello" );
+expect( hello.len(), 1, "class meta lists hello" );
+expect( hello[ 1 ].parameters.len(), 2, "hello parameters" );
+expect( hello[ 1 ].parameters[ 1 ].required, true, "first parameter is required" );
+expect( hello[ 1 ].parameters[ 2 ].required, false, "second parameter is optional" );
+
+// an instance is not listenable
+caught = "";
+try { m.$bx.registerChangeListener( ( k, n, o, t ) => n ); } catch ( any e ) { caught = "unsupported"; }
+expect( caught, "unsupported", "instances do not support change listeners" );
+println( "bx meta ok" );

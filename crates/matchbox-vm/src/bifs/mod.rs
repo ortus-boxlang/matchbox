@@ -287,6 +287,8 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("arrayissynchronized".to_string(), NativeBif::positional(array_is_synchronized_bif));
     bifs.insert("arraypop".to_string(), NativeBif { func: array_pop_bif, params: params!["array", "defaultvalue"] });
     bifs.insert("arraydeleteat".to_string(), NativeBif { func: array_delete_at_bif, params: params!["array", "index"] });
+    // Prelude helper: removes without notifying change listeners (only arrayDeleteAt() notifies).
+    bifs.insert("_arrayremoveat".to_string(), NativeBif::positional(array_remove_at_bif));
     bifs.insert("arrayinsertat".to_string(), NativeBif { func: array_insert_at_bif, params: params!["array", "position", "value"] });
     bifs.insert("arrayclear".to_string(), NativeBif { func: array_clear_bif, params: params!["array"] });
     bifs.insert("arrayset".to_string(), NativeBif { func: array_set_bif, params: params!["array", "start", "end", "value"] });
@@ -1689,7 +1691,7 @@ fn list_get_at(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     );
     let pos = args[1].as_number() as isize;
     if pos < 1 || pos as usize > items.len() {
-        return Err(format!("listGetAt() position {} out of range", pos));
+        return Err(format!("Index [{}] out of bounds for list with {} elements.", pos, items.len()));
     }
     Ok(BxValue::new_ptr(
         vm.string_new(items[(pos - 1) as usize].clone()),
@@ -2454,12 +2456,14 @@ fn floor_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     Ok(BxValue::new_number(crate::number::snap(number).floor()))
 }
 
+/// `int()`: the largest whole number not above the argument, so `int(-1.5)` is `-2` as in BoxLang.
+/// It is `floor()` under another name; `fix()` is the one that cuts toward zero.
 pub(crate) fn int_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() != 1 {
         return Err("int() expects exactly 1 argument".to_string());
     }
     let number = numeric_arg(vm, args[0], "int")?;
-    Ok(BxValue::new_number(crate::number::snap(number).trunc()))
+    Ok(BxValue::new_number(crate::number::snap(number).floor()))
 }
 
 fn ceiling_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -2880,7 +2884,7 @@ pub(crate) fn array_append(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
         return Err("arrayAppend() expects exactly 2 arguments".to_string());
     }
     if let Some(id) = args[0].as_gc_id() {
-        vm.array_push(id, args[1]);
+        vm.array_push_checked(id, args[1])?;
         Ok(BxValue::new_bool(true))
     } else {
         Err("arrayAppend() expects an array as the first argument".to_string())
@@ -2980,6 +2984,20 @@ fn array_pop_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
     }
 }
 
+fn array_remove_at_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let [array, index] = args else {
+        return Err("_arrayRemoveAt() expects 2 arguments: (array, index)".to_string());
+    };
+    let Some(id) = array.as_gc_id() else {
+        return Err("_arrayRemoveAt() expects an array as the first argument".to_string());
+    };
+    let position = index.as_number() as usize;
+    if position == 0 {
+        return Err("Array index must be 1-based".to_string());
+    }
+    vm.array_delete_at(id, position - 1)
+}
+
 fn array_delete_at_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("arrayDeleteAt() expects 2 arguments: (array, index)".to_string());
@@ -2989,7 +3007,7 @@ fn array_delete_at_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, S
         if idx == 0 {
             return Err("Array index must be 1-based".to_string());
         }
-        vm.array_delete_at(id, idx - 1)
+        vm.array_delete_at_observed(id, idx - 1)
     } else {
         Err("arrayDeleteAt() expects an array as the first argument".to_string())
     }
@@ -3911,11 +3929,8 @@ fn parse_datetime_with_format(
 fn parse_named_month_datetime(input: &str, tz: Option<&str>) -> Option<DateTime<Utc>> {
     let cleaned = input.replace(',', "");
     let parts: Vec<&str> = cleaned.split_whitespace().collect();
-    let months = [
-        "jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june", "jul", "july", "aug", "august", "sep", "september", "oct", "october", "nov", "november", "dec", "december",
-    ];
-    let month_index = parts.iter().position(|part| months.iter().any(|month| part.eq_ignore_ascii_case(month)))?;
-    let month = months.iter().position(|month| month.eq_ignore_ascii_case(parts[month_index]))? as u32 / 2 + 1;
+    let month_index = parts.iter().position(|part| month_from_name(part).is_some())?;
+    let month = month_from_name(parts[month_index])?;
     let day = parts[..month_index]
         .iter()
         .rev()
@@ -3936,10 +3951,102 @@ fn parse_named_month_datetime(input: &str, tz: Option<&str>) -> Option<DateTime<
         Some("PST") => FixedOffset::west_opt(8 * 3600),
         Some("PDT") => FixedOffset::west_opt(7 * 3600),
         Some("UTC") | Some("GMT") => FixedOffset::east_opt(0),
-        _ => parse_timezone_offset(tz),
+        _ => parse_timezone_offset(tz).or_else(|| FixedOffset::east_opt(0)),
     }?;
-    let date = NaiveDate::from_ymd_opt(year, month, day)?.and_time(time);
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    // A leading weekday has to be the weekday of the date: "Tue, 01 Jan 2024" is not a date, 1 January 2024 was a Monday.
+    const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    if let Some(first) = parts.first().map(|part| part.to_ascii_lowercase()) {
+        if let Some(index) = WEEKDAYS.iter().position(|day_name| first.starts_with(day_name)) {
+            if date.weekday().num_days_from_monday() as usize != index {
+                return None;
+            }
+        }
+    }
+    let date = date.and_time(time);
     offset.from_local_datetime(&date).single().map(|value| value.with_timezone(&Utc))
+}
+
+/// The error for text that is not a date: `Can't cast [text] to a DateTime.`, BoxLang's wording.
+fn date_cast_error(text: &str) -> String {
+    format!("Can't cast [{}] to a DateTime.", text)
+}
+
+/// Last day of `month` in `year` (Gregorian), or `None` when `month` is not 1 to 12.
+fn last_day_of_month(year: i32, month: u32) -> Option<u32> {
+    let first = NaiveDate::from_ymd_opt(year, month, 1)?;
+    let next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1)? } else { NaiveDate::from_ymd_opt(year, month + 1, 1)? };
+    Some(next.signed_duration_since(first).num_days() as u32)
+}
+
+/// Month number for an English month name or its three letter abbreviation, in any case.
+fn month_from_name(name: &str) -> Option<u32> {
+    const NAMES: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    let lower = name.to_ascii_lowercase();
+    NAMES.iter().position(|full| lower == *full || (lower.len() == 3 && full.starts_with(lower.as_str()))).map(|i| i as u32 + 1)
+}
+
+/// Rewrites date text the way BoxLang reads it, before it is parsed.
+///
+/// - Surrounding white space is dropped and a `{ts '...'}` or `{d '...'}` literal is unwrapped.
+/// - A day past the end of its month is moved to the last day of that month (`2024-02-30` reads as
+///   `2024-02-29`), for `yyyy-mm-dd`, `yyyy/mm/dd`, `m/d/yyyy`, `Mon d, yyyy` and `d Mon yyyy`. A day above 31
+///   stays as it is, so the parser rejects it.
+/// - A time of `24:00` becomes `00:00` and the second value of the pair is `true`: the caller adds one day.
+///
+/// Text that needs none of this comes back unchanged, so the result can be fed to the parser again.
+fn normalize_date_text(input: &str) -> (String, bool) {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static LITERAL: OnceLock<Regex> = OnceLock::new();
+    static MIDNIGHT: OnceLock<Regex> = OnceLock::new();
+    static YMD: OnceLock<Regex> = OnceLock::new();
+    static MDY: OnceLock<Regex> = OnceLock::new();
+    static NAMED_MDY: OnceLock<Regex> = OnceLock::new();
+    static NAMED_DMY: OnceLock<Regex> = OnceLock::new();
+    let literal = LITERAL.get_or_init(|| Regex::new(r"^\{\s*(?:ts|d)\s+'([^']*)'\s*\}$").unwrap());
+    let midnight = MIDNIGHT.get_or_init(|| Regex::new(r"^((?:.*[ T])?)24:00(:00(?:\.0+)?)?((?:Z|[+-]\d{2}:?\d{2})?)$").unwrap());
+    let ymd = YMD.get_or_init(|| Regex::new(r"^(\d{4})([-/])(\d{1,2})[-/](\d{1,2})(.*)$").unwrap());
+    let mdy = MDY.get_or_init(|| Regex::new(r"^(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})(.*)$").unwrap());
+    let named_mdy = NAMED_MDY.get_or_init(|| Regex::new(r"^([A-Za-z]{3,9})\.? (\d{1,2}),? (\d{4})(.*)$").unwrap());
+    let named_dmy = NAMED_DMY.get_or_init(|| Regex::new(r"^(\d{1,2}) ([A-Za-z]{3,9})\.? (\d{4})(.*)$").unwrap());
+
+    let mut text = input.trim().to_string();
+    if let Some(caps) = literal.captures(&text) {
+        text = caps[1].trim().to_string();
+    }
+    let mut next_day = false;
+    if let Some(caps) = midnight.captures(&text) {
+        text = format!("{}00:00{}{}", &caps[1], caps.get(2).map_or("", |m| m.as_str()), &caps[3]);
+        next_day = true;
+    }
+    // The last day of the month when `day` is past the end of it; `None` leaves the text alone.
+    let clamp = |year: i32, month: u32, day: u32| -> Option<u32> {
+        let last = last_day_of_month(year, month)?;
+        (day > last && day <= 31).then_some(last)
+    };
+    let clamped = if let Some(c) = ymd.captures(&text) {
+        let (year, month, day): (i32, u32, u32) = (c[1].parse().unwrap_or(0), c[3].parse().unwrap_or(0), c[4].parse().unwrap_or(0));
+        clamp(year, month, day).map(|last| format!("{}{}{}{}{:02}{}", &c[1], &c[2], &c[3], &c[2], last, &c[5]))
+    } else if let Some(c) = mdy.captures(&text) {
+        let (first, second, mut year): (u32, u32, i32) = (c[1].parse().unwrap_or(0), c[2].parse().unwrap_or(0), c[3].parse().unwrap_or(0));
+        if c[3].len() == 2 {
+            year += 2000;
+        }
+        // "30/02/2024" can only be day first; written back as month, day, year for the parser.
+        let (month, day) = if first > 12 && second <= 12 { (second, first) } else { (first, second) };
+        let last = clamp(year, month, day).unwrap_or(day);
+        (last != second || month != first).then(|| format!("{}/{}/{}{}", month, last, &c[3], &c[4]))
+    } else if let Some(c) = named_mdy.captures(&text) {
+        let (month, day, year): (u32, u32, i32) = (month_from_name(&c[1]).unwrap_or(0), c[2].parse().unwrap_or(0), c[3].parse().unwrap_or(0));
+        clamp(year, month, day).map(|last| format!("{} {}, {}{}", &c[1], last, &c[3], &c[4]))
+    } else if let Some(c) = named_dmy.captures(&text) {
+        let (day, month, year): (u32, u32, i32) = (c[1].parse().unwrap_or(0), month_from_name(&c[2]).unwrap_or(0), c[3].parse().unwrap_or(0));
+        clamp(year, month, day).map(|last| format!("{} {} {}{}", last, &c[2], &c[3], &c[4]))
+    } else {
+        None
+    };
+    (clamped.unwrap_or(text), next_day)
 }
 
 pub(super) fn parse_datetime_input(
@@ -3957,6 +4064,24 @@ pub(super) fn parse_datetime_input(
         return parse_datetime_with_format(input, format, tz);
     }
 
+    let (normalized, next_day) = normalize_date_text(input);
+    if next_day || normalized != input {
+        let parsed = parse_datetime_input(&normalized, None, tz).map_err(|_| date_cast_error(input))?;
+        return Ok(if next_day { parsed + Duration::days(1) } else { parsed });
+    }
+    let parsed = parse_datetime_text(input, tz)?;
+    // BoxLang has no year 0.
+    if parsed.year() < 1 {
+        return Err(date_cast_error(input));
+    }
+    Ok(parsed)
+}
+
+/// Parses date text that [`normalize_date_text`] has already settled, with no explicit format.
+///
+/// # Errors
+/// Returns an error when no supported date, date and time, or time layout matches.
+fn parse_datetime_text(input: &str, tz: Option<&str>) -> Result<DateTime<Utc>, String> {
     if let Some(parsed) = parse_named_month_datetime(input, tz) {
         return Ok(parsed);
     }
@@ -3971,7 +4096,7 @@ pub(super) fn parse_datetime_input(
                 return Ok(offset
                     .from_local_datetime(&date.and_time(time))
                     .single()
-                    .ok_or_else(|| format!("Unable to parse date '{}'", input))?
+                    .ok_or_else(|| date_cast_error(input))?
                     .with_timezone(&Utc));
             }
         }
@@ -4031,12 +4156,19 @@ pub(super) fn parse_datetime_input(
         "%b, %d %Y",
         "%B %d %Y",
         "%b %d %Y",
-        "%m/%Y",
+        "%B %d, %Y",
+        "%b %d, %Y",
+        "%d %B %Y",
+        "%d %b %Y",
     ];
     let meridian_patterns = [
         "%Y-%m-%d %I:%M:%S %p",
         "%b-%d-%Y %I:%M%p",
         "%m/%d/%Y %I:%M %p",
+        "%b %d, %Y %I:%M %p",
+        "%B %d, %Y %I:%M %p",
+        "%b %d, %Y %I:%M:%S %p",
+        "%B %d, %Y %I:%M:%S %p",
     ];
     let lower_input = input.to_ascii_lowercase();
     if lower_input.ends_with(" am") || lower_input.ends_with(" pm") || lower_input.ends_with("am") || lower_input.ends_with("pm") {
@@ -4074,12 +4206,22 @@ pub(super) fn parse_datetime_input(
             return Ok(offset.from_local_datetime(&parsed).single().unwrap().with_timezone(&Utc));
         }
     }
-    if let Some((month, year)) = input.split_once('/').and_then(|(month, year)| Some((month.parse::<u32>().ok()?, year.parse::<i32>().ok()?))) {
-        let date = NaiveDate::from_ymd_opt(year, month, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+    // "12/2025" is a two digit month and a four digit year: the first of that month. "1/2025" and "12/25" are not dates.
+    if let Some((month, year)) = input
+        .split_once('/')
+        .filter(|(month, year)| month.len() == 2 && year.len() == 4)
+        .and_then(|(month, year)| Some((month.parse::<u32>().ok()?, year.parse::<i32>().ok()?)))
+    {
+        let date = NaiveDate::from_ymd_opt(year, month, 1).ok_or_else(|| date_cast_error(input))?.and_hms_opt(0, 0, 0).unwrap();
         let offset = parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
         return Ok(offset.from_local_datetime(&date).single().unwrap().with_timezone(&Utc));
     }
+    // A time is two digit minutes (`1:5` is not one) with optional seconds.
+    let clock_shape = input.split(':').skip(1).all(|part| part.len() >= 2 && part.chars().take(2).all(|c| c.is_ascii_digit()));
     for pattern in ["%H:%M:%S%.f", "%H:%M:%S", "%H:%M"] {
+        if !clock_shape {
+            break;
+        }
         if let Ok(parsed) = NaiveTime::parse_from_str(input, pattern) {
             let date = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap().and_time(parsed);
             let offset = parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
@@ -4087,6 +4229,10 @@ pub(super) fn parse_datetime_input(
         }
     }
     for pattern in naive_patterns {
+        // chrono lets a space in a pattern match nothing, so "Mar 2024" would read as March 20, year 24.
+        if input.split_whitespace().count() < pattern.split_whitespace().count() {
+            continue;
+        }
         if let Ok(parsed) = NaiveDateTime::parse_from_str(input, pattern) {
             let offset =
                 parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
@@ -4107,7 +4253,7 @@ pub(super) fn parse_datetime_input(
         }
     }
 
-    Err(format!("Unable to parse date '{}'", input))
+    Err(date_cast_error(input))
 }
 
 pub(super) fn datetime_from_parts(
@@ -4412,24 +4558,24 @@ fn parse_date_time_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, S
             .get(2)
             .and_then(|name| month_names.iter().position(|month| month.eq_ignore_ascii_case(name)))
             .map(|month| month as u32 + 1)
-            .ok_or_else(|| format!("Unable to parse date '{}'", value))?;
-        let day = words.first().and_then(|value| value.parse::<u32>().ok()).ok_or_else(|| format!("Unable to parse date '{}'", value))?;
-        let year = words.last().and_then(|value| value.parse::<i32>().ok()).ok_or_else(|| format!("Unable to parse date '{}'", value))?;
+            .ok_or_else(|| date_cast_error(&value))?;
+        let day = words.first().and_then(|value| value.parse::<u32>().ok()).ok_or_else(|| date_cast_error(&value))?;
+        let year = words.last().and_then(|value| value.parse::<i32>().ok()).ok_or_else(|| date_cast_error(&value))?;
         datetime_from_parts(year, month, day, 0, 0, 0, 0, tz.as_deref())?
     } else if format.is_none() && locale_lower.starts_with("zh") && value.contains('年') {
         let parts: Vec<&str> = value.split(['年', '月', '日']).filter(|part| !part.is_empty()).collect();
         if parts.len() != 3 {
-            return Err(format!("Unable to parse date '{}'", value));
+            return Err(date_cast_error(&value));
         }
-        let year = parts[0].parse::<i32>().map_err(|_| format!("Unable to parse date '{}'", value))?;
-        let month = parts[1].parse::<u32>().map_err(|_| format!("Unable to parse date '{}'", value))?;
-        let day = parts[2].parse::<u32>().map_err(|_| format!("Unable to parse date '{}'", value))?;
+        let year = parts[0].parse::<i32>().map_err(|_| date_cast_error(&value))?;
+        let month = parts[1].parse::<u32>().map_err(|_| date_cast_error(&value))?;
+        let day = parts[2].parse::<u32>().map_err(|_| date_cast_error(&value))?;
         datetime_from_parts(year, month, day, 0, 0, 0, 0, tz.as_deref())?
     } else if format.is_none() && value.matches('/').count() == 2 && (locale_lower.starts_with("en_au") || locale_lower.starts_with("en_gb")) {
         let parts: Vec<&str> = value.split('/').collect();
-        let day = parts[0].trim().parse::<u32>().map_err(|_| format!("Unable to parse date '{}'", value))?;
-        let month = parts[1].trim().parse::<u32>().map_err(|_| format!("Unable to parse date '{}'", value))?;
-        let year = parts[2].trim().parse::<i32>().map_err(|_| format!("Unable to parse date '{}'", value))?;
+        let day = parts[0].trim().parse::<u32>().map_err(|_| date_cast_error(&value))?;
+        let month = parts[1].trim().parse::<u32>().map_err(|_| date_cast_error(&value))?;
+        let year = parts[2].trim().parse::<i32>().map_err(|_| date_cast_error(&value))?;
         datetime_from_parts(year, month, day, 0, 0, 0, 0, tz.as_deref())?
     } else {
         parse_datetime_input(&value, format.as_deref(), tz.as_deref())?

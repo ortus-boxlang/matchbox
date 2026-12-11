@@ -28,6 +28,8 @@ pub struct ResultDetails {
     pub cached: bool,
     /// The cache key the call named, if any.
     pub cache_key: Option<String>,
+    /// The name of the cache the rows came from, set only when `cached` is true.
+    pub cache_provider: Option<String>,
     /// The cache timeout the call named, in seconds.
     pub cache_timeout: Option<f64>,
     /// The cache idle timeout the call named, in seconds.

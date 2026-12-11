@@ -1,0 +1,15 @@
+// The exception type and message of common runtime errors. BoxLang reports them as Application.
+function t( label, fn ){ try { fn(); println( label & ": no error" ); } catch( any e ){ println( label & ": " & e.type & " | " & e.message ); } }
+t( "divide", ()=>1/0 );
+t( "integer divide", ()=>1\0 );
+t( "mod", ()=>1%0 );
+t( "mod keyword", ()=>1 mod 0 );
+t( "array index past the end", ()=>[1][2] );
+t( "array index 0", ()=>[1][0] );
+t( "array index in range", ()=>[1][1] );
+t( "undefined variable", ()=>nope );
+t( "null dereference", ()=>{ x = javacast( "null", 0 ); return x.a; } );
+t( "listGetAt past the end", ()=>listGetAt( "a,b", 5 ) );
+t( "cast to a number", ()=>javacast( "int", "abc" ) );
+try { x = 1 / 0; } catch( Application e ){ println( "caught by type Application" ); }
+try { javacast( "int", "abc" ); } catch( BoxCastException e ){ println( "caught by type BoxCastException" ); }

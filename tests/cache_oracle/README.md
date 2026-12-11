@@ -14,7 +14,7 @@ python3 tests/cache_oracle/oracle.py check eviction     # only cases whose name 
 
 `BOXLANG_JAR` and `MATCHBOX_BIN` override the jar and the binary. Python standard library only.
 
-Status: **19 of 20** cases pass on MatchBox. The last one (`13_stores`) needs FileSystemStore.
+Status: every case passes on MatchBox (`python3 tests/cache_oracle/oracle.py check`), in the normal and in the shared mode (`cargo test --test cache_oracle_tests`).
 
 ## Writing a case
 

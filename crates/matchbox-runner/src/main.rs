@@ -285,8 +285,13 @@ fn new_vm() -> VM {
 fn main() -> Result<()> {
     // Load ~/.matchbox.env and ./.env, set up the MatchBox home, config and logs.
     #[cfg(not(target_family = "wasm"))]
-    if let Err(e) = matchbox_utility::bootstrap::bootstrap(None, None) {
-        eprintln!("[matchbox] runtime home setup failed: {e}");
+    match matchbox_utility::bootstrap::bootstrap(None, None) {
+        // The services (caches, scheduler) read their settings from the layered configuration.
+        Ok(runtime) => {
+            matchbox_vm::services::configure(&matchbox_vm::services::ServiceConfig { raw: &runtime.config.raw, home: &runtime.home })
+                .map_err(anyhow::Error::msg)?;
+        }
+        Err(e) => eprintln!("[matchbox] runtime home setup failed: {e}"),
     }
 
     // Keep the OS default Ctrl+C action: VM polling cannot interrupt blocked native calls.
@@ -339,13 +344,21 @@ fn main() -> Result<()> {
         }
         None => None,
     };
-    match vm.interpret(chunk) {
+    // The services (the caches among them) start with the program and end with it, as in the command line.
+    #[cfg(not(target_family = "wasm"))]
+    matchbox_vm::services::start(&mut vm).map_err(anyhow::Error::msg)?;
+    let ran = vm.interpret(chunk);
+    #[cfg(not(target_family = "wasm"))]
+    let ended = matchbox_vm::services::shutdown(&mut vm, false).map_err(anyhow::Error::msg);
+    match ran {
         Ok(_val) => {
             #[cfg(target_os = "wasi")]
             if let Some(loaded) = loaded {
                 loaded.unload(&mut vm)?;
             }
             // println!("Result: {}", val);
+            #[cfg(not(target_family = "wasm"))]
+            ended?;
             Ok(())
         }
         Err(e) => {
