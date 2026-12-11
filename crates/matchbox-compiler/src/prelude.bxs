@@ -1536,6 +1536,7 @@ function __bxSchedulerShutdownAll(force) {
     for (var name in schedulerList()) {
         schedulerShutdown(name, force);
     }
+    __bxSchedulerRuntimeEnded();
     __bxSchedulerLog("information", "+ Scheduler Service shutdown");
 }
 
@@ -1610,6 +1611,10 @@ function __bxSchedulerHost(className, file) {
  * this function with the attributes, so only programs that use the tag carry it.
  */
 function __bxScheduleComponent(attributes) {
+    if (__bxSchedulerRemote()) {
+        // On the server a request's VM does not run the scheduler: the scheduler service's VM does.
+        return __bxScheduleForward(attributes);
+    }
     var action = lCase(__bxScheduleAttr(attributes, "action", ""));
     var valid = "create,update,modify,delete,run,pause,resume,list,pauseall,resumeall,reload";
     if (!len(action)) {
@@ -2110,6 +2115,46 @@ function __bxScheduleLoad(schedulerName) {
     }
     server.__bxScheduleLoaded[schedulerName] = true;
     __bxScheduleRegisterRecords(schedulerName);
+}
+
+/**
+ * Sends a `bx:schedule` call to the scheduler service's VM and returns what it answers, as the tag does:
+ * the result (`list` prints it as JSON when the tag has no `result` attribute). The attributes and the
+ * result cross as JSON, so dates come back as text. An error there is raised here with the same message.
+ */
+function __bxScheduleForward(attributes) {
+    var forwarded = {};
+    for (var key in structKeyArray(attributes)) {
+        forwarded[key] = attributes[key];
+    }
+    var action = lCase(__bxScheduleAttr(attributes, "action", ""));
+    var printed = action == "list" && !len(__bxScheduleAttr(attributes, "result", ""));
+    if (printed) {
+        forwarded.result = "listed";
+    }
+    var answer = __bxSchedulerRemoteCall(serializeJSON(forwarded));
+    var result = len(answer) ? deserializeJSON(answer) : null;
+    if (printed) {
+        writeOutput(serializeJSON(result));
+        return null;
+    }
+    return result;
+}
+
+/**
+ * The scheduler service's VM answers the `bx:schedule` calls that requests made, one at a time.
+ */
+function __bxSchedulerServe() {
+    var call = __bxSchedulerRemoteNext();
+    while (!isNull(call)) {
+        try {
+            var result = __bxScheduleComponent(deserializeJSON(call.request));
+            __bxSchedulerRemoteReply(call.id, isNull(result) ? "" : serializeJSON(result), "");
+        } catch (any e) {
+            __bxSchedulerRemoteReply(call.id, "", e.message);
+        }
+        call = __bxSchedulerRemoteNext();
+    }
 }
 
 /**

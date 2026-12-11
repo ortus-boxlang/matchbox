@@ -109,6 +109,101 @@ pub fn has_startup_work() -> bool {
         .unwrap_or(false)
 }
 
+/// A `bx:schedule` call made on another thread, waiting for the scheduler thread's answer. Only owned
+/// text crosses: the attributes as JSON in, the result as JSON out.
+struct RemoteCall {
+    /// The attributes of the call, as JSON.
+    request: String,
+    /// Where the scheduler thread sends the result as JSON, or the message of the error.
+    reply: std::sync::mpsc::Sender<Result<String, String>>,
+}
+
+/// The way into the scheduler thread, once it serves calls.
+static REMOTE: std::sync::Mutex<Option<std::sync::mpsc::Sender<RemoteCall>>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    /// The calls waiting for this thread: set on the scheduler thread, which serves them.
+    static INBOX: RefCell<Option<std::sync::mpsc::Receiver<RemoteCall>>> = const { RefCell::new(None) };
+    /// The calls this thread took and has not answered, by id.
+    static PENDING: RefCell<HashMap<u64, std::sync::mpsc::Sender<Result<String, String>>>> = RefCell::new(HashMap::new());
+    /// The id of the next call this thread takes.
+    static NEXT_CALL: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// Makes this thread the scheduler thread that other threads send `bx:schedule` calls to (the server's
+/// scheduler service). The thread takes them with `__bxSchedulerRemoteNext()` and answers them.
+pub fn serve_remote_calls() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Ok(mut remote) = REMOTE.lock() {
+        *remote = Some(sender);
+    }
+    INBOX.with(|i| *i.borrow_mut() = Some(receiver));
+}
+
+/// Stops serving calls. Callers that wait for an answer get an error, and later calls too.
+pub fn stop_serving_remote_calls() {
+    if let Ok(mut remote) = REMOTE.lock() {
+        *remote = None;
+    }
+    INBOX.with(|i| *i.borrow_mut() = None);
+    PENDING.with(|p| p.borrow_mut().clear());
+}
+
+/// `__bxSchedulerRemote()`: whether `bx:schedule` has to go to the scheduler thread: it serves calls and
+/// this is another thread, a request's VM on the server.
+fn remote_enabled(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let served = REMOTE.lock().map(|r| r.is_some()).unwrap_or(false);
+    let here = INBOX.with(|i| i.borrow().is_some());
+    Ok(BxValue::new_bool(served && !here))
+}
+
+/// `__bxSchedulerRemoteCall( json )`: sends the attributes of a `bx:schedule` call to the scheduler thread and
+/// waits for its answer: the result as JSON (empty for none). The error the scheduler raises is raised here.
+fn remote_call(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let request = text_arg(vm, args, 0, "");
+    let sender = REMOTE.lock().ok().and_then(|r| r.clone());
+    let Some(sender) = sender else { return Err(typed_error(vm, "Application", "The scheduler service is not running".to_string())) };
+    let (reply, answer) = std::sync::mpsc::channel();
+    if sender.send(RemoteCall { request, reply }).is_err() {
+        return Err(typed_error(vm, "Application", "The scheduler service is not running".to_string()));
+    }
+    match answer.recv_timeout(Duration::from_secs(120)) {
+        Ok(Ok(json)) => Ok(string(vm, json)),
+        Ok(Err(message)) => Err(typed_error(vm, "Application", message)),
+        Err(_) => Err(typed_error(vm, "Application", "The scheduler service did not answer".to_string())),
+    }
+}
+
+/// `__bxSchedulerRemoteNext()`: the next call waiting for this thread as `{ id, request }`, or null.
+fn remote_next(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let call = INBOX.with(|i| i.borrow().as_ref().and_then(|receiver| receiver.try_recv().ok()));
+    let Some(call) = call else { return Ok(BxValue::new_null()) };
+    let id = NEXT_CALL.with(|n| n.replace(n.get() + 1));
+    PENDING.with(|p| p.borrow_mut().insert(id, call.reply));
+    let result = vm.struct_new();
+    vm.struct_set(result, "id", BxValue::new_number(id as f64));
+    let request = string(vm, call.request);
+    vm.struct_set(result, "request", request);
+    Ok(BxValue::new_ptr(result))
+}
+
+/// `__bxSchedulerRemoteReply( id, json, error )`: answers a call taken with `__bxSchedulerRemoteNext()`: with the
+/// error when there is one, else with the result as JSON.
+fn remote_reply(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let id = number_arg(vm, args, 0, 0.0) as u64;
+    let (json, error) = (text_arg(vm, args, 1, ""), text_arg(vm, args, 2, ""));
+    if let Some(reply) = PENDING.with(|p| p.borrow_mut().remove(&id)) {
+        let _ = reply.send(if error.is_empty() { Ok(json) } else { Err(error) });
+    }
+    Ok(BxValue::new_null())
+}
+
+/// `__bxSchedulerRuntimeEnded()`: tells the task fibers the runtime ended, so a scheduler started afterwards stops at once.
+fn end_bif(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    set_ended(true);
+    Ok(BxValue::new_null())
+}
+
 /// `__bxSchedulerLog( level, text )`: writes a line of the scheduler's log.
 fn log_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let (level, text) = (text_arg(vm, args, 0, "information"), text_arg(vm, args, 1, ""));
@@ -1898,6 +1993,11 @@ pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("__bxschedulernew".to_string(), NativeBif::positional(scheduler_new));
     bifs.insert("__bxschedulerbootpaths".to_string(), NativeBif::positional(boot_paths));
     bifs.insert("__bxschedulerlog".to_string(), NativeBif::positional(log_bif));
+    bifs.insert("__bxschedulerremote".to_string(), NativeBif::positional(remote_enabled));
+    bifs.insert("__bxschedulerremotecall".to_string(), NativeBif::positional(remote_call));
+    bifs.insert("__bxschedulerremotenext".to_string(), NativeBif::positional(remote_next));
+    bifs.insert("__bxschedulerremotereply".to_string(), NativeBif::positional(remote_reply));
+    bifs.insert("__bxschedulerruntimeended".to_string(), NativeBif::positional(end_bif));
     bifs.insert("__bxschedulerinterrupt".to_string(), NativeBif::positional(interrupt_bif));
     bifs.insert("__bxschedulerwatchstart".to_string(), NativeBif::positional(watch_start));
     bifs.insert("__bxschedulerwatching".to_string(), NativeBif::positional(watch_running));

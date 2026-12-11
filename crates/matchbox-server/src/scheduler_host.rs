@@ -5,7 +5,8 @@
 //! thread of its own. It starts the persisted tasks and the schedulers of `scheduler.schedulers`, watches
 //! the tasks file when `scheduler.reloadOnChange` is on, and shuts them down when the server stops.
 //! Tasks there see what the processes share (the cache, datasources, files), not the variables of an
-//! application's VM.
+//! application's VM. A `bx:schedule` call made while serving a request is sent here as text and answered
+//! here (`__bxSchedulerServe`), so there is one scheduler for the whole server.
 
 use matchbox_compiler::{compile_with_treeshaking, parser};
 use matchbox_vm::{services, vm::VM};
@@ -13,7 +14,7 @@ use std::thread::JoinHandle;
 
 /// The program the scheduler thread runs: it waits until the server stops. While it waits the VM runs
 /// the task fibers; when it ends the services shut down.
-const HOST_PROGRAM: &str = "while ( !__bxSchedulerStopped() ) { sleep( 100 ); }\n";
+const HOST_PROGRAM: &str = "while ( !__bxSchedulerStopped() ) { __bxSchedulerServe(); sleep( 20 ); }\n__bxSchedulerShutdownAll( false );\n";
 
 /// The running scheduler thread of a server.
 pub(crate) struct SchedulerHost {
@@ -65,15 +66,15 @@ fn host_main() -> anyhow::Result<()> {
     // The server has a compiler, but the service loads the same compiled chunk a native binary carries.
     let keep = services::SCRIPT_ROOTS.iter().map(|root| (*root).to_string()).collect();
     services::set_boot_chunk(compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])?);
+    // Requests send their `bx:schedule` calls here, so this thread always runs its loop: a call can come at any time.
+    matchbox_vm::bifs::scheduler::serve_remote_calls();
     services::start(&mut vm).map_err(anyhow::Error::msg)?;
-    // With nothing to run (no tasks, no schedulers, no watched file, no cluster node) the VM has no work to wait for.
-    let ran = if matchbox_vm::bifs::scheduler::has_startup_work_or_watch() || matchbox_vm::bifs::scheduler::cluster_service_info().is_some() {
-        let ast = parser::parse(HOST_PROGRAM, Some("scheduler-service"))?;
-        let chunk = compile_with_treeshaking("scheduler-service", &ast, HOST_PROGRAM, Vec::new(), false, false, false, &[])?;
-        vm.interpret(chunk).map(|_| ())
-    } else {
-        Ok(())
-    };
+    let ran = parser::parse(HOST_PROGRAM, Some("scheduler-service"))
+        .map_err(anyhow::Error::from)
+        .and_then(|ast| compile_with_treeshaking("scheduler-service", &ast, HOST_PROGRAM, Vec::new(), false, false, false, &[]))
+        .and_then(|chunk| vm.interpret(chunk).map(|_| ()));
+    // The loop ended (the server stops, or the VM failed): calls that come now are refused, not left waiting.
+    matchbox_vm::bifs::scheduler::stop_serving_remote_calls();
     while !matchbox_vm::bifs::scheduler::stop_requested() {
         std::thread::park();
     }
