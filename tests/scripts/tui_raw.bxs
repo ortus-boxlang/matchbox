@@ -1,0 +1,15 @@
+// raw( bytes ) queues terminal bytes for after the frame; capabilities() has boolean kitty and sixel keys.
+function expect( actual, expected, label ) {
+    if ( actual != expected ) { throw "#label# failed: expected [#expected#], got [#actual#]"; }
+}
+
+tui = createObject( "rust", "tui.TUI" );
+expect( tui.raw_pending(), "", "nothing queued" );
+tui.raw( "abc" );
+tui.raw( "def" );
+expect( tui.raw_pending(), "abcdef", "raw writes queue in order" );
+
+caps = tui.capabilities();
+expect( isBoolean( caps.kitty ), true, "kitty is a boolean" );
+expect( isBoolean( caps.sixel ), true, "sixel is a boolean" );
+println( "ok" );
