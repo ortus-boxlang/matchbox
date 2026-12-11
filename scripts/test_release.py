@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from release import CLI_FILES, bump, finalize_changelog, metadata, package, prepare_changelog
+from release import CLI_FILES, bump, finalize_changelog, metadata, package, prepare_changelog, sbom, sbom_name
 
 
 class ReleaseTest(unittest.TestCase):
@@ -63,9 +63,10 @@ class ReleaseTest(unittest.TestCase):
                 (root / "Cargo.toml").write_text('[package]\nversion = "0.11.0"\n')
                 directory = root / "assets"
                 directory.mkdir()
-                for name in CLI_FILES:
+                info = metadata(root, snapshot, "123", "a" * 40)
+                for name in CLI_FILES | {sbom_name(info)}:
                     (directory / name).write_bytes(name.encode())
-                package(directory, metadata(root, snapshot, "123", "a" * 40))
+                package(directory, info)
                 properties = (directory / f"version-{channel}.properties").read_text()
                 self.assertEqual(properties.splitlines()[0], f"version={version}")
                 self.assertRegex(properties.splitlines()[1], r"^buildDate=\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
@@ -84,17 +85,51 @@ class ReleaseTest(unittest.TestCase):
                 package(directory, info)
             for name in CLI_FILES:
                 (directory / name).write_bytes(name.encode())
+            with self.assertRaises(ValueError):  # The SBOM is required too.
+                package(directory, info)
+            (directory / "matchbox-0.11.0-snapshot.cdx.json").write_bytes(b"{}")
             package(directory, info)
             document = json.loads((directory / "version.json").read_text())
             self.assertEqual(document["build_version"], "0.11.0-snapshot+123")
-            self.assertEqual(len(document["artifacts"]), 8)
+            self.assertEqual(len(document["artifacts"]), 9)
             for line in (directory / "SHA256SUMS").read_text().splitlines():
                 checksum, name = line.split("  ")
                 self.assertEqual(checksum, hashlib.sha256((directory / name).read_bytes()).hexdigest())
+            for name in CLI_FILES | {"matchbox-0.11.0-snapshot.cdx.json", "version.json", "version-snapshot.properties"}:
+                data = (directory / name).read_bytes()
+                self.assertEqual((directory / f"{name}.sha-256").read_text(), f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+                self.assertEqual((directory / f"{name}.md5").read_text(), f"{hashlib.md5(data).hexdigest()}  {name}\n")
+            self.assertFalse((directory / "SHA256SUMS.sha-256").exists())
             package(directory, info)  # Packaging is repeatable.
             (directory / "matchbox-slim-linux-x64").write_bytes(b"obsolete")
             with self.assertRaises(ValueError):
                 package(directory, info)
+
+
+    def test_sbom_names_ortus_and_the_build_version_and_drops_build_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Cargo.toml").write_text('[package]\nversion = "0.11.0"\n')
+            info = metadata(root, True, "123", "a" * 40)
+            raw = root / "raw.cdx.json"
+            local = f"path+file://{root.resolve().as_posix()}#0.11.0"
+            raw.write_text(json.dumps({
+                "bomFormat": "CycloneDX",
+                "metadata": {"component": {"name": "matchbox", "version": "0.11.0", "bom-ref": local}},
+                "components": [{"name": "dep", "bom-ref": f"path+file://{root.resolve().as_posix()}/crates/dep#dep@0.1.0"}],
+            }))
+            sbom(raw, root, root, info)
+            text = (root / "matchbox-0.11.0-snapshot.cdx.json").read_text()
+            self.assertNotIn(root.resolve().as_posix(), text)
+            document = json.loads(text)
+            component = document["metadata"]["component"]
+            self.assertEqual(component["version"], "0.11.0-snapshot")
+            self.assertEqual(component["bom-ref"], "path+file://.#0.11.0")
+            self.assertEqual(component["licenses"], [{"license": {"id": "Apache-2.0"}}])
+            self.assertEqual(document["metadata"]["supplier"]["name"], "Ortus Solutions, Corp")
+            raw.write_text(json.dumps({"metadata": {"component": {"name": "other"}}}))
+            with self.assertRaises(ValueError):
+                sbom(raw, root, root, info)
 
 
 if __name__ == "__main__":

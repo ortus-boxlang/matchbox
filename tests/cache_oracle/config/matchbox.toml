@@ -1,4 +1,5 @@
 # The datasource the JDBCStore oracle case uses, the MatchBox side of config/boxlang.json.
+# Relative, so it opens in this folder (the tests run here) on every OS; /tmp does not exist on Windows.
 [datasources.jdbcoracle]
 driver = "sqlite"
-database = "/tmp/matchbox_oracle_jdbc_matchbox.db"
+database = "matchbox_oracle_jdbc_matchbox.db"

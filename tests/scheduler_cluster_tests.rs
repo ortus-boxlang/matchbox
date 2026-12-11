@@ -24,6 +24,11 @@ fn start_node(dir: &Path, name: &str, run_ms: u64) -> std::process::Child {
     start_node_with(dir, name, run_ms, "eager", "*/5 * * * * *")
 }
 
+/// `path` as the inside of a JSON string. A Windows path has backslashes, which JSON reads as escapes.
+fn json_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 /// Starts a node in the given cluster mode whose task fires on `cron`.
 fn start_node_with(dir: &Path, name: &str, run_ms: u64, mode: &str, cron: &str) -> std::process::Child {
     let node_dir = dir.join(name);
@@ -32,7 +37,7 @@ fn start_node_with(dir: &Path, name: &str, run_ms: u64, mode: &str, cron: &str) 
         node_dir.join("boxlang.json"),
         format!(
             r#"{{ "cluster": {{ "enabled": true, "heartbeatSeconds": 1 }}, "scheduler": {{ "clusterMode": "{mode}" }}, "caches": {{ "bxcluster": {{ "provider": "BoxCacheProvider", "properties": {{ "objectStore": "FileSystemStore", "directory": "{}/cache" }} }} }} }}"#,
-            dir.display(),
+            json_path(dir),
             mode = mode
         ),
     )

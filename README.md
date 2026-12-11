@@ -8,12 +8,12 @@ These scripts will prompt you to choose between the **Latest Release** or **Snap
 
 **Linux / macOS:**
 ```bash
-curl -sSL https://raw.githubusercontent.com/ortus-boxlang/matchbox/master/install/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/ortus-boxlang/matchbox/main/install/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-iex (Invoke-RestMethod -Uri https://raw.githubusercontent.com/ortus-boxlang/matchbox/master/install/install.ps1)
+iex (Invoke-RestMethod -Uri https://raw.githubusercontent.com/ortus-boxlang/matchbox/main/install/install.ps1)
 ```
 
 **Docker / GHCR:**
@@ -50,9 +50,9 @@ Slim and standalone server binaries are no longer published. Their source/build 
 
 ### Release versioning and downloads
 
-`Cargo.toml` holds the next base version. Develop builds publish `<version>-snapshot+<build-number>`; a push to `master` releases that base version, tags it, and finalizes the changelog. Only after successful publication does CI advance `develop` to the next minor version and start its snapshot build. Stable tags are never overwritten.
+`Cargo.toml` holds the next base version. Develop builds publish `<version>-snapshot+<build-number>`; a push to `main` releases that base version, tags it, and finalizes the changelog. Only after successful publication does CI advance `develop` to the next minor version and start its snapshot build. Stable tags are never overwritten.
 
-GitHub releases retain the platform filenames used by the installers and include `SHA256SUMS` and `version.json`. Downloads are also published under:
+GitHub releases retain the platform filenames used by the installers and include `SHA256SUMS`, `version.json` and `matchbox-<version>.cdx.json`, the CycloneDX software bill of materials (the dependencies of the CLI). Every file also has a `.sha-256` and an `.md5` checksum file next to it (`<hash>  <file>`). Downloads are also published under:
 
 ```text
 https://downloads.ortussolutions.com/ortussolutions/matchbox/<version>/
@@ -60,14 +60,14 @@ https://downloads.ortussolutions.com/ortussolutions/matchbox/latest/
 https://downloads.ortussolutions.com/ortussolutions/matchbox/snapshot/
 ```
 
-For example, `0.11.0-snapshot/matchbox-linux-x64` is the version-keyed development download. Stable version directories are immutable; snapshot and evergreen channels are refreshed without long-lived caching. `version.json` records the build number, source revision, and binary checksums.
+For example, `1.0.0-snapshot/matchbox-linux-x64` is the version-keyed development download. Stable version directories are immutable; snapshot and evergreen channels are refreshed without long-lived caching. `version.json` records the build number, source revision, and binary checksums.
 
 Version discovery follows the Ortus downloads convention:
 
 - [version-latest.properties](https://downloads.ortussolutions.com/ortussolutions/matchbox/version-latest.properties) — latest stable release.
 - [version-snapshot.properties](https://downloads.ortussolutions.com/ortussolutions/matchbox/version-snapshot.properties) — latest development snapshot.
 
-Each file contains `version` (for example, `0.11.0+123` or `0.12.0-snapshot+124`) and `buildDate` (`yyyy-MM-dd HH:mm:ss`, UTC packaging time). Use the version before `+` to locate the version-keyed download directory. These pointers update only after the corresponding downloads have uploaded, without long-lived caching; stable releases and snapshots update only their own pointer.
+Each file contains `version` (for example, `1.0.0+123` or `1.1.0-snapshot+124`) and `buildDate` (`yyyy-MM-dd HH:mm:ss`, UTC packaging time). Use the version before `+` to locate the version-keyed download directory. These pointers update only after the corresponding downloads have uploaded, without long-lived caching; stable releases and snapshots update only their own pointer.
 
 ## Quick Start
 
