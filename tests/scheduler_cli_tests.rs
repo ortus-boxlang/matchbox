@@ -44,12 +44,17 @@ fn runs_until_interrupted_and_shuts_down() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `path` as the inside of a JSON string. A Windows path has backslashes, which JSON reads as escapes.
+fn json_path(path: &std::path::Path) -> String {
+    path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 /// A scratch directory with a `cfg.json` that points `scheduler.tasksFile` at `tasks.json` in it.
 fn report_dir(name: &str, tasks: Option<&str>) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("mb-report-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("home")).unwrap();
-    std::fs::write(dir.join("cfg.json"), format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\" }} }}", dir.join("tasks.json").display())).unwrap();
+    std::fs::write(dir.join("cfg.json"), format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\" }} }}", json_path(&dir.join("tasks.json")))).unwrap();
     if let Some(text) = tasks {
         std::fs::write(dir.join("tasks.json"), text).unwrap();
     }
@@ -218,7 +223,7 @@ fn credentials_are_encrypted_with_the_configured_seed() {
         dir.join("cfg.json"),
         format!(
             "{{ \"scheduler\": {{ \"tasksFile\": \"{}\" }}, \"security\": {{ \"secretSeed\": \"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\" }} }}",
-            dir.join("tasks.json").display()
+            json_path(&dir.join("tasks.json"))
         ),
     )
     .unwrap();
@@ -304,7 +309,7 @@ fn a_persisted_task_without_a_url_runs_its_template() {
     std::fs::write(dir.join("job.bxs"), format!("fileWrite( \"{}\", \"template ran\" );\n", marker.display())).unwrap();
     std::fs::write(
         dir.join("tasks.json"),
-        format!("[ {{ \"task\": \"t\", \"scheduler\": \"bxschedule\", \"path\": \"{}\", \"file\": \"job.bxs\", \"interval\": \"3600\", \"startDate\": \"2099-01-01\" }} ]", dir.display()),
+        format!("[ {{ \"task\": \"t\", \"scheduler\": \"bxschedule\", \"path\": \"{}\", \"file\": \"job.bxs\", \"interval\": \"3600\", \"startDate\": \"2099-01-01\" }} ]", json_path(&dir)),
     )
     .unwrap();
     std::fs::write(dir.join("script.bxs"), "bx:schedule action=\"run\" task=\"t\";\nsleep( 300 );\nschedulerShutdown( \"bxschedule\" );\n").unwrap();
@@ -359,7 +364,7 @@ fn persisted_tasks_are_started_when_the_runtime_starts() {
     std::fs::write(dir.join("job.bxs"), "// nothing\n").unwrap();
     std::fs::write(
         dir.join("tasks.json"),
-        format!("[ {{ \"task\": \"t\", \"scheduler\": \"bxschedule\", \"path\": \"{}\", \"file\": \"job.bxs\", \"interval\": \"3600\", \"startDate\": \"2099-01-01\" }} ]", dir.display()),
+        format!("[ {{ \"task\": \"t\", \"scheduler\": \"bxschedule\", \"path\": \"{}\", \"file\": \"job.bxs\", \"interval\": \"3600\", \"startDate\": \"2099-01-01\" }} ]", json_path(&dir)),
     )
     .unwrap();
     std::fs::write(
@@ -415,7 +420,7 @@ fn scheduler_classes_of_the_configuration_are_registered_and_started() {
     std::fs::write(dir.join("MyScheduler.bx"), "class {\n    function configure() {\n        scheduler.setSchedulerName( \"configured\" );\n    }\n}\n").unwrap();
     std::fs::write(
         dir.join("cfg.json"),
-        format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"schedulers\": [ \"{}\" ] }} }}", dir.join("tasks.json").display(), dir.join("MyScheduler.bx").display()),
+        format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"schedulers\": [ \"{}\" ] }} }}", json_path(&dir.join("tasks.json")), json_path(&dir.join("MyScheduler.bx"))),
     )
     .unwrap();
     std::fs::write(dir.join("script.bxs"), "println( schedulerList().toList() );\nprintln( schedulerGet( \"configured\" ).hasStarted() );\n").unwrap();
@@ -434,7 +439,7 @@ fn watch_dir(name: &str, reload: bool) -> std::path::PathBuf {
     let dir = report_dir(name, None);
     std::fs::write(
         dir.join("cfg.json"),
-        format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"reloadOnChange\": {reload} }} }}", dir.join("tasks.json").display()),
+        format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"reloadOnChange\": {reload} }} }}", json_path(&dir.join("tasks.json"))),
     )
     .unwrap();
     dir
@@ -607,8 +612,8 @@ fn a_task_that_is_still_waiting_when_the_program_ends_is_interrupted_after_the_g
         dir.join("cfg.json"),
         format!(
             "{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"schedulers\": [ \"{}\" ], \"shutdownGraceSeconds\": 1, \"shutdownInterruptGraceSeconds\": 2 }} }}",
-            dir.join("tasks.json").display(),
-            dir.join("Sleeper.bx").display()
+            json_path(&dir.join("tasks.json")),
+            json_path(&dir.join("Sleeper.bx"))
         ),
     )
     .unwrap();

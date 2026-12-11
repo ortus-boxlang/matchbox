@@ -136,9 +136,11 @@ fn a_program_without_resources_builds_as_before() {
     assert!(ok, "{err}");
     let output = Command::new(&exe).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "plain\nfalse\n");
+    // Every native binary is an application bundle (it carries the scheduler code); without
+    // resources the bundle holds no resource files.
     let bytes = fs::read(&exe).unwrap();
-    // Every native binary is an application envelope: it carries the scheduler's code even with no resources.
-    assert!(bytes.ends_with(matchbox_vm::bundle::MAGIC), "no resources: the application envelope, with no files in it");
+    let app = matchbox_vm::bundle::Application::from_executable(&bytes).unwrap();
+    assert!(app.resources.files.is_empty(), "no resources: none are packed");
 }
 
 #[test]
