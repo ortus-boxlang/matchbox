@@ -63,11 +63,11 @@ fn host_main() -> anyhow::Result<()> {
         services::configure(&services::ServiceConfig { raw: &raw, home: &home }).map_err(anyhow::Error::msg)?;
     }
     // The server has a compiler, but the service loads the same compiled chunk a native binary carries.
-    let keep = vec!["__bxSchedulerBoot".to_string(), "__bxSchedulerShutdownAll".to_string()];
+    let keep = services::SCRIPT_ROOTS.iter().map(|root| (*root).to_string()).collect();
     services::set_boot_chunk(compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])?);
     services::start(&mut vm).map_err(anyhow::Error::msg)?;
-    // With nothing to run (no tasks, no schedulers, no watched file) the VM has no work to wait for.
-    let ran = if matchbox_vm::bifs::scheduler::has_startup_work_or_watch() {
+    // With nothing to run (no tasks, no schedulers, no watched file, no cluster node) the VM has no work to wait for.
+    let ran = if matchbox_vm::bifs::scheduler::has_startup_work_or_watch() || matchbox_vm::bifs::scheduler::cluster_service_info().is_some() {
         let ast = parser::parse(HOST_PROGRAM, Some("scheduler-service"))?;
         let chunk = compile_with_treeshaking("scheduler-service", &ast, HOST_PROGRAM, Vec::new(), false, false, false, &[])?;
         vm.interpret(chunk).map(|_| ())
