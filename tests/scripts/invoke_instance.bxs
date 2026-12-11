@@ -9,4 +9,6 @@ assert invoke( g, name, [ "bx" ] ) == "hello bx";
 assert invoke( g, "twice", [ 4 ] ) == 8;
 assert invoke( { f : () => "from struct" }, "f" ) == "from struct";
 try { invoke( g, "missing", [] ); assert false; } catch ( any e ) { assert e.message != ""; }
+function foo() { return "bar"; }
+assert invoke( "", "foo", [] ) == "bar"; // an empty target still looks the function up by name
 println( "invoke instance ok" );
