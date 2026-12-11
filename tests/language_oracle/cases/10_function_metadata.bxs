@@ -1,0 +1,33 @@
+// getMetadata() of a function: name, access, parameters, annotations, return type, closure and lambda flags.
+function show( label, m ){
+	println( "== " & label );
+	for( k in m.keyArray().sort( "text" ) ){
+		v = m[ k ];
+		println( k & " = " & ( isSimpleValue( v ) ? v : ( isArray( v ) ? "array" & v.len() : "struct:" & v.keyArray().sort( "text" ).toList() ) ) );
+	}
+	for( p in m.parameters ){
+		println( "param " & p.name & "|" & p.type & "|" & p.required & "|" & ( isNull( p.default ) ? "nodefault" : p.default ) & "|" & p.keyArray().sort( "text" ).toList() );
+	}
+	println( "annotations: " & m.annotations.keyArray().sort( "text" ).toList() );
+}
+function f( a, required numeric b = 2, string c ) hint="doc" output=false { return a; }
+function g(){ }
+string function typed( numeric n = 5, string s = "x", boolean on = true ){ return s; }
+private function hidden(){ }
+closure = ( x )=>x;
+lambda = ( x )->x;
+show( "f", getMetadata( f ) );
+show( "g", getMetadata( g ) );
+show( "typed", getMetadata( typed ) );
+show( "hidden", getMetadata( hidden ) );
+show( "closure", getMetadata( closure ) );
+show( "lambda", getMetadata( lambda ) );
+println( "after f" );
+numeric function n1(){ }
+struct function n2(){ }
+date function n3(){ }
+Foo function n4(){ }
+component function n5(){ }
+function plist( String s, NUMERIC n, array a, Foo f ){ }
+for( f in [ n1, n2, n3, n4, n5 ] ){ println( getMetadata( f ).name & ": " & getMetadata( f ).returnType ); }
+for( x in getMetadata( plist ).parameters ){ println( x.name & ": " & x.type ); }

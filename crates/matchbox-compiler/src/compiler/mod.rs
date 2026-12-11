@@ -3056,6 +3056,16 @@ impl Compiler {
             name: name.to_ascii_lowercase(), result: result.unwrap_or("any").to_ascii_lowercase(),
             parameters: params.iter().map(|p| (p.name.clone(), p.type_name.as_deref().unwrap_or("any").to_owned(), p.required)).collect(),
             public_instance: !flags.is_static && !flags.access.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("private")), is_abstract,
+            declared_result: flags.return_type.clone(),
+            annotations: flags.annotations.clone(),
+            defaults: params.iter().map(|p| p.default_value.as_ref().and_then(|value| match &value.kind {
+                ExpressionKind::Literal(Literal::String(parts)) if parts.iter().all(|part| matches!(part, StringPart::Text(_))) => {
+                    Some(parts.iter().map(|part| if let StringPart::Text(text) = part { text.as_str() } else { "" }).collect())
+                }
+                ExpressionKind::Literal(Literal::Number(number)) => Some(if number.fract() == 0.0 { format!("{}", *number as i64) } else { number.to_string() }),
+                ExpressionKind::Literal(Literal::Boolean(flag)) => Some(flag.to_string()),
+                _ => None,
+            })).collect(),
         }
     }
 

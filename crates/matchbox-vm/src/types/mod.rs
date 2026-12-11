@@ -235,6 +235,9 @@ pub trait BxVM {
     fn struct_new_ordered(&mut self) -> usize {
         self.struct_new_with_options(&["ordered".to_string()])
     }
+    /// What a user defined function, closure or lambda declares: its name, access, parameters and annotations.
+    /// `None` for any other value, and for a built-in function.
+    fn function_info(&self, _value: BxValue) -> Option<FunctionInfo> { None }
     fn struct_new_with_options(&mut self, _options: &[String]) -> usize {
         self.struct_new()
     }
@@ -686,6 +689,25 @@ pub struct MethodSignature {
     pub parameters: Vec<(String, String, bool)>,
     pub is_abstract: bool,
     pub public_instance: bool,
+    /// The return type as written, `None` when the function declares none. `result` is its lower case form, or `any`.
+    pub declared_result: Option<String>,
+    /// The annotations written after the parameter list (`hint`, `output` and so on), in source order, values as text.
+    pub annotations: Vec<(String, String)>,
+    /// The default of each parameter, as text, for a literal default; `None` for no default or any other expression.
+    /// Same length and order as `parameters`.
+    pub defaults: Vec<Option<String>>,
+}
+
+/// What a callable value declares about itself, for `getMetadata()`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionInfo {
+    /// The declared name; `Closure` or `Lambda` for an unnamed function.
+    pub name: String,
+    pub kind: FunctionKind,
+    /// `public`, `private`, `package` or `remote`; `None` is public.
+    pub access: Option<String>,
+    pub is_static: bool,
+    pub signature: MethodSignature,
 }
 
 impl MethodSignature {
