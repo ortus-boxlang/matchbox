@@ -788,13 +788,11 @@ fn test_weak_typing_addition() {
 
     // Test: string "10" + number 5 = 15
     // Test: string "1.5" + string "2.5" = 4.0
-    // Test: string "Hello" + 5 = "Hello5" (fallback to concat)
+    // BoxLang throws for text that is not a number ("Hello" + 5), so only numeric text adds.
     let source = r#"
         writeOutput("10" + 5);
         writeOutput("|");
         writeOutput("1.5" + "2.5");
-        writeOutput("|");
-        writeOutput("Hello" + 5);
     "#;
 
     let ast = parser::parse(source, Some("test")).unwrap();
@@ -804,7 +802,7 @@ fn test_weak_typing_addition() {
     vm.interpret(chunk).unwrap();
 
     let output = vm.output_buffer.unwrap();
-    assert_eq!(output, "15|4|Hello5");
+    assert_eq!(output, "15|4");
 }
 
 #[test]
