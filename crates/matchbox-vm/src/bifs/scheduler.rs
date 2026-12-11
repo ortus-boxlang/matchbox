@@ -1539,9 +1539,30 @@ fn running_total(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, Strin
     Ok(BxValue::new_number(total as f64))
 }
 
-/// `__bxClusterActive()`: whether a scheduler that runs a clustered task is running, which is when a node takes part in the cluster.
+/// Whether the cluster service is up: a node then takes part in the cluster from startup to shutdown,
+/// whether or not a clustered task runs.
+static CLUSTER_SERVICE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the node loop whether the cluster service is up.
+pub fn set_cluster_service_up(up: bool) {
+    CLUSTER_SERVICE_UP.store(up, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// What the cluster service needs to start: the node, the cluster, its cache and mode and the key it
+/// proves the cache with, `None` when `cluster.enabled` is off.
+pub fn cluster_service_info() -> Option<(String, String, String, String, String)> {
+    let config = cluster_config().filter(|c| c.enabled)?;
+    let key = format!("bxcluster:{}:health:{}", config.name, config.node_id);
+    Some((config.node_id, config.name, config.cache_name, config.mode.name().to_string(), key))
+}
+
+/// `__bxClusterActive()`: whether the node takes part in the cluster: the cluster service is up, or a
+/// scheduler that runs a clustered task is running.
 fn cluster_active(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     let Some(config) = cluster_config().filter(|c| c.enabled) else { return Ok(BxValue::new_bool(false)) };
+    if CLUSTER_SERVICE_UP.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(BxValue::new_bool(true));
+    }
     let active = SCHEDULERS.with(|all| {
         all.borrow().iter().any(|(_, core)| {
             let scheduler = core.borrow();
