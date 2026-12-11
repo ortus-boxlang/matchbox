@@ -826,7 +826,7 @@ function structAppend(target, source, overwrite = true) {
             structInsert(target, key, source[key]);
         }
     }
-    return true;
+    return target;
 }
 
 /**
