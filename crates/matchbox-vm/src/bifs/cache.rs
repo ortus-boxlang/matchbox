@@ -1563,7 +1563,40 @@ pub fn set_application_name(vm: &mut dyn BxVM, name: &str) {
 /// Fails when the `caches` setting is not a struct of struct definitions, or a cache cannot be created.
 pub fn application_start(vm: &mut dyn BxVM, name: &str, caches: Option<BxValue>) -> Result<(), String> {
     set_application_name(vm, name);
+    let names: Vec<String> = declared_caches(vm, caches)?.into_iter().map(|(cache, _, _)| cache).collect();
+    RUNNING_APPLICATIONS.with(|apps| {
+        let mut apps = apps.borrow_mut();
+        apps.retain(|(app, _)| app != name);
+        apps.push((name.to_string(), names));
+    });
     if shared() { application_start_of::<PortableValue>(vm, name, caches) } else { application_start_of::<Held>(vm, name, caches) }
+}
+
+thread_local! {
+    /// The applications of this thread that started and have not ended, for the runtime to end when it goes down.
+    static RUNNING_APPLICATIONS: RefCell<Vec<(String, Vec<String>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Ends the applications that started on this thread and have not ended: shuts down the caches each declared,
+/// with their events. The runtime does this when it goes down.
+///
+/// # Errors
+///
+/// The first error of shutting a cache down. Every application gets its turn.
+pub fn end_running_applications(vm: &mut dyn BxVM) -> Result<(), String> {
+    let running: Vec<(String, Vec<String>)> = RUNNING_APPLICATIONS.with(|apps| std::mem::take(&mut *apps.borrow_mut()));
+    let mut first = None;
+    for (app, names) in running {
+        for name in names {
+            let full = format!("{app}:{name}");
+            let ended = if shared() { ServiceObject::<PortableValue>::shutdown_named(vm, &full) } else { ServiceObject::<Held>::shutdown_named(vm, &full) };
+            if let Err(error) = ended {
+                first.get_or_insert(error);
+            }
+        }
+    }
+    let announced = if shared() { announce_all_events::<PortableValue>(vm) } else { announce_all_events::<Held>(vm) };
+    first.map_or(announced, Err)
 }
 
 /// Shuts down the caches the application `name` declared.
@@ -1572,6 +1605,7 @@ pub fn application_start(vm: &mut dyn BxVM, name: &str, caches: Option<BxValue>)
 ///
 /// The errors of shutting a cache down.
 pub fn application_end(vm: &mut dyn BxVM, name: &str, caches: Option<BxValue>) -> Result<(), String> {
+    RUNNING_APPLICATIONS.with(|apps| apps.borrow_mut().retain(|(app, _)| app != name));
     if shared() { application_end_of::<PortableValue>(vm, name, caches) } else { application_end_of::<Held>(vm, name, caches) }
 }
 
