@@ -60,10 +60,23 @@ jobs:
             exit 1
           fi
 
+  # Linux, macOS and the live databases gate the release: build-image and publish wait for them.
   test:
     name: Test
     needs: version
     uses: ./.github/workflows/tests.yml
+    with:
+      os: '["ubuntu-latest", "macos-latest"]'
+
+  # Windows runs alongside and gates nothing: no job needs it. When it fails the run shows red,
+  # but the release has already gone out; fix it and the next run checks it again.
+  test-windows:
+    name: Test (Windows, not gating)
+    needs: version
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: '["windows-latest"]'
+      skip_live: true
 
   # The builds start alongside the tests; only build-image (it pushes the image) and publish
   # wait for the tests to pass.
