@@ -172,7 +172,7 @@ function arrayDelete(array, value, scope = "one") {
             removed = true;
         }
     }
-    return removed;
+    return array;
 }
 
 /**
@@ -292,7 +292,7 @@ function arrayDeleteNoCase(array, value, scope = "one") {
             removed = true;
         }
     }
-    return removed;
+    return array;
 }
 
 /**
