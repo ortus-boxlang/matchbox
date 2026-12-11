@@ -1,0 +1,96 @@
+== f
+access = public
+annotations = struct:hint,output
+closure = false
+documentation = struct:
+lambda = false
+name = f
+nameAsKey = f
+output = false
+parameters = array3
+returnType = Any
+static = false
+param a|Any|false|nodefault|annotations,default,documentation,name,nameAsKey,required,type
+param b|numeric|true|2|annotations,default,documentation,name,nameAsKey,required,type
+param c|string|false|nodefault|annotations,default,documentation,name,nameAsKey,required,type
+annotations: hint,output
+== g
+access = public
+annotations = struct:
+closure = false
+documentation = struct:
+lambda = false
+name = g
+nameAsKey = g
+output = true
+parameters = array0
+returnType = Any
+static = false
+annotations: 
+== typed
+access = public
+annotations = struct:
+closure = false
+documentation = struct:
+lambda = false
+name = typed
+nameAsKey = typed
+output = true
+parameters = array3
+returnType = String
+static = false
+param n|numeric|false|5|annotations,default,documentation,name,nameAsKey,required,type
+param s|string|false|x|annotations,default,documentation,name,nameAsKey,required,type
+param on|boolean|false|true|annotations,default,documentation,name,nameAsKey,required,type
+annotations: 
+== hidden
+access = private
+annotations = struct:
+closure = false
+documentation = struct:
+lambda = false
+name = hidden
+nameAsKey = hidden
+output = true
+parameters = array0
+returnType = Any
+static = false
+annotations: 
+== closure
+access = public
+annotations = struct:
+closure = true
+documentation = struct:
+lambda = false
+name = Closure
+nameAsKey = Closure
+output = true
+parameters = array1
+returnType = any
+static = false
+param x|Any|false|nodefault|annotations,default,documentation,name,nameAsKey,required,type
+annotations: 
+== lambda
+access = public
+annotations = struct:
+closure = false
+documentation = struct:
+lambda = true
+name = Lambda
+nameAsKey = Lambda
+output = true
+parameters = array1
+returnType = any
+static = false
+param x|Any|false|nodefault|annotations,default,documentation,name,nameAsKey,required,type
+annotations: 
+after f
+n1: Numeric
+n2: Struct
+n3: date
+n4: Foo
+n5: Component
+s: String
+n: NUMERIC
+a: array
+f: Foo
