@@ -3255,7 +3255,9 @@ fn struct_delete_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     }
     if let Some(id) = args[0].as_gc_id() {
         let key = vm.to_string(args[1]);
-        Ok(BxValue::new_bool(vm.struct_remove(id, &key)?))
+        vm.struct_remove(id, &key)?;
+        // As in BoxLang, the struct comes back whether or not the key was there.
+        Ok(args[0])
     } else {
         Err("structDelete() expects a struct as the first argument".to_string())
     }
@@ -3308,7 +3310,7 @@ fn struct_clear_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     }
     if let Some(id) = args[0].as_gc_id() {
         vm.struct_clear(id);
-        Ok(BxValue::new_bool(true))
+        Ok(args[0])
     } else {
         Err("structClear() expects a struct".to_string())
     }
