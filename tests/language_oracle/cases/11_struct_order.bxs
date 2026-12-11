@@ -1,0 +1,33 @@
+// A struct lists its keys in the order of a Java ConcurrentHashMap, not the order they were added. An ordered struct,
+// the result of jsonDeserialize() and the row of a query keep insertion order.
+function show( label, keys ){ println( label & ": " & keys ); }
+show( "abc", { b:2, a:1, c:3 }.keyList() );
+show( "name", { name:1, age:2, boss:3, id:4 }.keyList() );
+show( "mixed case", { "apple":1, "Banana":2, "cherry":3, "Date":4 }.keyList() );
+show( "words", { first:1, second:2, third:3 }.keyList() );
+show( "numbers", { "10":1, "2":2, "33":3 }.keyList() );
+show( "wide", { name:"n", age:2, boss:"b", id:4, Email:"e", active:true, role:"r", user:"u" }.keyList() );
+show( "assigned", ( function(){ s = {}; s.zeta = 1; s.alpha = 2; s.mid = 3; return s; } )().keyList() );
+s = { name:"n", age:2, boss:"b", id:4 }; s.delete( "boss" ); s.extra = 1; show( "after delete", s.keyList() );
+show( "structKeyArray", structKeyArray( { k3:1, k1:2, k2:3 } ).toList() );
+show( "structKeyList", structKeyList( { zz:1, aa:2, mm:3 } ) );
+for( n in [ 5, 20, 47, 48, 49, 60, 96, 97, 150 ] ){
+	big = {};
+	for( i = 1; i <= n; i++ ){ big[ "key" & i ] = i; }
+	show( "keys " & n, big.keyArray().toList() );
+}
+show( "ordered", structNew( "ordered" ).keyList() );
+o = structNew( "ordered" ); o.z = 1; o.a = 2; o.m = 3; show( "ordered z a m", o.keyList() );
+r = ""; for( k in { q:1, w:2, e:3, name:4, age:5 } ){ r &= k & ","; } show( "for in", r );
+r = ""; for( k, v in { name:1, age:2, boss:3 } ){ r &= k & "=" & v & ","; } show( "for key value", r );
+r = ""; { name:1, age:2, boss:3 }.each( ( k, v )=>{ r &= k & ","; } ); show( "each", r );
+show( "map", { name:1, age:2, boss:3 }.map( ( k, v )=>v ).keyList() );
+show( "values", structValueArray( { name:"n", age:"a", boss:"b" } ).toList() );
+show( "json", jsonSerialize( { name:1, age:2, boss:3, id:4 } ) );
+show( "json round trip", jsonDeserialize( '{"z":1,"a":2,"m":3,"b":4}' ).keyList() );
+q = queryNew( "zeta,alpha,mid,beta", "varchar,varchar,varchar,varchar", [ [ "1", "2", "3", "4" ] ] );
+show( "query row", q.getRow( 1 ).keyList() );
+r = ""; for( row in q ){ r &= row.keyList() & ";"; } show( "query loop row", r );
+x = { z:1, a:2 }; structAppend( x, { m:3, b:4 } ); show( "append", x.keyList() );
+show( "copy", structCopy( { name:1, age:2, boss:3 } ).keyList() );
+show( "duplicate", duplicate( { name:1, age:2, boss:3 } ).keyList() );

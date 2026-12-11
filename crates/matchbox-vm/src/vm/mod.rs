@@ -1478,7 +1478,7 @@ impl BxVM for VM {
             for option in options {
                 match option.to_ascii_lowercase().as_str() {
                     "casesensitive" => structure.case_sensitive = true,
-                    "ordered" => structure.ordered = true,
+                    "ordered" | "linked" => structure.ordered = true,
                     _ => {}
                 }
             }
@@ -1586,7 +1586,8 @@ impl BxVM for VM {
             return variables.borrow().keys().cloned().collect();
         }
         if let GcObject::Struct(s) = self.heap.get(id) {
-            return self.shape_key_names(s.shape_id);
+            let keys = self.shape_key_names(s.shape_id);
+            return if s.ordered { keys } else { Self::listed_like_boxlang(keys) };
         }
         Vec::new()
     }
@@ -2646,6 +2647,13 @@ impl VM {
         } else {
             "<invalid>".to_string()
         }
+    }
+
+    /// `keys` (in insertion order) in the order BoxLang lists the keys of a struct that is not `ordered`; see
+    /// [`crate::struct_order`].
+    fn listed_like_boxlang(keys: Vec<String>) -> Vec<String> {
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        crate::struct_order::java_order(&refs).into_iter().map(|position| keys[position].clone()).collect()
     }
 
     /// Field names of a layout in slot order, spelled as they were written.
@@ -7936,9 +7944,16 @@ impl VM {
                                             let spelling = shape.names.get(slot as usize).copied().unwrap_or(intern_id);
                                             let resolved =
                                                 self.interner.resolve(spelling).to_string();
-                                            k.push((intern_id, resolved));
+                                            k.push((slot, intern_id, resolved));
                                         }
-                                        k.sort_by(|a, b| a.1.cmp(&b.1));
+                                        // Insertion order is slot order; an unordered struct is then listed as BoxLang lists it.
+                                        k.sort_by_key(|entry| entry.0);
+                                        let mut k: Vec<(u32, String)> = k.into_iter().map(|(_, intern_id, resolved)| (intern_id, resolved)).collect();
+                                        if !s.ordered {
+                                            let names: Vec<&str> = k.iter().map(|entry| entry.1.as_str()).collect();
+                                            let order = crate::struct_order::java_order(&names);
+                                            k = order.into_iter().map(|position| k[position].clone()).collect();
+                                        }
                                         k
                                     };
                                     if cursor_val < keys.len() {

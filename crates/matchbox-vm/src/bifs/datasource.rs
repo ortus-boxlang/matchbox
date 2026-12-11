@@ -1703,7 +1703,7 @@ fn is_known_sql_type(value: &str) -> bool {
 pub(crate) fn query_result_to_array(vm: &mut dyn BxVM, query: BxQuery) -> Result<BxValue, String> {
     let arr_id = vm.array_new();
     for row_idx in 0..query.record_count {
-        let struct_id = vm.struct_new();
+        let struct_id = vm.struct_new_ordered();
         for (col_idx, col) in query.columns.iter().enumerate() {
             let val = query
                 .data
@@ -1905,7 +1905,7 @@ pub(crate) fn query_result_to_struct(
                 array_id
             }
         };
-        let row_id = vm.struct_new();
+        let row_id = vm.struct_new_ordered();
         for (col_idx, col) in query.columns.iter().enumerate() {
             let val = query
                 .data

@@ -3522,7 +3522,7 @@ fn struct_to_sorted_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, 
     if sort_order_desc {
         sorted_keys.reverse();
     }
-    let new_id = vm.struct_new();
+    let new_id = vm.struct_new_ordered();
     for (_, orig_idx) in &sorted_keys {
         let key = &keys[*orig_idx];
         let val = vm.struct_get(id, key);

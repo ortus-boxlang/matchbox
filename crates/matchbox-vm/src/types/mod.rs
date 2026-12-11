@@ -230,6 +230,11 @@ pub trait BxVM {
     }
     fn struct_len(&self, id: usize) -> usize;
     fn struct_new(&mut self) -> usize;
+    /// A struct that lists its keys in insertion order, as BoxLang's linked structs do (`structNew( "ordered" )`, the
+    /// result of `jsonDeserialize()`, the row of a query).
+    fn struct_new_ordered(&mut self) -> usize {
+        self.struct_new_with_options(&["ordered".to_string()])
+    }
     /// What a user defined function, closure or lambda declares: its name, access, parameters and annotations.
     /// `None` for any other value, and for a built-in function.
     fn function_info(&self, _value: BxValue) -> Option<FunctionInfo> { None }

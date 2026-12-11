@@ -30,6 +30,7 @@ if ( keys2[ 1 ] != "alpha" ) { throw "method: first key should be 'alpha', got: 
 
 // Test that original struct is not modified
 var origKeys = structKeyArray( s1 );
-if ( origKeys[ 1 ] != "zena" ) { throw "original struct should not be modified"; }
+// The original struct still lists its keys in BoxLang's hash order (foo, bar, alpha, zena), not alphabetically.
+if ( origKeys[ 1 ] != "foo" || origKeys[ 4 ] != "zena" ) { throw "original struct should not be modified"; }
 
 println( "structToSorted OK" );
