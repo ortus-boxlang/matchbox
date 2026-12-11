@@ -1104,8 +1104,8 @@ fn add_query_scalar_row(query: &mut BxQuery, row: BxValue, vm: &dyn BxVM) {
 // ─── queryAddRow ─────────────────────────────────────────────────────────────
 #[cfg(feature = "bif-datasource")]
 pub fn query_add_row(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryAddRow() expects 2 arguments: (query, dataStruct)".to_string());
+    if args.is_empty() {
+        return Err("queryAddRow() expects a query: (query [, rows])".to_string());
     }
     let query_id = args[0]
         .as_gc_id()

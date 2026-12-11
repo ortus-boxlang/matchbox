@@ -1,0 +1,14 @@
+no arg: ret=3 3 rows [3,1,] [c,a,]
+count 2: ret=4 4 rows [3,1,,] [c,a,,]
+struct: ret=3 3 rows [3,1,9] [c,a,z]
+partial struct: ret=3 3 rows [3,1,9] [c,a,]
+array: ret=3 3 rows [3,1,7] [c,a,y]
+array of structs: ret=4 4 rows [3,1,5,6] [c,a,m,n]
+member no arg: ret=3 3 rows [3,1,] [c,a,]
+member struct: ret=3 3 rows [3,1,8] [c,a,w]
+addColumn: ret=3 id,name,age
+addColumn typed: ret=3 id,name,age
+member addColumn: ret=3
+setCell: ret=query
+deleteRow: ret=query 1 rows [1] [a]
+deleteColumn: ret=query id
