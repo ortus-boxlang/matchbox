@@ -66,7 +66,10 @@ function arraySlice(array, start = 1, length = 0) {
  */
 function arrayFirst(array, defaultValue = null) {
     if (len(array) == 0) {
-        return defaultValue;
+        if (!isNull(defaultValue)) {
+            return defaultValue;
+        }
+        throw(type = "Application", message = "Cannot return first element of array; array is empty");
     }
     return array[1];
 }
@@ -77,7 +80,11 @@ function arrayFirst(array, defaultValue = null) {
 function arrayLast(array, defaultValue = null) {
     var length = len(array);
     if (length == 0) {
-        return defaultValue;
+        if (!isNull(defaultValue)) {
+            return defaultValue;
+        }
+        // BoxLang's message ends with a space.
+        throw(type = "Application", message = "Cannot return last element of array; array is empty ");
     }
     return array[length];
 }
@@ -112,7 +119,7 @@ function arraySum(array) {
 function arrayAvg(array) {
     var length = len(array);
     if (length == 0) {
-        return 0;
+        throw(type = "Application", message = "You cannot divide by zero.");
     }
     return arraySum(array) / length;
 }
@@ -123,7 +130,7 @@ function arrayAvg(array) {
 function arrayMin(array) {
     var length = len(array);
     if (length == 0) {
-        return null;
+        return 0;
     }
     var result = array[1];
     for (item in array) {
@@ -140,7 +147,7 @@ function arrayMin(array) {
 function arrayMax(array) {
     var length = len(array);
     if (length == 0) {
-        return null;
+        return 0;
     }
     var result = array[1];
     for (item in array) {
@@ -397,7 +404,7 @@ function arrayShift(array, defaultValue) {
         if (!isNull(defaultValue)) {
             return defaultValue;
         }
-        throw "arrayShift() cannot shift an empty array";
+        throw(type = "Application", message = "Cannot shift an element from an empty array without a default value");
     }
     var value = array[1];
     _arrayRemoveAt(array, 1);
