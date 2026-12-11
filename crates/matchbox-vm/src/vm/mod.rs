@@ -5938,6 +5938,13 @@ impl VM {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                     } else if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                        // Zero to a negative power divides by zero, which BoxLang reports instead of returning infinity.
+                        if na == 0.0 && nb < 0.0 {
+                            flush_ip!();
+                            self.throw_error(fiber_idx, "Division by zero")?;
+                            frame_changed = true;
+                            continue 'quantum;
+                        }
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_number(na.powf(nb)));
