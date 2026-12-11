@@ -690,7 +690,7 @@ class PrinterState {
 
             js.console.log("option keys", js.Object.keys(options));
             js.console.log("acceptAllDevices", options.acceptAllDevices);
-            js.console.log("filters", options.filters);
+            js.console.log("filters", options.filters ?: "none");
             js.console.log("optionalServices", options.optionalServices);
 
             this.device = js.navigator.bluetooth.requestDevice(options).get();
