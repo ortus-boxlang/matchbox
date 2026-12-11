@@ -1,4 +1,5 @@
 // boxlang_compat: ortus/boxlang/runtime/bifs/global/io/FileWriteLineTest.java
+nl = ( server.os.name contains "Windows" ) ? char( 13 ) & char( 10 ) : char( 10 );
 p = createTempFile();
 fileWriteLine( p, "box" );
 fileWriteLine( p, "lang" );
@@ -10,7 +11,7 @@ fileDelete( p );
 p = createTempFile();
 fileWriteLine( p, "box" );
 fileWriteLine( p, "lang" );
-assert fileRead( p ) == "box" & chr( 10 ) & "lang" : "testWriteLineSeparatorBefore";
+assert fileRead( p ) == "box" & nl & "lang" : "testWriteLineSeparatorBefore";
 fileDelete( p );
 
 p = createTempFile();
@@ -19,17 +20,17 @@ result = fileWriteLine( f, "box" );
 assert result.toString() == f.toString() : "testWriteLineReturnsFile";
 f.writeLine( "lang" );
 fileClose( f );
-assert fileRead( p ) == "box" & chr( 10 ) & "lang" : "testWriteLineMember";
+assert fileRead( p ) == "box" & nl & "lang" : "testWriteLineMember";
 
 f = fileOpen( p, "append" );
 f.writeLine( "rocks!" );
 f.close();
-assert fileRead( p ) == "box" & chr( 10 ) & "lang" & chr( 10 ) & "rocks!" : "testWriteLineAppend";
+assert fileRead( p ) == "box" & nl & "lang" & nl & "rocks!" : "testWriteLineAppend";
 
 f = fileOpen( p, "write" );
 f.write( "!" );
 f.close();
-assert fileRead( p ) == "box" & chr( 10 ) & "lang" & chr( 10 ) & "rocks!!" : "testWriteModeDoesNotTruncate";
+assert fileRead( p ) == "box" & nl & "lang" & nl & "rocks!!" : "testWriteModeDoesNotTruncate";
 
 r = fileOpen( p );
 threw = false;
