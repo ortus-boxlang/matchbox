@@ -1,0 +1,28 @@
+# cargo-nextest runs each test in its own process, and runs tests from every test binary at once.
+# `cargo test` runs one binary after another, so a slow binary (integration_tests) held up the rest.
+#
+# Run the suite as CI does: cargo nextest run --profile ci
+
+# A static lock in a test file only serializes the tests of one process. Under nextest each test is
+# its own process, so the tests that must not overlap go in a group that runs one test at a time.
+[test-groups]
+# The jdbcoracle cases share one SQLite file in tests/cache_oracle/config.
+cache-oracle = { max-threads = 1 }
+# Each browser test starts a headless Firefox and an HTTP server.
+browser = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(cache_oracle_tests)'
+test-group = 'cache-oracle'
+
+[[profile.default.overrides]]
+filter = 'binary(browser_bundle_integration_tests)'
+test-group = 'browser'
+
+[profile.ci]
+# Report every failure, not only the first.
+fail-fast = false
+# Print a failing test's output when it fails and again in the summary at the end.
+failure-output = "immediate-final"
+# Flag a test that runs over 2 minutes; the Native Fusion builds take that long on a cold cache.
+slow-timeout = { period = "120s" }
