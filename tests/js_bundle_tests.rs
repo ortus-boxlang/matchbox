@@ -239,11 +239,10 @@ fn test_js_numerical_interop() {
 
     let js_content = fs::read_to_string(&output).unwrap();
 
-    // Verify that the generated JS uses the VM's call method which uses js_to_bx
-    // The actual conversion happens in the VM's js_to_bx method.
-    // We can't easily run the WASM here, but we can verify that the VM implementation is correct
-    // and that the generated JS is wired to it.
-    assert!(js_content.contains("vm.call(\"isInt\", args)"));
+    // Verify that the generated JS routes calls through __matchboxCall, which starts the
+    // function on the VM (vm.start/vm.poll); arguments are converted by the VM's js_to_bx.
+    // We can't easily run the WASM here, but we can verify that the generated JS is wired to it.
+    assert!(js_content.contains("__matchboxCall(vm, \"isInt\", args)"));
 }
 
 #[test]
@@ -370,8 +369,7 @@ fn test_js_error_handling() {
 
     let js_content = fs::read_to_string(&output).unwrap();
 
-    // We verify that the exported function calls the VM's call method.
-    // If the VM's call method returns an Error object (via Result::Err),
-    // it will throw in JS.
-    assert!(js_content.contains("await vm.call("));
+    // We verify that the exported function awaits __matchboxCall, which rejects
+    // when the VM reports an error, so the error is thrown in JS.
+    assert!(js_content.contains("await __matchboxCall(vm, "));
 }

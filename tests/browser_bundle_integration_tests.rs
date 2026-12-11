@@ -186,7 +186,11 @@ fn run_browser_page_with_modules(
         return;
     }
 
-    let _guard = BROWSER_TEST_LOCK.lock().unwrap();
+    // A failed browser test poisons the lock; the lock only serializes runs, so
+    // recover it instead of failing every test that runs after the first failure.
+    let _guard = BROWSER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let root = unique_test_dir(test_name);
     fs::create_dir_all(&root).unwrap();

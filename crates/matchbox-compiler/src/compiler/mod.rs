@@ -273,6 +273,9 @@ impl Compiler {
         // BoxLang declares the functions of a script before it runs, so a call can come before the
         // declaration. Imports go first because the function bodies resolve names through them.
         let len = ast.len();
+        // Hoisted functions compile before the script's classes, so record now which classes
+        // have a constructor: `new Name()` in a hoisted function must still call `init`.
+        self.predeclare_class_inits(ast);
         for hoisted in [
             |kind: &StatementKind| matches!(kind, StatementKind::Import { .. }),
             |kind: &StatementKind| matches!(kind, StatementKind::FunctionDecl { .. }),
@@ -3370,6 +3373,54 @@ impl Compiler {
     }
 
     /// Whether `class_name` or one of its ancestors defines `init()`, as far as the compiler can see.
+    /// Records in `class_has_init_map` the classes declared in `ast` that have an `init`
+    /// method, their own or inherited.
+    ///
+    /// Functions are hoisted and compiled before the class declarations of the same script, so
+    /// without this a `new Name()` inside a function would not know that `Name` has a
+    /// constructor and would skip it. A parent declared in the same script is looked up in
+    /// `ast`; any other parent is resolved with [`Self::class_chain_has_init`]. Classes without
+    /// an `init` are left out, so the map entry written when the class compiles still decides.
+    ///
+    /// # Arguments
+    /// * `self` - The compiler whose `class_has_init_map` is filled.
+    /// * `ast` - The statements of the script being compiled.
+    fn predeclare_class_inits(&mut self, ast: &[Statement]) {
+        let mut classes: HashMap<String, (bool, Option<String>)> = HashMap::new();
+        for stmt in ast {
+            if let StatementKind::ClassDecl { name, extends, members, .. } = &stmt.kind {
+                let own_init = members.iter().any(|member| {
+                    matches!(member, ClassMember::Statement(Statement { kind: StatementKind::FunctionDecl { name, .. }, .. })
+                        if name.eq_ignore_ascii_case("init"))
+                });
+                classes.insert(name.to_lowercase(), (own_init, extends.clone()));
+            }
+        }
+        let names: Vec<String> = classes.keys().cloned().collect();
+        for name in names {
+            let mut current = name.clone();
+            let mut has_init = false;
+            for _ in 0..32 {
+                let Some((own_init, extends)) = classes.get(&current.to_lowercase()).cloned() else {
+                    // A parent declared outside this script.
+                    has_init = self.class_chain_has_init(&current, 0);
+                    break;
+                };
+                if own_init {
+                    has_init = true;
+                    break;
+                }
+                match extends {
+                    Some(parent) => current = parent,
+                    None => break,
+                }
+            }
+            if has_init {
+                self.class_has_init_map.insert(name, true);
+            }
+        }
+    }
+
     fn class_chain_has_init(&mut self, class_name: &str, depth: usize) -> bool {
         if depth > 32 {
             return false;
