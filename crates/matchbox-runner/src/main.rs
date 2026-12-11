@@ -270,7 +270,7 @@ fn main() {}
 /// (`createObject("rust", "tui.App")` and the widgets), like `matchbox script.bxs` built with `bif-tui`.
 #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "bif-tui"))]
 fn new_vm() -> VM {
-    let mut vm = VM::new_with_bifs(std::collections::HashMap::new(), matchbox_tui::register_classes());
+    let mut vm = VM::new_with_bifs(matchbox_tui::register_bifs(), matchbox_tui::register_classes());
     vm.set_cli_args(std_env::args().collect());
     vm
 }

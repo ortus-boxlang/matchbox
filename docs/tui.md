@@ -97,6 +97,15 @@ Compatibility. Only what was run is marked verified:
 * **Failures are remembered.** A file that failed (or was over a limit) is remembered by path, size and modification time, so a screen that draws it every frame does not decode it 20 times a second; changing the file tries it again.
 * **Panics.** Every decode, resample and draw runs under `catch_unwind`; a panic is the same as a bad file, and the panic message is not printed (it would wreck a full-screen display). **This holds only in builds that unwind.** The release profile of the `matchbox` binary and of the native runner stub is built with `panic = "unwind"`, so it holds in compiled programs too (tested end to end with an injected decoder panic and with garbage files in `tests/native_tui_image.rs`); it costs about 0.9 MB (10 percent) in the runner stub and no measurable time. A build that sets `panic = "abort"` ends the process on the first panic whatever the code does; there the protection against a decoder panic is the limits and the header checks above, plus the fact that the decoders are fuzzed.
 
+## Raw output and capabilities
+
+* `raw( bytes )` queues a string (escape sequences included, written as UTF-8) that goes to the terminal right after the next `end_frame()` has flushed the cells, at the cursor position the frame left. Use it for a graphics protocol the engine does not draw itself, such as Sixel. Several calls are written in order; nothing is written when no frame ends. `raw_pending()` returns what is queued, so a UI can be tested without a terminal.
+* `capabilities()` returns `{ kitty, sixel }`, both booleans, read from the environment only (the terminal is never asked) and `false` when unknown. `kitty` is true when `image_support()` is `"kitty"`. `sixel` is true when `TERM` contains `sixel` or starts with `foot`, `mlterm` or `contour`, `TERM_PROGRAM` is `WezTerm` or `iTerm.app`, or `MATCHBOX_TUI_IMAGES=sixel`; it is false inside tmux or screen. The `protocol: "sixel"` option of `image` still draws half blocks.
+
+## Decoding pictures
+
+`imageDecode( source, maxWidth, maxHeight )` (a function, not a method; needs `bif-tui`) decodes a PNG or JPEG without drawing it. `source` is a file path or binary data. It returns `{ width, height, rows }`: `rows` is an array of `height` arrays of `width` integers `0xRRGGBB`, with alpha composited over black. The picture is reduced with a box filter to fit `maxWidth` x `maxHeight` pixels (each between 1 and 4096) and is never enlarged. A missing, unreadable, unsupported or oversized picture throws a catchable error (the limits of `image` apply).
+
 ## Colours
 
 `"#RRGGBB"`, `"#RGB"`, `"rgb(r, g, b)"`, the 16 ANSI names (`black red green yellow blue magenta cyan white gray darkgray

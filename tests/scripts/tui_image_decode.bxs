@@ -1,0 +1,39 @@
+// imageDecode( source, maxWidth, maxHeight ): a path or binary in, { width, height, rows } of 0xRRGGBB out.
+function expect( actual, expected, label ) {
+    if ( actual != expected ) { throw "#label# failed: expected [#expected#], got [#actual#]"; }
+}
+
+// 2 x 4 PNG: red, green / blue, white / black, yellow / cyan, magenta
+png = binaryDecode( "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAECAIAAAArjXluAAAAF0lEQVR4nGP4z8DAAMIM/4EAQkM4DP8Bk4gL9QzokT0AAAAASUVORK5CYII=", "base64" );
+
+r = imageDecode( png, 100, 100 );
+expect( r.width, 2, "width" );
+expect( r.height, 4, "height" );
+expect( r.rows.len(), 4, "row count" );
+expect( r.rows[ 1 ][ 1 ], 16711680, "red" );
+expect( r.rows[ 1 ][ 2 ], 65280, "green" );
+expect( r.rows[ 2 ][ 1 ], 255, "blue" );
+expect( r.rows[ 2 ][ 2 ], 16777215, "white" );
+
+// reduced, never enlarged
+small = imageDecode( png, 1, 2 );
+expect( small.width, 1, "reduced width" );
+expect( small.height, 2, "reduced height" );
+big = imageDecode( png, 50, 50 );
+expect( big.width, 2, "not enlarged" );
+
+// a path works too
+file = getTempDirectory() & "/imagedecode-test.png";
+fileWrite( file, png );
+fromFile = imageDecode( file, 100, 100 );
+fileDelete( file );
+expect( fromFile.rows[ 1 ][ 1 ], 16711680, "from a file" );
+
+// bad input is a catchable error
+threw = false;
+try { imageDecode( "/nonexistent/none.png", 4, 4 ); } catch ( any e ) { threw = true; }
+expect( threw, true, "a missing file throws" );
+threw = false;
+try { imageDecode( binaryDecode( "aGVsbG8=", "base64" ), 4, 4 ); } catch ( any e ) { threw = true; }
+expect( threw, true, "a non picture throws" );
+println( "ok" );

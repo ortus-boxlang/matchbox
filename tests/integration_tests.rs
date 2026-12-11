@@ -428,6 +428,60 @@ fn tui_canvas() {
     }
 }
 #[test]
+#[cfg(feature = "bif-tui")]
+fn tui_image_decode() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("scripts")
+        .join("tui_image_decode.bxs");
+
+    if let Err(e) = process_file(
+        &path,
+        false,
+        None,
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        &[],
+        false,
+        None,
+        false,
+        false,
+        false,
+    ) {
+        panic!("Script test 'tui_image_decode.bxs' failed: {}", e);
+    }
+}
+#[test]
+#[cfg(feature = "bif-tui")]
+fn tui_raw() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("scripts")
+        .join("tui_raw.bxs");
+
+    if let Err(e) = process_file(
+        &path,
+        false,
+        None,
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        &[],
+        false,
+        None,
+        false,
+        false,
+        false,
+    ) {
+        panic!("Script test 'tui_raw.bxs' failed: {}", e);
+    }
+}
+#[test]
 fn jit_type_guards() {
     // Cranelift JIT requires more stack space than the default 2MB test thread stack.
     // 32MB is needed on Windows/macOS where MSVC/Apple Clang debug builds have larger

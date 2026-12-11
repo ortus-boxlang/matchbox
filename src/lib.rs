@@ -2378,6 +2378,7 @@ fn run_chunk_with_args(
     #[cfg(feature = "bif-tui")]
     {
         native_classes.extend(matchbox_tui::register_classes());
+        external_bifs.extend(matchbox_tui::register_bifs());
     }
 
     let mut vm = vm::VM::new_with_bifs(external_bifs, native_classes);
