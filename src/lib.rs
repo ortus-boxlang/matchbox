@@ -2622,6 +2622,37 @@ fn fusion_cargo_path(path: &Path) -> String {
     }
 }
 
+/// The build folder that Native Fusion builds share, from `MATCHBOX_FUSION_TARGET_DIR` made
+/// absolute against the current directory; `None` when it is unset or empty, and then each build
+/// uses a folder of its own that is removed afterwards. In a shared folder only the first build
+/// compiles the dependencies, so repeated builds (the test suite, a build script) are much faster.
+fn fusion_shared_target_dir() -> Result<Option<PathBuf>> {
+    match std_env::var_os("MATCHBOX_FUSION_TARGET_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => std::path::absolute(&dir).map(Some).with_context(|| {
+            format!(
+                "Invalid MATCHBOX_FUSION_TARGET_DIR {}",
+                dir.to_string_lossy()
+            )
+        }),
+        None => Ok(None),
+    }
+}
+
+/// Takes the lock of the shared Native Fusion build folder `dir`, creating it when missing. Every
+/// fusion build is the `fusion_build` package, so two builds in one folder would overwrite each
+/// other's artifact: a build holds the lock from `cargo build` until its artifact is copied out.
+/// The lock is released when the returned file is dropped.
+fn lock_fusion_target_dir(dir: &Path) -> Result<fs::File> {
+    fs::create_dir_all(dir)
+        .with_context(|| format!("Failed to create the fusion build folder {}", dir.display()))?;
+    let lock_path = dir.join(".matchbox-fusion.lock");
+    let lock = fs::File::create(&lock_path)
+        .with_context(|| format!("Failed to open {}", lock_path.display()))?;
+    lock.lock()
+        .with_context(|| format!("Failed to lock {}", lock_path.display()))?;
+    Ok(lock)
+}
+
 fn produce_fusion_artifact(
     chunk: &Chunk,
     source_path: &Path,
@@ -3055,6 +3086,19 @@ impl BoxLangVM {
     }
 
     // 4. Build
+    // ESP32 builds with its own toolchain and never shares a folder.
+    let shared_target_dir = if is_esp32 {
+        None
+    } else {
+        fusion_shared_target_dir()?
+    };
+    let _shared_target_lock = shared_target_dir
+        .as_deref()
+        .map(lock_fusion_target_dir)
+        .transpose()?;
+    let target_dir = shared_target_dir
+        .clone()
+        .unwrap_or_else(|| build_dir.join("target"));
     let mut cmd = if is_esp32 {
         let mut c = std::process::Command::new("rustup");
         c.arg("run")
@@ -3078,6 +3122,9 @@ impl BoxLangVM {
             .env_remove("MAKEFLAGS")
             .env_remove("CARGO_MAKEFLAGS")
             .env_remove("CARGO_TARGET_DIR");
+        if let Some(dir) = &shared_target_dir {
+            c.env("CARGO_TARGET_DIR", dir);
+        }
         if build_dir.join("Cargo.lock").exists() {
             c.arg("--offline");
         }
@@ -3151,7 +3198,7 @@ impl BoxLangVM {
         } else {
             "fusion_build"
         };
-        let artifact = build_dir.join("target").join("release").join(exe_name);
+        let artifact = target_dir.join("release").join(exe_name);
         let out_path = output.map(|p| p.to_path_buf()).unwrap_or_else(|| {
             if cfg!(windows) {
                 source_path.with_extension("exe")
@@ -3173,8 +3220,7 @@ impl BoxLangVM {
         } else {
             "wasm32-unknown-unknown"
         };
-        let artifact = build_dir
-            .join("target")
+        let artifact = target_dir
             .join(t_folder)
             .join("release")
             .join("fusion_build.wasm");
@@ -3194,8 +3240,7 @@ impl BoxLangVM {
             out_path.display()
         );
     } else if target == "js" {
-        let artifact = build_dir
-            .join("target")
+        let artifact = target_dir
             .join("wasm32-unknown-unknown")
             .join("release")
             .join("fusion_build.wasm");
@@ -3401,10 +3446,20 @@ pub fn produce_wasi_http_webroot_artifact(_webroot: &Path, _output: &Path) -> Re
     bail!("WASI HTTP target requires the server feature.");
 }
 
+/// The folder Cargo builds `workspace_root` into: `configured` (the `CARGO_TARGET_DIR` value)
+/// when it is set, resolved against `workspace_root` as Cargo does when run there, else
+/// `workspace_root/target`.
+fn cargo_target_dir(workspace_root: &Path, configured: Option<std::ffi::OsString>) -> PathBuf {
+    match configured.filter(|dir| !dir.is_empty()) {
+        Some(dir) => workspace_root.join(dir),
+        None => workspace_root.join("target"),
+    }
+}
+
 fn read_or_build_wasi_http_runner() -> Result<Vec<u8>> {
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let runner_path = workspace_root
-        .join("target")
+    // The cargo build below inherits CARGO_TARGET_DIR, so read the runner from the same place.
+    let runner_path = cargo_target_dir(&workspace_root, std_env::var_os("CARGO_TARGET_DIR"))
         .join("wasm32-wasip2")
         .join("release")
         .join("matchbox_wasi_http_runner.wasm");
@@ -4271,6 +4326,40 @@ helper = { path = "../helper" }
         let err = validate_esp32_target(&ast, true).unwrap_err().to_string();
         assert!(err.contains("cookie helpers"));
         assert!(err.contains("session helpers"));
+    }
+
+    /// A shared fusion build folder is created on first use, and its lock keeps a second build
+    /// out until the first one's file is dropped: two `fusion_build` builds in one folder would
+    /// otherwise overwrite each other's artifact.
+    #[test]
+    fn fusion_target_dir_lock_excludes_a_second_build() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("shared");
+        let first = lock_fusion_target_dir(&dir).unwrap();
+        assert!(dir.join(".matchbox-fusion.lock").is_file());
+        let second = fs::File::open(dir.join(".matchbox-fusion.lock")).unwrap();
+        assert!(matches!(
+            second.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(first);
+        second.try_lock().unwrap();
+    }
+
+    /// The WASI HTTP runner is read from where Cargo built it: `CARGO_TARGET_DIR` when set
+    /// (absolute, or relative to the workspace), else `target`. It used to read `target` always,
+    /// so with CARGO_TARGET_DIR set the build succeeded and the read failed.
+    #[test]
+    fn cargo_target_dir_follows_cargo_target_dir() {
+        let root = Path::new("/work/matchbox");
+        assert_eq!(cargo_target_dir(root, None), root.join("target"));
+        assert_eq!(cargo_target_dir(root, Some("".into())), root.join("target"));
+        assert_eq!(cargo_target_dir(root, Some("out".into())), root.join("out"));
+        let absolute = std::env::temp_dir().join("matchbox-target");
+        assert_eq!(
+            cargo_target_dir(root, Some(absolute.clone().into_os_string())),
+            absolute
+        );
     }
 
     #[cfg(feature = "server")]
