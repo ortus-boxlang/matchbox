@@ -1178,14 +1178,15 @@ function __bxSchedulerDrain(name, run, graceMs, interruptMs) {
     }
     var left = __bxSchedulerRunning(name, run);
     if (left > 0) {
-        writeLog(text = "Scheduler [" & name & "] shutdown: [" & left & "] task(s) still running after [" & (graceMs / 1000) & "s], interrupting them", type = "warning", log = "scheduler");
+        __bxSchedulerLog("warning", "+ Scheduler [" & name & "] shutdown: [" & left & "] task(s) still running after [" & (graceMs / 1000) & "s], interrupting them");
+        __bxSchedulerInterrupt(name, run);
         waited = 0;
         while (__bxSchedulerRunning(name, run) > 0 && waited < interruptMs) {
             sleep(25);
             waited += 25;
         }
         if (__bxSchedulerRunning(name, run) > 0) {
-            writeLog(text = "Scheduler [" & name & "] shutdown: a task is still running [" & (interruptMs / 1000) & "s] after being interrupted", type = "warning", log = "scheduler");
+            __bxSchedulerLog("warning", "+ Scheduler [" & name & "] shutdown: a task is still running [" & (interruptMs / 1000) & "s] after being interrupted");
         }
     }
     __bxSchedulerFinish(name, run);
