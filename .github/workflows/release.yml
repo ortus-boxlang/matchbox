@@ -68,7 +68,7 @@ jobs:
   # The builds start alongside the tests; only build-image (it pushes the image) and publish
   # wait for the tests to pass.
   build-stubs:
-    name: Build Stubs - ${{ matrix.os }}
+    name: Build Stubs - ${{ matrix.tag }}
     needs: version
     runs-on: ${{ matrix.os }}
     env:
@@ -104,10 +104,10 @@ jobs:
       
       - name: Install Cross-Compilers (Linux ARM)
         if: matrix.tag == 'linux-arm'
-        uses: awalsh128/cache-apt-pkgs-action@latest
-        with:
-          packages: gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
-          version: 1.0
+        # Plain apt-get: cache-apt-pkgs-action@latest stopped installing anything and cached an empty set.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
 
       - name: Add i386 Architecture
         if: matrix.tag == 'linux-x86'
@@ -115,10 +115,10 @@ jobs:
 
       - name: Install Cross-Compilers (Linux x86)
         if: matrix.tag == 'linux-x86'
-        uses: awalsh128/cache-apt-pkgs-action@latest
-        with:
-          packages: gcc-multilib libc6-dev-i386
-          version: 1.0
+        # Plain apt-get: cache-apt-pkgs-action@latest stopped installing anything and cached an empty set.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
 
       - name: Build Stubs
         shell: bash
@@ -375,10 +375,10 @@ jobs:
 
       - name: Install Cross-Compilers (Linux ARM)
         if: matrix.target == 'aarch64-unknown-linux-gnu' || matrix.target == 'armv7-unknown-linux-gnueabihf'
-        uses: awalsh128/cache-apt-pkgs-action@latest
-        with:
-          packages: gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
-          version: 1.0
+        # Plain apt-get: cache-apt-pkgs-action@latest stopped installing anything and cached an empty set.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
 
       - name: Add i386 Architecture
         if: matrix.target == 'i686-unknown-linux-gnu'
@@ -386,10 +386,10 @@ jobs:
 
       - name: Install Cross-Compilers (Linux x86)
         if: matrix.target == 'i686-unknown-linux-gnu'
-        uses: awalsh128/cache-apt-pkgs-action@latest
-        with:
-          packages: gcc-multilib libc6-dev-i386
-          version: 1.0
+        # Plain apt-get: cache-apt-pkgs-action@latest stopped installing anything and cached an empty set.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
 
       - name: Build CLI
         shell: bash
