@@ -16,6 +16,7 @@ serde = { version = "1.0", features = ["derive"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matchbox_utility = { path = "../matchbox-utility" }
+matchbox_compiler = { path = "../matchbox-compiler", default-features = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wasm-bindgen = "0.2"
