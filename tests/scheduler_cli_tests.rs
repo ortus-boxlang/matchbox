@@ -599,3 +599,31 @@ fn a_native_binary_without_a_tasks_file_starts_nothing() {
     assert_eq!(text.trim(), "0", "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_task_that_is_still_waiting_when_the_program_ends_is_interrupted_after_the_grace() {
+    let dir = report_dir("interrupt", None);
+    std::fs::write(
+        dir.join("Sleeper.bx"),
+        "class {\n    function configure() {\n        scheduler.setSchedulerName( \"sleeper\" );\n        scheduler.task( \"slow\" ).call( function() { sleep( 60000 ); } ).every( 60, \"seconds\" );\n    }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("cfg.json"),
+        format!(
+            "{{ \"scheduler\": {{ \"tasksFile\": \"{}\", \"schedulers\": [ \"{}\" ], \"shutdownGraceSeconds\": 1, \"shutdownInterruptGraceSeconds\": 2 }} }}",
+            json_path(&dir.join("tasks.json")),
+            json_path(&dir.join("Sleeper.bx"))
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("script.bxs"), "sleep( 500 );\nprintln( \"done\" );\n").unwrap();
+    let began = std::time::Instant::now();
+    let text = run_script_with_deadline(&dir);
+    let took = began.elapsed();
+    assert_eq!(text.trim(), "done", "{text}");
+    assert!(took < std::time::Duration::from_secs(20), "the task held the process for {took:?}");
+    let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
+    assert!(log.contains("task(s) still running after [1s], interrupting them"), "{log}");
+    let _ = std::fs::remove_dir_all(dir);
+}

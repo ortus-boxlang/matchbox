@@ -331,6 +331,7 @@ script_test!(vm_null_concat, "vm_null_concat.bxs");
 script_test!(vm_scheduler_object_task, "vm_scheduler_object_task.bxs");
 script_test!(vm_scheduler_class, "vm_scheduler_class.bxs");
 script_test!(vm_scheduler_drain, "vm_scheduler_drain.bxs");
+script_test!(vm_scheduler_interrupt, "vm_scheduler_interrupt.bxs");
 #[cfg(feature = "qoq")]
 script_test!(vm_qoq_query_execute, "vm_qoq_query_execute.bxs");
 #[cfg(feature = "qoq")]
