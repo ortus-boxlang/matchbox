@@ -88,7 +88,11 @@ thread_local! {
 
 /// The file `bx:schedule` keeps its tasks in: `scheduler.tasksFile`, or `config/tasks.json` in the MatchBox home.
 pub fn tasks_file() -> std::path::PathBuf {
-    let home = HOME.with(|h| h.borrow().clone());
+    let mut home = HOME.with(|h| h.borrow().clone());
+    if home.as_os_str().is_empty() {
+        // A thread nobody configured has no MatchBox home: never resolve the default under the filesystem root.
+        home = std::env::temp_dir().join("matchbox-unconfigured-home");
+    }
     let configured = settings().tasks_file.unwrap_or_else(|| "${boxlang-home}/config/tasks.json".to_string());
     let expanded = configured.replace("${boxlang-home}", &home.to_string_lossy()).replace("${matchbox-home}", &home.to_string_lossy());
     let path = std::path::PathBuf::from(expanded);
@@ -130,14 +134,24 @@ thread_local! {
     static NEXT_CALL: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
-/// Makes this thread the scheduler thread that other threads send `bx:schedule` calls to (the server's
-/// scheduler service). The thread takes them with `__bxSchedulerRemoteNext()` and answers them.
-pub fn serve_remote_calls() {
+/// The inbox of the scheduler thread, opened before the thread runs so no call is missed while it starts.
+pub struct RemoteInbox(std::sync::mpsc::Receiver<RemoteCall>);
+
+/// Opens the way for other threads to send `bx:schedule` calls to the scheduler thread (the server's scheduler
+/// service). From now on a call waits for the thread to serve it, which it does once it runs [`RemoteInbox::serve`].
+pub fn open_remote_calls() -> RemoteInbox {
     let (sender, receiver) = std::sync::mpsc::channel();
     if let Ok(mut remote) = REMOTE.lock() {
         *remote = Some(sender);
     }
-    INBOX.with(|i| *i.borrow_mut() = Some(receiver));
+    RemoteInbox(receiver)
+}
+
+impl RemoteInbox {
+    /// Makes this thread the one that serves the calls: it takes them with `__bxSchedulerRemoteNext()` and answers them.
+    pub fn serve(self) {
+        INBOX.with(|i| *i.borrow_mut() = Some(self.0));
+    }
 }
 
 /// Stops serving calls. Callers that wait for an answer get an error, and later calls too.

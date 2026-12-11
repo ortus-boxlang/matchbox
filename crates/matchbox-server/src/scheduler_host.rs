@@ -30,11 +30,14 @@ impl SchedulerHost {
     ///
     /// Fails when the thread cannot be spawned. A scheduler that cannot start is logged and does not stop the server.
     pub(crate) fn start() -> anyhow::Result<Self> {
+        // Open the way for `bx:schedule` calls now, before the thread has compiled and started anything: a request
+        // that comes early waits for the scheduler instead of running the tag in its own VM.
+        let inbox = matchbox_vm::bifs::scheduler::open_remote_calls();
         let thread = std::thread::Builder::new()
             .name("matchbox-scheduler-service".into())
             .stack_size(crate::VM_THREAD_STACK_SIZE)
-            .spawn(|| {
-                if let Err(error) = host_main() {
+            .spawn(move || {
+                if let Err(error) = host_main(inbox) {
                     eprintln!("[matchbox] scheduler service stopped: {error:#}");
                 }
             })?;
@@ -58,7 +61,7 @@ impl SchedulerHost {
 /// removes every cache, and the caches are shared by every worker VM of the server. So the thread
 /// never shuts them down on its own, not when it has no work and not when its VM fails; it waits for
 /// [`SchedulerHost::stop`] first.
-fn host_main() -> anyhow::Result<()> {
+fn host_main(inbox: matchbox_vm::bifs::scheduler::RemoteInbox) -> anyhow::Result<()> {
     let mut vm = VM::new();
     if let Some((raw, home)) = services::process_config() {
         services::configure(&services::ServiceConfig { raw: &raw, home: &home }).map_err(anyhow::Error::msg)?;
@@ -67,7 +70,7 @@ fn host_main() -> anyhow::Result<()> {
     let keep = services::SCRIPT_ROOTS.iter().map(|root| (*root).to_string()).collect();
     services::set_boot_chunk(compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])?);
     // Requests send their `bx:schedule` calls here, so this thread always runs its loop: a call can come at any time.
-    matchbox_vm::bifs::scheduler::serve_remote_calls();
+    inbox.serve();
     services::start(&mut vm).map_err(anyhow::Error::msg)?;
     let ran = parser::parse(HOST_PROGRAM, Some("scheduler-service"))
         .map_err(anyhow::Error::from)
