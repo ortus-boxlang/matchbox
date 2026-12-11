@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     branches:
-      - master
+      - main
   workflow_call:
     inputs:
       snapshot:
@@ -65,9 +65,11 @@ jobs:
     needs: version
     uses: ./.github/workflows/tests.yml
 
+  # The builds start alongside the tests; only build-image (it pushes the image) and publish
+  # wait for the tests to pass.
   build-stubs:
     name: Build Stubs - ${{ matrix.os }}
-    needs: test
+    needs: version
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -176,7 +178,7 @@ jobs:
   build-esp32-stubs:
     if: false
     name: Build ESP32 Stubs - ${{ matrix.tag }}
-    needs: test
+    needs: version
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -447,9 +449,38 @@ jobs:
           name: ${{ matrix.output_name }}
           path: dist/${{ matrix.output_name }}
 
+  sbom:
+    name: Software bill of materials
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - name: Generate the CycloneDX SBOM
+        run: |
+          # The dependencies of the shipped CLI (its release features) on every platform it ships
+          # for. Build-only dependencies are not shipped and are left out, as in BoxLang's SBOM.
+          cargo cyclonedx --format json --spec-version 1.6 --features cross-compile,bif-tui \
+            --target all --no-build-deps --override-filename sbom-raw
+          ARGS=()
+          if [ "$SNAPSHOT" = true ]; then ARGS+=(--snapshot); fi
+          mkdir -p sbom-out
+          python3 scripts/release.py sbom "${ARGS[@]}" --build-id "$GITHUB_RUN_NUMBER" \
+            --revision "$GITHUB_SHA" --input sbom-raw.json --directory sbom-out
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: matchbox-sbom
+          path: sbom-out/*.cdx.json
+          if-no-files-found: error
+
   build-image:
     name: Build Docker Image
-    needs: [build-clis, version]
+    needs: [build-clis, test, version]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -536,7 +567,7 @@ jobs:
 
   publish:
     name: Publish GitHub and S3 downloads
-    needs: [build-clis, build-image, version]
+    needs: [build-clis, build-image, sbom, test, version]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -578,7 +609,8 @@ jobs:
         run: |
           printf '%s\n' "Snapshot $BUILD_VERSION" "Revision: $GITHUB_SHA" '' \
             'Download matchbox-<os>-<arch> for the full CLI. Docker supports Linux amd64 and arm64.' \
-            'SHA256SUMS and version.json describe this build.' > release_notes.md
+            'SHA256SUMS and version.json describe this build. Every file has .sha-256 and .md5 checksums,' \
+            "and matchbox-$VERSION.cdx.json is its CycloneDX bill of materials." > release_notes.md
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -657,7 +689,7 @@ jobs:
           git add CHANGELOG.md
           git commit -m "Finalize changelog for v$RELEASE_VERSION"
           # Normal pushes refuse concurrent branch updates; never overwrite them.
-          git push origin HEAD:master
+          git push origin HEAD:main
           git fetch origin develop
           git checkout -b prepare-next-release origin/develop
           python3 scripts/release.py bump --released-version "$RELEASE_VERSION"

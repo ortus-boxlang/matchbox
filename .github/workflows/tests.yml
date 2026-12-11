@@ -9,7 +9,7 @@ name: Tests
 
 on:
   pull_request:
-    branches: [develop, master]
+    branches: [develop, main]
   workflow_call:
   workflow_dispatch:
 
@@ -112,6 +112,15 @@ jobs:
           cp target/wasm32-unknown-unknown/release/matchbox_runner.wasm stubs/runner_stub_wasm32-unknown-unknown.wasm
           test -s stubs/runner_stub_wasm32-unknown-unknown.wasm
       - name: Run Tests
+        env:
+          # Line numbers in backtraces without full debug info: faster compiles and links.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          # The Native Fusion tests build a release runtime from scratch. They check that it
+          # builds and runs, not its size, so skip the slow size optimizations there.
+          # Shipped binaries are built in release.yml and keep the full release profile.
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
         run: cargo test
 
   live:
