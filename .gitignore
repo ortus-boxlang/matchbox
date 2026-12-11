@@ -40,3 +40,4 @@ reference/
 /benchmarks/runtime/results/
 /benchmarks/instructions/results/
 /src/stubs.rs
+tests/cache_oracle/config/*.db

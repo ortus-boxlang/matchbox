@@ -418,7 +418,8 @@ fn test_json_helpers() {
 
         if (!isJSON(json)) { throw "isJSON failed"; }
         if (isJSON("not json")) { throw "isJSON false-positive"; }
-        if (json != '{"name":"MatchBox","values":[1,2,null,true,false]}') {
+        // BoxLang's key order: "values" comes before "name".
+        if (json != '{"values":[1,2,null,true,false],"name":"MatchBox"}') {
             throw "serializeJSON failed: " & json;
         }
         if (member_json != json) { throw "member toJSON failed"; }
@@ -950,8 +951,11 @@ fn test_quoted_struct_literal_keys_preserve_original_case() {
 
     vm.interpret(chunk).unwrap();
 
+    // Sorted, so the check is about the keys' case and not the struct's key order.
     let output = vm.output_buffer.unwrap();
-    assert_eq!(output, "acceptAllDevices|optionalServices");
+    let mut keys: Vec<&str> = output.split('|').collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["acceptAllDevices", "optionalServices"]);
 }
 
 fn rejected_future(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {

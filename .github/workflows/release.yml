@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     branches:
-      - master
+      - main
   workflow_call:
     inputs:
       snapshot:
@@ -61,100 +61,15 @@ jobs:
           fi
 
   test:
-    name: Test - ${{ matrix.os }}
+    name: Test
     needs: version
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      # build.rs reads Git/date and writes generated files outside OUT_DIR.
-      KACHE_BUILD_SCRIPT_CACHE: "0"
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        id: rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown, wasm32-wasip1, wasm32-wasip2
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
-        with:
-          key: test
-          cache-bin: false
-          # Cache only dependencies, not workspace or incremental artifacts.
-          # On the Linux pilot Kache owns compiler artifacts instead.
-          cache-targets: ${{ matrix.os != 'ubuntu-latest' }}
-      - name: Cache Kache Store
-        if: matrix.os == 'ubuntu-latest'
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/kache
-          key: kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('**/Cargo.lock') }}-
-            kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
-      - name: Set Up Kache (Linux Pilot)
-        if: matrix.os == 'ubuntu-latest'
-        uses: kunobi-ninja/kache-action@b3491d5f4893a6513cb0162a72c735357f066569 # v1
-        with:
-          version: v1.0.0
-          github-cache: false
-          cache-dir: ${{ runner.temp }}/kache
-          cache-executables: true
-          max-size: 2GiB
-          pr-comment: false
-      - name: Install wasm-bindgen-cli
-        shell: bash
-        run: |
-          VERSION="0.2.114"
-          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
-            URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-unknown-linux-musl.tar.gz"
-            DIR="wasm-bindgen-$VERSION-x86_64-unknown-linux-musl"
-          elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
-            # Check architecture
-            ARCH=$(uname -m)
-            if [[ "$ARCH" == "arm64" ]]; then
-              URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-aarch64-apple-darwin.tar.gz"
-              DIR="wasm-bindgen-$VERSION-aarch64-apple-darwin"
-            else
-              URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-apple-darwin.tar.gz"
-              DIR="wasm-bindgen-$VERSION-x86_64-apple-darwin"
-            fi
-          elif [[ "${{ matrix.os }}" == "windows-latest" ]]; then
-            URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-pc-windows-msvc.tar.gz"
-            DIR="wasm-bindgen-$VERSION-x86_64-pc-windows-msvc"
-          fi
-          
-          echo "Downloading wasm-bindgen from $URL"
-          curl -L "$URL" | tar -xz
-          echo "$(pwd)/$DIR" >> $GITHUB_PATH
-      - name: Setup Firefox
-        if: matrix.os == 'ubuntu-latest'
-        uses: browser-actions/setup-firefox@v1
-      - name: Install Browser Dependencies (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          # Ensure basic browser dependencies are met
-          sudo apt-get install -y libdbus-glib-1-2
-          # Use Playwright to install all system dependencies for Firefox
-          npx playwright install-deps firefox
-      - name: Build Web Runner Stub (Ubuntu)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          mkdir -p stubs
-          cargo build --manifest-path crates/matchbox-runner/Cargo.toml --release --target wasm32-unknown-unknown --features js
-          cp target/wasm32-unknown-unknown/release/matchbox_runner.wasm stubs/runner_stub_wasm32-unknown-unknown.wasm
-          test -s stubs/runner_stub_wasm32-unknown-unknown.wasm
-      - name: Run Tests
-        run: cargo test
+    uses: ./.github/workflows/tests.yml
 
+  # The builds start alongside the tests; only build-image (it pushes the image) and publish
+  # wait for the tests to pass.
   build-stubs:
     name: Build Stubs - ${{ matrix.os }}
-    needs: test
+    needs: version
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -263,7 +178,7 @@ jobs:
   build-esp32-stubs:
     if: false
     name: Build ESP32 Stubs - ${{ matrix.tag }}
-    needs: test
+    needs: version
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -534,9 +449,38 @@ jobs:
           name: ${{ matrix.output_name }}
           path: dist/${{ matrix.output_name }}
 
+  sbom:
+    name: Software bill of materials
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - name: Generate the CycloneDX SBOM
+        run: |
+          # The dependencies of the shipped CLI (its release features) on every platform it ships
+          # for. Build-only dependencies are not shipped and are left out, as in BoxLang's SBOM.
+          cargo cyclonedx --format json --spec-version 1.6 --features cross-compile,bif-tui \
+            --target all --no-build-deps --override-filename sbom-raw
+          ARGS=()
+          if [ "$SNAPSHOT" = true ]; then ARGS+=(--snapshot); fi
+          mkdir -p sbom-out
+          python3 scripts/release.py sbom "${ARGS[@]}" --build-id "$GITHUB_RUN_NUMBER" \
+            --revision "$GITHUB_SHA" --input sbom-raw.json --directory sbom-out
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: matchbox-sbom
+          path: sbom-out/*.cdx.json
+          if-no-files-found: error
+
   build-image:
     name: Build Docker Image
-    needs: [build-clis, version]
+    needs: [build-clis, test, version]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -623,7 +567,7 @@ jobs:
 
   publish:
     name: Publish GitHub and S3 downloads
-    needs: [build-clis, build-image, version]
+    needs: [build-clis, build-image, sbom, test, version]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -665,7 +609,8 @@ jobs:
         run: |
           printf '%s\n' "Snapshot $BUILD_VERSION" "Revision: $GITHUB_SHA" '' \
             'Download matchbox-<os>-<arch> for the full CLI. Docker supports Linux amd64 and arm64.' \
-            'SHA256SUMS and version.json describe this build.' > release_notes.md
+            'SHA256SUMS and version.json describe this build. Every file has .sha-256 and .md5 checksums,' \
+            "and matchbox-$VERSION.cdx.json is its CycloneDX bill of materials." > release_notes.md
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -744,7 +689,7 @@ jobs:
           git add CHANGELOG.md
           git commit -m "Finalize changelog for v$RELEASE_VERSION"
           # Normal pushes refuse concurrent branch updates; never overwrite them.
-          git push origin HEAD:master
+          git push origin HEAD:main
           git fetch origin develop
           git checkout -b prepare-next-release origin/develop
           python3 scripts/release.py bump --released-version "$RELEASE_VERSION"

@@ -43,16 +43,57 @@ def metadata(root, snapshot, build_id, revision):
     }
 
 
+CHECKSUM_EXTENSIONS = {"sha-256": "sha256", "md5": "md5"}
+
+
+def sbom_name(info):
+    """File name of the CycloneDX SBOM for this build, as BoxLang names its own."""
+    return f"matchbox-{info['version']}.cdx.json"
+
+
+def sbom(raw_path, directory, root, info):
+    """Writes the release SBOM from the raw `cargo cyclonedx` output.
+
+    Ortus becomes the supplier, the license Apache-2.0 and the version the build's version
+    (1.0.0-snapshot for a snapshot). Absolute paths of the build machine become `file://.`.
+    """
+    text = raw_path.read_text()
+    text = text.replace(f"file://{root.resolve().as_posix()}", "file://.")
+    document = json.loads(text)
+    supplier = {"name": "Ortus Solutions, Corp", "url": ["https://www.ortussolutions.com"]}
+    component = document["metadata"]["component"]
+    if component.get("name") != "matchbox":
+        raise ValueError("The SBOM must describe the matchbox package")
+    document["metadata"]["supplier"] = supplier
+    component["supplier"] = supplier
+    component["version"] = info["version"]
+    component["licenses"] = [{"license": {"id": "Apache-2.0"}}]
+    (directory / sbom_name(info)).write_text(json.dumps(document, indent=2) + "\n")
+
+
+def write_checksums(path):
+    """Writes `<file>.sha-256` and `<file>.md5` next to `path`, as `<hash>  <file>` lines."""
+    data = path.read_bytes()
+    for extension, algorithm in CHECKSUM_EXTENSIONS.items():
+        digest = hashlib.new(algorithm, data).hexdigest()
+        (path.parent / f"{path.name}.{extension}").write_text(f"{digest}  {path.name}\n")
+
+
 def package(directory, info):
-    files = {path.name for path in directory.iterdir() if path.is_file()}
     properties_name = f"version-{info['channel']}.properties"
-    if files - {"version.json", "SHA256SUMS", properties_name} != CLI_FILES:
-        raise ValueError("Expected exactly the eight full CLI binaries")
+    sbom_file = sbom_name(info)
+    generated = {"version.json", "SHA256SUMS", properties_name}
+    files = {
+        path.name for path in directory.iterdir()
+        if path.is_file() and path.suffix.lstrip(".") not in CHECKSUM_EXTENSIONS
+    }
+    if files - generated != CLI_FILES | {sbom_file}:
+        raise ValueError(f"Expected exactly the eight full CLI binaries and {sbom_file}")
     artifacts = []
-    for name in sorted(CLI_FILES):
+    for name in sorted(CLI_FILES) + [sbom_file]:
         path = directory / name
         if path.stat().st_size == 0:
-            raise ValueError(f"Empty CLI binary: {name}")
+            raise ValueError(f"Empty release file: {name}")
         with path.open("rb") as file:
             checksum = hashlib.file_digest(file, "sha256").hexdigest()
         artifacts.append({"file": name, "sha256": checksum})
@@ -64,6 +105,8 @@ def package(directory, info):
     for name in ("version.json", properties_name):
         artifacts.append({"file": name, "sha256": hashlib.sha256((directory / name).read_bytes()).hexdigest()})
     (directory / "SHA256SUMS").write_text("".join(f"{item['sha256']}  {item['file']}\n" for item in artifacts))
+    for item in artifacts:
+        write_checksums(directory / item["file"])
 
 
 def unreleased_section(text):
@@ -141,12 +184,13 @@ def bump(root, released_version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["metadata", "package", "finalize", "bump", "prepare-changelog"])
+    parser.add_argument("command", choices=["metadata", "package", "sbom", "finalize", "bump", "prepare-changelog"])
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--build-id")
     parser.add_argument("--revision")
     parser.add_argument("--directory", type=Path)
+    parser.add_argument("--input", type=Path)
     parser.add_argument("--released-version")
     parser.add_argument("--original-changelog", type=Path)
     parser.add_argument("--released-changelog", type=Path)
@@ -173,11 +217,15 @@ def main():
         (args.root / "release_notes.md").write_text(notes + "\n")
         return
     if args.build_id is None or args.revision is None:
-        parser.error("metadata/package require --build-id and --revision")
+        parser.error("metadata/package/sbom require --build-id and --revision")
     info = metadata(args.root, args.snapshot, args.build_id, args.revision)
     if args.command == "metadata":
         for key, value in info.items():
             print(f"{key}={value}")
+    elif args.command == "sbom":
+        if args.input is None or args.directory is None:
+            parser.error("sbom requires --input and --directory")
+        sbom(args.input, args.directory, args.root, info)
     else:
         if args.directory is None:
             parser.error("package requires --directory")
