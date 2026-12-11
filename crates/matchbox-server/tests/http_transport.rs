@@ -35,7 +35,7 @@ fn http_transport_preserves_body_protocol_peer_and_repeated_headers() {
         bx:header name="X-Repeat" value="second";
         writeOutput("discard");
         bx:content type="text/plain";
-        writeOutput(d.method & "|" & d.protocol & "|" & d.content & "|" & cgi.query_string & "|" & cgi.remote_addr & "|" & d.headers["x-test"] & "|" & cgi.http_x_test);
+        writeOutput(d.method & "|" & d.protocol & "|" & d.content & "|" & cgi.query_string & "|" & cgi.remote_addr & "|" & ( d.headers["x-test"] ?: "" ) & "|" & cgi.http_x_test);
     "#).unwrap();
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_matchbox_server"))

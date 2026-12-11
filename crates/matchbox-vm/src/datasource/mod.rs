@@ -237,6 +237,37 @@ impl BxNativeObject for BxQuery {
         args: &[BxValue],
     ) -> Result<BxValue, String> {
         match name.to_lowercase().as_str() {
+            // The same operations under the names of BoxLang's `Query` class.
+            "getcolumndata" | "getcolumndataasarray" => self.call_method(vm, _id, "columndata", args),
+            "getcolumnarray" => self.call_method(vm, _id, "columnarray", args),
+            "rowdata" => self.call_method(vm, _id, "getrow", args),
+            "addemptyrow" | "addrows" | "adddata" => self.call_method(vm, _id, "addrow", args),
+            "hascolumn" => self.call_method(vm, _id, "columnexists", args),
+            "hascolumns" => Ok(BxValue::new_bool(!self.columns.is_empty())),
+            "getboxtypename" => Ok(BxValue::new_ptr(vm.string_new("Query".to_string()))),
+            // `getColumnIndex` counts from 0 and answers -1 for an unknown column, `findColumn` counts
+            // from 1 and answers 0, like BoxLang's Query.
+            "getcolumnindex" | "findcolumn" => {
+                let column = args.first().map(|name| vm.to_string(*name)).unwrap_or_default();
+                let find = name.eq_ignore_ascii_case("findcolumn");
+                Ok(BxValue::new_integer(match self.col_index(&column) {
+                    Some(index) => index as i64 + i64::from(find),
+                    None => if find { 0 } else { -1 },
+                }))
+            }
+            // A copy: changing it leaves this query as it was.
+            "duplicate" | "tomodifiable" | "tounmodifiable" => {
+                let copy = BxQuery { columns: self.columns.clone(), data: self.data.clone(), record_count: self.record_count, current_row: 1 };
+                Ok(BxValue::new_ptr(vm.native_object_new(std::rc::Rc::new(std::cell::RefCell::new(copy)))))
+            }
+            // Renames the columns, in order, to the names in the array.
+            "setcolumnnames" => {
+                let names_id = args.first().and_then(|names| names.as_gc_id()).filter(|_| args.first().is_some_and(|names| vm.is_array_value(*names))).ok_or_else(|| "setColumnNames() requires an array of names".to_string())?;
+                for index in 0..self.columns.len().min(vm.array_len(names_id)) {
+                    self.columns[index].name = vm.to_string(vm.array_get(names_id, index));
+                }
+                Ok(BxValue::new_ptr(_id))
+            }
             "len" | "length" | "size" => Ok(BxValue::new_number(self.record_count as f64)),
             "toset" => {
                 let set_id = vm.array_new();

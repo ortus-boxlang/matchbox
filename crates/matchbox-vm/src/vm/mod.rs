@@ -1495,6 +1495,7 @@ impl BxVM for VM {
             properties: Vec::new(),
             case_sensitive: false,
             ordered: false,
+            empty_missing: false,
         }))
     }
 
@@ -1514,6 +1515,12 @@ impl BxVM for VM {
 
     fn struct_is_case_sensitive(&self, id: usize) -> bool {
         matches!(self.heap.get_opt(id), Some(GcObject::Struct(structure)) if structure.case_sensitive)
+    }
+
+    fn struct_set_empty_missing(&mut self, id: usize) {
+        if let GcObject::Struct(structure) = self.heap.get_mut(id) {
+            structure.empty_missing = true;
+        }
     }
 
     fn struct_is_ordered(&self, id: usize) -> bool {
@@ -2677,6 +2684,16 @@ impl VM {
         }
     }
 
+    /// BoxLang's error for reading a key a struct does not have: the key and the first twenty keys it does have, in
+    /// the order the struct lists them, with a count of the rest.
+    fn missing_key_message(&self, id: usize, key: &str) -> String {
+        const LIMIT: usize = 20;
+        let keys = BxVM::struct_key_array(self, id);
+        let shown = keys.iter().take(LIMIT).cloned().collect::<Vec<_>>().join(", ");
+        let rest = if keys.len() > LIMIT { format!(" ... +{} more", keys.len() - LIMIT) } else { String::new() };
+        format!("The key [{}] was not found in the struct. Valid keys are ([{}]{})", key, shown, rest)
+    }
+
     /// `keys` (in insertion order) in the order BoxLang lists the keys of a struct that is not `ordered`; see
     /// [`crate::struct_order`].
     fn listed_like_boxlang(keys: Vec<String>) -> Vec<String> {
@@ -2710,6 +2727,7 @@ impl VM {
         }
         BxValue::new_ptr(self.heap.alloc(GcObject::Struct(BxStruct {
             final_keys: None, shape_id, properties, case_sensitive: false, ordered: false,
+            empty_missing: false,
         })))
     }
 
@@ -3182,6 +3200,7 @@ impl VM {
             properties: Vec::new(),
             case_sensitive: false,
             ordered: false,
+            empty_missing: false,
         };
 
         let os_name = if cfg!(target_os = "espidf") {
@@ -3233,6 +3252,7 @@ impl VM {
             properties: Vec::new(),
             case_sensitive: false,
             ordered: false,
+            empty_missing: false,
         };
         let os_key_idx = self.interner.intern("os");
         server_struct.shape_id = self.shapes.transition(server_struct.shape_id, os_key_idx);
@@ -3650,18 +3670,39 @@ impl VM {
                  },
                  GcObject::Array(_) => match name.as_str() {
                      "len" | "length" | "count" | "size" => Some("len".to_string()),
+                     // The methods of BoxLang's Array class that are not BIFs.
+                     "getboxtypename" => Some("__bxarraytypename".to_string()),
+                     "get" => Some("__bxarrayget".to_string()),
+                     "getat" => Some("__bxarraygetat".to_string()),
+                     "indexof" => Some("__bxarrayindexof".to_string()),
+                     "lastindexof" => Some("__bxarraylastindexof".to_string()),
+                     "getfirst" => Some("arrayfirst".to_string()),
+                     "getlast" => Some("arraylast".to_string()),
+                     "addfirst" => Some("__bxarrayaddfirst".to_string()),
+                     "addlast" => Some("__bxarrayaddlast".to_string()),
+                     "findindex" => Some("arrayfind".to_string()),
+                     "containsall" => Some("__bxarraycontainsall".to_string()),
                      "append" => Some("arrayappendmember".to_string()),
-                     "add" => Some("arrayappend".to_string()),
+                     "add" => Some("__bxarrayadd".to_string()),
+ "removeat" => Some("__bxarrayremoveat".to_string()),
+ "removefirst" => Some("__bxarrayremovefirst".to_string()),
+ "removelast" => Some("__bxarrayremovelast".to_string()),
+ "removeduplicates" => Some("__bxarrayremoveduplicates".to_string()),
+ "reversed" => Some("__bxarrayreversed".to_string()),
+ "removeif" => Some("__bxarrayremoveif".to_string()),
+ "sublist" => Some("__bxarraysublist".to_string()),
+ "setat" => Some("__bxarraysetat".to_string()),
                      "xmlgetnodetype" | "getnodetype" => Some("xmlgetnodetype".to_string()),
                      "avg" => Some("arrayavg".to_string()),
                      "chunk" => Some("arraychunk".to_string()),
                        "contains" => Some("arraycontains".to_string()),
                        "has" => Some("boxsetcontains".to_string()),
-                       "remove" | "delete" => Some("boxsetremove".to_string()),
+                       "remove" => Some("__bxarrayremove".to_string()),
+ "delete" => Some("boxsetremove".to_string()),
                        "clear" => Some("boxsetclear".to_string()),
-                       "addall" => Some("boxsetaddall".to_string()),
-                       "removeall" => Some("boxsetremoveall".to_string()),
-                       "retainall" => Some("boxsetretainall".to_string()),
+                       "addall" => Some("__bxarrayaddall".to_string()),
+                       "removeall" => Some("__bxarrayremoveall".to_string()),
+                       "retainall" => Some("__bxarrayretainall".to_string()),
                        "isempty" => Some("boxsetisempty".to_string()),
                       "containsnocase" => Some("arraycontainsnocase".to_string()),
                       "deletenocase" => Some("arraydeletenocase".to_string()),
@@ -3766,6 +3807,29 @@ impl VM {
                     "sort" => Some("structsort".to_string()),
                     "update" => Some("structupdate".to_string()),
                     "valuearray" => Some("structvaluearray".to_string()),
+                    // The methods of BoxLang's Struct class.
+                    "get" | "getraw" => Some("__bxstructget".to_string()),
+                    "getordefault" => Some("__bxstructgetordefault".to_string()),
+                    "put" => Some("__bxstructput".to_string()),
+                    "putifabsent" => Some("__bxstructputifabsent".to_string()),
+                    "tryputifabsent" => Some("__bxstructtryputifabsent".to_string()),
+                    "putall" | "addall" => Some("__bxstructputall".to_string()),
+                    "remove" => Some("__bxstructremove".to_string()),
+                    "containskey" => Some("structkeyexists".to_string()),
+                    "containsvalue" => Some("__bxstructcontainsvalue".to_string()),
+                    "size" => Some("structcount".to_string()),
+                    "values" => Some("structvaluearray".to_string()),
+                    "getkeys" | "getkeysasstrings" => Some("structkeyarray".to_string()),
+                    "gettype" => Some("__bxstructgettype".to_string()),
+                    "getboxtypename" => Some("__bxstructtypename".to_string()),
+                    "issoftreferenced" => Some("__bxstructissoftreferenced".to_string()),
+                    "getasstring" => Some("__bxstructgetasstring".to_string()),
+                    "getasnumber" => Some("__bxstructgetasnumber".to_string()),
+                    "getasboolean" => Some("__bxstructgetasboolean".to_string()),
+                    "getasarray" => Some("__bxstructgetasarray".to_string()),
+                    "getasstruct" => Some("__bxstructgetasstruct".to_string()),
+                    "getasquery" => Some("__bxstructgetasquery".to_string()),
+                    "getasdatetime" => Some("__bxstructgetasdatetime".to_string()),
                     _ => None,
                 },
                 GcObject::Future(_) => match name.as_str() {
@@ -6447,6 +6511,7 @@ impl VM {
                         properties: props,
                         case_sensitive: false,
                         ordered: false,
+            empty_missing: false,
                     }));
                     self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                 }
@@ -6464,7 +6529,7 @@ impl VM {
                     let value = self.literal_struct(&kv_pairs);
                     self.fibers[fiber_idx].stack.push(value);
                 }
-                op::INDEX | op::SAFE_INDEX | op::INDEX_REF | op::INDEX_COLUMN => {
+                op::INDEX | op::SAFE_INDEX | op::INDEX_REF | op::INDEX_COLUMN | op::VIVIFY_INDEX => {
                     let index_val = self.fibers[fiber_idx].stack.pop().unwrap();
                     let base_val = self.fibers[fiber_idx].stack.pop().unwrap();
                     if self.class_reference_target(base_val).is_some() {
@@ -6549,6 +6614,19 @@ impl VM {
                                 let mut value = self.struct_get(id, &key_str);
                                 if value.is_null() && VM::is_bx_meta_name(&key_str) {
                                     value = self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null);
+                                } else if value.is_null() && matches!(self.heap.get(id), GcObject::Struct(record) if record.empty_missing) && !self.struct_key_exists(id, &key_str) {
+                                    value = BxValue::new_ptr(self.heap.alloc(GcObject::String(BoxString::new(""))));
+                                } else if value.is_null() && opcode == op::VIVIFY_INDEX {
+                                    let child = self.struct_new();
+                                    self.struct_set(id, &key_str, BxValue::new_ptr(child));
+                                    value = BxValue::new_ptr(child);
+                                } else if value.is_null() && opcode != op::SAFE_INDEX && !self.struct_key_exists(id, &key_str) {
+                                    // As in BoxLang, reading a key the struct does not have is an error.
+                                    let message = self.missing_key_message(id, &key_str);
+                                    flush_ip!();
+                                    self.throw_error(fiber_idx, &message)?;
+                                    frame_changed = true;
+                                    continue 'quantum;
                                 }
                                 self.fibers[fiber_idx].stack.push(value);
                             }
@@ -6565,7 +6643,7 @@ impl VM {
                                 // `q[ "col" ]`: the current row's cell, or the column for `q[ "col" ][ n ]`.
                                 let name = self.to_string(index_val);
                                 match self.query_column_value(id, &name, match opcode {
-                                    op::INDEX_REF => ColumnRead::Reference,
+                                    op::INDEX_REF | op::VIVIFY_INDEX => ColumnRead::Reference,
                                     op::INDEX_COLUMN => ColumnRead::Array,
                                     _ => ColumnRead::Cell,
                                 }) {
@@ -6635,8 +6713,11 @@ impl VM {
                             }
                             frame_changed = true; continue 'quantum;
                         }
-                        let key_id = if !index_val.is_number() && !index_val.is_int() {
-                            Some(self.struct_key_id(id, index_string.as_deref().expect("Indexed property requires a name")))
+                        // A number is a key too when the target is a struct (`a.b[ 1 ] = 1` on a struct), as in BoxLang.
+                        let numeric_key_ok = matches!(self.heap.get(id), GcObject::Struct(_) | GcObject::Instance(_));
+                        let index_text = index_string.clone().unwrap_or_else(|| self.to_string(index_val));
+                        let key_id = if (!index_val.is_number() && !index_val.is_int()) || numeric_key_ok {
+                            Some(self.struct_key_id(id, &index_text))
                         } else {
                             None
                         };
@@ -6712,7 +6793,7 @@ impl VM {
                                     let spelling = if s.case_sensitive {
                                         key_id
                                     } else {
-                                        self.interner.intern_case_sensitive(index_string.as_deref().expect("Indexed property requires a name"))
+                                        self.interner.intern_case_sensitive(&index_text)
                                     };
                                     s.shape_id = self.shapes.transition_named(s.shape_id, key_id, spelling);
                                     s.properties.push(val);
@@ -6766,8 +6847,8 @@ impl VM {
                         continue 'quantum;
                     }
                 }
-                op::MEMBER | op::MEMBER_REF => {
-                    let want_ref = opcode == op::MEMBER_REF;
+                op::MEMBER | op::MEMBER_REF | op::MEMBER_SAFE | op::VIVIFY_MEMBER => {
+                    let want_ref = opcode == op::MEMBER_REF || opcode == op::VIVIFY_MEMBER;
                     let idx = op0;
                     let base = *self.fibers[fiber_idx].stack.last().unwrap();
                     if let Some(value) = self.cached_member_value(fiber_idx, ip_at_start, base) {
@@ -6887,8 +6968,23 @@ impl VM {
                                 } else if VM::is_bx_meta_name(self.interner.resolve(name_id)) {
                                     let meta = self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null);
                                     self.fibers[fiber_idx].stack.push(meta);
-                                } else {
+                                } else if opcode == op::MEMBER_SAFE {
                                     self.fibers[fiber_idx].stack.push(BxValue::new_null());
+                                } else if matches!(self.heap.get(id), GcObject::Struct(record) if record.empty_missing) {
+                                    let empty = self.heap.alloc(GcObject::String(BoxString::new("")));
+                                    self.fibers[fiber_idx].stack.push(BxValue::new_ptr(empty));
+                                } else if opcode == op::VIVIFY_MEMBER {
+                                    let name = self.interner.resolve(name_id).to_string();
+                                    let child = self.struct_new();
+                                    self.struct_set(id, &name, BxValue::new_ptr(child));
+                                    self.fibers[fiber_idx].stack.push(BxValue::new_ptr(child));
+                                } else {
+                                    // As in BoxLang, reading a key the struct does not have is an error.
+                                    let message = self.missing_key_message(id, self.interner.resolve(name_id));
+                                    flush_ip!();
+                                    self.throw_error(fiber_idx, &message)?;
+                                    frame_changed = true;
+                                    continue 'quantum;
                                 }
                             }
                             GcObject::Array(_) => {
@@ -7429,11 +7525,9 @@ impl VM {
                                     }
                                 } else {
                                     let name = self.interner.resolve(name_id).to_string();
+                                    let message = self.missing_key_message(id, &name);
                                     flush_ip!();
-                                    self.throw_error(
-                                        fiber_idx,
-                                        &format!("Member {} not found", name),
-                                    )?;
+                                    self.throw_error(fiber_idx, &message)?;
                                     frame_changed = true;
                                     continue 'quantum;
                                 }
@@ -7502,11 +7596,9 @@ impl VM {
                                     }
                                 } else {
                                     let name = self.interner.resolve(name_id).to_string();
+                                    let message = self.missing_key_message(id, &name);
                                     flush_ip!();
-                                    self.throw_error(
-                                        fiber_idx,
-                                        &format!("Member {} not found", name),
-                                    )?;
+                                    self.throw_error(fiber_idx, &message)?;
                                     frame_changed = true;
                                     continue 'quantum;
                                 }
@@ -10562,6 +10654,7 @@ impl VM {
                     properties: Vec::new(),
                     case_sensitive: false,
                     ordered: false,
+            empty_missing: false,
                 };
                 for (name, val) in obj {
                     let bx_val = self.json_to_bx(val);

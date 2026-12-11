@@ -125,6 +125,14 @@ pub mod op {
     pub const ITER_END: u8 = 102;
     /// Marks the struct on top of the stack, a fresh literal, as ordered: `[ "z": 1, "a": 2 ]`.
     pub const MARK_ORDERED: u8 = 103;
+    /// Like [`MEMBER`], but a key the struct does not have, or a base that is null, gives null instead of an error.
+    /// Emitted for `a.b` inside `?:`, `isNull()` and after `?.`, where BoxLang tolerates a missing key.
+    pub const MEMBER_SAFE: u8 = 104;
+    /// Like [`MEMBER_REF`], for the base of an assignment (`a.b.c = 1`): a key the struct does not have, or one that is
+    /// null, is created as an empty struct, as BoxLang does, and that struct is the result.
+    pub const VIVIFY_MEMBER: u8 = 105;
+    /// Like [`INDEX_REF`], for the base of an assignment (`a["b"]["c"] = 1`): a missing key is created as an empty struct.
+    pub const VIVIFY_INDEX: u8 = 106;
 }
 
 pub fn opcode_name(op: u8) -> &'static str {
@@ -232,6 +240,9 @@ pub fn opcode_name(op: u8) -> &'static str {
         op::INDEX_REF => "INDEX_REF",
         op::INDEX_COLUMN => "INDEX_COLUMN",
         op::ITER_END => "ITER_END",
+        op::MEMBER_SAFE => "MEMBER_SAFE",
+        op::VIVIFY_MEMBER => "VIVIFY_MEMBER",
+        op::VIVIFY_INDEX => "VIVIFY_INDEX",
         op::MARK_ORDERED => "MARK_ORDERED",
         _ => "UNKNOWN",
     }
