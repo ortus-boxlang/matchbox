@@ -256,6 +256,100 @@ pub fn detect() -> Protocol {
     detect_from(&|name| std::env::var(name).ok())
 }
 
+/// Whether the terminal is known to draw Sixel graphics, from environment variables only (nothing is sent to the terminal):
+/// `MATCHBOX_TUI_IMAGES=sixel` forces it, `TERM` with `sixel` in it (or `foot`, `mlterm`, `contour`), `TERM_PROGRAM` `WezTerm`
+/// or `iTerm.app`. Inside tmux or screen it is false (graphics need passthrough). `false` when unknown.
+pub fn sixel_from(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    if let Some(forced) = get("MATCHBOX_TUI_IMAGES").and_then(|v| Choice::parse(&v)) {
+        if forced != Choice::Auto {
+            return forced == Choice::Sixel;
+        }
+    }
+    if get("TMUX").is_some() || get("STY").is_some() {
+        return false;
+    }
+    let term = get("TERM").unwrap_or_default().to_ascii_lowercase();
+    let program = get("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    term.contains("sixel") || term.starts_with("foot") || term.starts_with("mlterm") || term.starts_with("contour") || program == "wezterm" || program == "iterm.app"
+}
+
+/// `sixel_from` on the real environment.
+pub fn sixel() -> bool {
+    sixel_from(&|name| std::env::var(name).ok())
+}
+
+/// A picture decoded for `imageDecode`: `rows` holds `height` rows of `width` pixels as `0xRRGGBB`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub rows: Vec<Vec<u32>>,
+}
+
+/// The most pixels `imageDecode` may be asked to return on one side.
+pub const MAX_DECODE_SIDE: u32 = 4096;
+
+/// Decodes picture bytes (PNG or JPEG, any other format the build has) under the limits, composites alpha over black and
+/// reduces the picture with a box filter to fit `max_w` x `max_h` pixels. A picture is never enlarged. The errors are plain text.
+pub fn decode_rows(data: &[u8], max_w: u32, max_h: u32) -> Result<Decoded, String> {
+    if max_w == 0 || max_h == 0 || max_w > MAX_DECODE_SIDE || max_h > MAX_DECODE_SIDE {
+        return Err(format!("imageDecode: maxWidth and maxHeight must be between 1 and {MAX_DECODE_SIDE}"));
+    }
+    let limits = limits();
+    if data.is_empty() || data.len() as u64 > limits.max_bytes {
+        return Err("imageDecode: the picture is empty or too large".to_string());
+    }
+    let img = guard(|| -> Result<RgbaImage, String> {
+        let open = || image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().map_err(|e| e.to_string());
+        let (w, h) = open()?.into_dimensions().map_err(|e| e.to_string())?;
+        if w == 0 || h == 0 || (w as u64) * (h as u64) > limits.max_pixels {
+            return Err("the picture has no pixels or too many".to_string());
+        }
+        let mut reader = open()?;
+        let mut decode_limits = image::Limits::default();
+        decode_limits.max_image_width = Some(w);
+        decode_limits.max_image_height = Some(h);
+        decode_limits.max_alloc = Some(limits.max_pixels.saturating_mul(8).min(1 << 31));
+        reader.limits(decode_limits);
+        Ok(reader.decode().map_err(|e| e.to_string())?.to_rgba8())
+    })
+    .ok_or_else(|| "imageDecode: the decoder failed on this picture".to_string())?
+    .map_err(|e| format!("imageDecode: unreadable or unsupported picture ({e})"))?;
+    Ok(box_reduce(&img, max_w, max_h))
+}
+
+/// Box filter: every output pixel is the mean of the source pixels it covers (alpha composited over black first).
+fn box_reduce(img: &RgbaImage, max_w: u32, max_h: u32) -> Decoded {
+    let (w, h) = (img.width(), img.height());
+    let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64).min(1.0);
+    let nw = ((w as f64 * scale).round() as u32).clamp(1, max_w.min(w));
+    let nh = ((h as f64 * scale).round() as u32).clamp(1, max_h.min(h));
+    let mut rows = Vec::with_capacity(nh as usize);
+    for oy in 0..nh {
+        let (y0, y1) = (oy as u64 * h as u64 / nh as u64, ((oy as u64 + 1) * h as u64 / nh as u64).max(oy as u64 * h as u64 / nh as u64 + 1));
+        let mut row = Vec::with_capacity(nw as usize);
+        for ox in 0..nw {
+            let (x0, x1) = (ox as u64 * w as u64 / nw as u64, ((ox as u64 + 1) * w as u64 / nw as u64).max(ox as u64 * w as u64 / nw as u64 + 1));
+            let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+            for y in y0..y1.min(h as u64) {
+                for x in x0..x1.min(w as u64) {
+                    let p = img.get_pixel(x as u32, y as u32).0;
+                    let a = p[3] as u64;
+                    r += p[0] as u64 * a / 255;
+                    g += p[1] as u64 * a / 255;
+                    b += p[2] as u64 * a / 255;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            let (r, g, b) = ((r + n / 2) / n, (g + n / 2) / n, (b + n / 2) / n);
+            row.push(((r as u32) << 16) | ((g as u32) << 8) | b as u32);
+        }
+        rows.push(row);
+    }
+    Decoded { width: nw, height: nh, rows }
+}
+
 /// How a picture fills its rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fit {
@@ -595,6 +689,54 @@ mod tests {
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         move |k: &str| m.get(k).cloned()
+    }
+
+    fn png_of(img: &RgbaImage) -> Vec<u8> {
+        png_bytes(img)
+    }
+
+    #[test]
+    fn decode_rows_reduces_with_a_box_filter_and_never_enlarges() {
+        let mut img = RgbaImage::new(4, 2);
+        for y in 0..2 {
+            for x in 0..4 {
+                img.put_pixel(x, y, if x < 2 { px(255, 0, 0) } else { px(0, 0, 255) });
+            }
+        }
+        let same = decode_rows(&png_of(&img), 100, 100).unwrap();
+        assert_eq!((same.width, same.height), (4, 2));
+        assert_eq!(same.rows[0], vec![0xFF0000, 0xFF0000, 0x0000FF, 0x0000FF]);
+        let small = decode_rows(&png_of(&img), 2, 1).unwrap();
+        assert_eq!((small.width, small.height), (2, 1));
+        assert_eq!(small.rows, vec![vec![0xFF0000, 0x0000FF]]);
+        let mut mixed = RgbaImage::new(2, 1);
+        mixed.put_pixel(0, 0, px(255, 255, 255));
+        mixed.put_pixel(1, 0, px(0, 0, 0));
+        assert_eq!(decode_rows(&png_of(&mixed), 1, 1).unwrap().rows, vec![vec![0x808080]]);
+    }
+
+    #[test]
+    fn decode_rows_composites_alpha_over_black_and_rejects_bad_input() {
+        let mut img = RgbaImage::new(1, 1);
+        img.put_pixel(0, 0, Rgba([200, 100, 50, 0]));
+        assert_eq!(decode_rows(&png_of(&img), 4, 4).unwrap().rows, vec![vec![0]]);
+        img.put_pixel(0, 0, Rgba([200, 100, 50, 255]));
+        assert_eq!(decode_rows(&png_of(&img), 4, 4).unwrap().rows, vec![vec![0xC86432]]);
+        assert!(decode_rows(b"not a picture", 4, 4).is_err());
+        assert!(decode_rows(&[], 4, 4).is_err());
+        assert!(decode_rows(&png_of(&img), 0, 4).is_err());
+    }
+
+    #[test]
+    fn sixel_detection_reads_the_environment_only() {
+        assert!(sixel_from(&env(&[("TERM", "xterm-sixel")])));
+        assert!(sixel_from(&env(&[("TERM", "foot")])));
+        assert!(sixel_from(&env(&[("TERM_PROGRAM", "WezTerm")])));
+        assert!(sixel_from(&env(&[("MATCHBOX_TUI_IMAGES", "sixel")])));
+        assert!(!sixel_from(&env(&[("TERM", "foot"), ("TMUX", "/tmp/x")])));
+        assert!(!sixel_from(&env(&[("TERM", "xterm-kitty")])));
+        assert!(!sixel_from(&env(&[("MATCHBOX_TUI_IMAGES", "kitty"), ("TERM", "foot")])));
+        assert!(!sixel_from(&env(&[])));
     }
 
     #[test]

@@ -230,6 +230,44 @@ pub fn create_progress_bar_widget(vm: &mut dyn BxVM, _args: &[BxValue]) -> Resul
     Ok(BxValue::new_ptr(id))
 }
 
+/// `imageDecode( source, maxWidth, maxHeight )`: `source` is a file path or binary data (PNG or JPEG). Returns
+/// `{ width, height, rows }` where `rows` is an array of `height` arrays of `width` integers `0xRRGGBB` (alpha composited over
+/// black), reduced with a box filter to fit `maxWidth` x `maxHeight` pixels and never enlarged. Throws for an unreadable or
+/// unsupported picture.
+pub fn image_decode_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    if args.len() != 3 {
+        return Err(format!("imageDecode requires 3 arguments (source, maxWidth, maxHeight), got {}", args.len()));
+    }
+    let data = if vm.is_bytes(args[0]) {
+        vm.to_bytes(args[0])?
+    } else {
+        let path = vm.to_string(args[0]);
+        std::fs::read(&path).map_err(|e| format!("imageDecode: cannot read [{path}]: {e}"))?
+    };
+    let dim = |v: BxValue| v.as_number().clamp(0.0, 1e9) as u32;
+    let decoded = imaging::decode_rows(&data, dim(args[1]), dim(args[2]))?;
+    let rows = vm.array_new();
+    for row in &decoded.rows {
+        let r = vm.array_new();
+        for px in row {
+            vm.array_push(r, BxValue::new_int(*px as i32));
+        }
+        vm.array_push(rows, BxValue::new_ptr(r));
+    }
+    let out = vm.struct_new();
+    vm.struct_set(out, "width", BxValue::new_int(decoded.width as i32));
+    vm.struct_set(out, "height", BxValue::new_int(decoded.height as i32));
+    vm.struct_set(out, "rows", BxValue::new_ptr(rows));
+    Ok(BxValue::new_ptr(out))
+}
+
+/// The functions the crate adds to the VM (`imageDecode`), next to `register_classes()`.
+pub fn register_bifs() -> HashMap<String, BxNativeFunction> {
+    let mut map = HashMap::new();
+    map.insert("imageDecode".to_string(), image_decode_bif as BxNativeFunction);
+    map
+}
+
 pub fn register_classes() -> HashMap<String, BxNativeFunction> {
     let mut map = HashMap::new();
     map.insert("tui.App".to_string(), create_tui_app as BxNativeFunction);
@@ -275,4 +313,63 @@ pub fn register_classes() -> HashMap<String, BxNativeFunction> {
         create_progress_bar_widget as BxNativeFunction,
     );
     map
+}
+
+#[cfg(test)]
+mod bif_tests {
+    use super::*;
+    /// A 2 x 4 PNG: red, green / blue, white / black, yellow / cyan, magenta.
+    const FOUR_ROWS: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x2b, 0x8d, 0x79, 0x6e, 0x00, 0x00, 0x00, 0x17, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xc0, 0x00, 0xc2, 0x0c, 0xff, 0x81, 0x00, 0x42, 0x43, 0x38, 0x0c, 0xff, 0x01, 0x93, 0x88, 0x0b, 0xf5, 0x0c, 0xe8, 0x91, 0x3d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+
+    fn vm() -> matchbox_vm::vm::VM {
+        matchbox_vm::vm::VM::new_with_bifs(register_bifs(), register_classes())
+    }
+
+    fn rows_of(vm: &mut matchbox_vm::vm::VM, result: BxValue) -> (i32, i32, Vec<Vec<i32>>) {
+        let id = result.as_gc_id().unwrap();
+        let int = |v: BxValue| v.as_number() as i32;
+        let (w, h) = (int(vm.struct_get(id, "width")), int(vm.struct_get(id, "height")));
+        let rows = vm.struct_get(id, "rows").as_gc_id().unwrap();
+        let mut out = Vec::new();
+        for y in 0..vm.array_len(rows) {
+            let row = vm.array_get(rows, y).as_gc_id().unwrap();
+            out.push((0..vm.array_len(row)).map(|x| int(vm.array_get(row, x))).collect());
+        }
+        (w, h, out)
+    }
+
+    #[test]
+    fn image_decode_takes_a_path_or_binary_and_returns_rgb_rows() {
+        let mut vm = vm();
+        let path = std::env::temp_dir().join(format!("matchbox-imagedecode-{}.png", std::process::id()));
+        std::fs::write(&path, FOUR_ROWS).unwrap();
+        let src = BxValue::new_ptr(vm.string_new(path.to_string_lossy().to_string()));
+        let r = image_decode_bif(&mut vm, &[src, BxValue::new_int(100), BxValue::new_int(100)]).unwrap();
+        let (w, h, rows) = rows_of(&mut vm, r);
+        assert_eq!((w, h), (2, 4));
+        assert_eq!(rows[0], vec![0xFF0000, 0x00FF00]);
+        assert_eq!(rows[1], vec![0x0000FF, 0xFFFFFF]);
+        let bytes = BxValue::new_ptr(vm.bytes_new(FOUR_ROWS.to_vec()));
+        let r = image_decode_bif(&mut vm, &[bytes, BxValue::new_int(1), BxValue::new_int(2)]).unwrap();
+        let (w, h, rows) = rows_of(&mut vm, r);
+        assert_eq!((w, h), (1, 2));
+        assert_eq!(rows.len(), 2);
+        let missing = BxValue::new_ptr(vm.string_new("/nonexistent/x.png".to_string()));
+        assert!(image_decode_bif(&mut vm, &[missing, BxValue::new_int(4), BxValue::new_int(4)]).is_err());
+        let junk = BxValue::new_ptr(vm.bytes_new(b"hello".to_vec()));
+        assert!(image_decode_bif(&mut vm, &[junk, BxValue::new_int(4), BxValue::new_int(4)]).is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn raw_is_queued_until_a_frame_ends_and_capabilities_has_both_flags() {
+        let mut vm = vm();
+        let mut tui = TUI::new();
+        tui.bx_raw("\u{1b}Pq#0;2;0;0;0\u{1b}\\".to_string());
+        tui.bx_raw("tail".to_string());
+        let pending = tui.bx_raw_pending(&mut vm);
+        assert_eq!(vm.to_string(pending), "\u{1b}Pq#0;2;0;0;0\u{1b}\\tail");
+        let caps = tui.bx_capabilities(&mut vm).as_gc_id().unwrap();
+        assert!(vm.struct_key_exists(caps, "kitty") && vm.struct_key_exists(caps, "sixel"));
+    }
 }
