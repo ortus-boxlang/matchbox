@@ -2072,7 +2072,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     return Ok(Expression::new(ExpressionKind::Literal(Literal::Struct(Vec::new())), line));
                 }
-                let members = self.parse_struct_members()?;
+                let members = self.parse_struct_members(TokenKind::RightBrace)?;
                 self.expect(TokenKind::RightBrace)?;
                 Ok(Expression::new(ExpressionKind::Literal(Literal::Struct(members)), line))
             }
@@ -2151,6 +2151,17 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     return Ok(Expression::new(ExpressionKind::Literal(Literal::Array(Vec::new())), line));
                 }
+                // `[:]` is an empty ordered struct and `[ "z": 1, a: 2 ]` an ordered struct: the first element is a name,
+                // a string or a number followed by a colon.
+                if self.peek_is(TokenKind::Colon) && self.kind(1) == Some(TokenKind::RightBracket) {
+                    self.pos += 2;
+                    return Ok(Expression::new(ExpressionKind::Literal(Literal::OrderedStruct(Vec::new())), line));
+                }
+                if self.kind(1) == Some(TokenKind::Colon) && matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::String | TokenKind::Number)) {
+                    let members = self.parse_struct_members(TokenKind::RightBracket)?;
+                    self.expect(TokenKind::RightBracket)?;
+                    return Ok(Expression::new(ExpressionKind::Literal(Literal::OrderedStruct(members)), line));
+                }
                 let mut items = Vec::new();
                 loop {
                     if self.peek_is(TokenKind::DotDotDot) {
@@ -2179,7 +2190,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_struct_members(&mut self) -> Result<Vec<(Expression, Expression)>> {
+    /// Parses `key: value` members, with `...spread`, up to (not including) the `close` token.
+    fn parse_struct_members(&mut self, close: TokenKind) -> Result<Vec<(Expression, Expression)>> {
         let mut members = Vec::new();
         loop {
             let line = self.peek_line();
@@ -2214,7 +2226,7 @@ impl<'a> Parser<'a> {
             }
             if self.peek_is(TokenKind::Comma) {
                 self.pos += 1;
-                if self.peek_is(TokenKind::RightBrace) { break; }
+                if self.peek_is(close) { break; }
             } else {
                 break;
             }

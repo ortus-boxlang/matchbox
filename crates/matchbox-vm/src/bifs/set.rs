@@ -332,7 +332,8 @@ fn box_set_clear(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
     }
     let set_id = get_set_id(args, 0, "boxSetClear")?;
     vm.array_clear(set_id)?;
-    Ok(BxValue::new_null())
+    // The collection comes back, as `arrayClear()` and `structClear()` do in BoxLang.
+    Ok(args[0])
 }
 
 fn box_set_remove(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

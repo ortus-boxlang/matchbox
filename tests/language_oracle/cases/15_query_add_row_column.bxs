@@ -1,0 +1,17 @@
+// queryAddRow returns the number of rows and queryAddColumn the position of the new column; queryAddRow takes no argument, a count, a struct, an array of values or an array of structs.
+function describeRows( q ){ return q.recordCount & " rows [" & queryColumnData( q, "id" ).toList() & "] [" & queryColumnData( q, "name" ).toList() & "]"; }
+function mk(){ return queryNew( "id,name", "integer,varchar", [ [3,"c"], [1,"a"] ] ); }
+q = mk(); r = queryAddRow( q ); println( "no arg: ret=" & r & " " & describeRows( q ) );
+q = mk(); r = queryAddRow( q, 2 ); println( "count 2: ret=" & r & " " & describeRows( q ) );
+q = mk(); r = queryAddRow( q, { id:9, name:"z" } ); println( "struct: ret=" & r & " " & describeRows( q ) );
+q = mk(); r = queryAddRow( q, { id:9 } ); println( "partial struct: ret=" & r & " " & describeRows( q ) );
+q = mk(); r = queryAddRow( q, [ 7, "y" ] ); println( "array: ret=" & r & " " & describeRows( q ) );
+q = mk(); r = queryAddRow( q, [ { id:5, name:"m" }, { id:6, name:"n" } ] ); println( "array of structs: ret=" & r & " " & describeRows( q ) );
+q = mk(); r = q.addRow(); println( "member no arg: ret=" & r & " " & describeRows( q ) );
+q = mk(); r = q.addRow( { id:8, name:"w" } ); println( "member struct: ret=" & r & " " & describeRows( q ) );
+q = mk(); r = queryAddColumn( q, "age", [ 1, 2 ] ); println( "addColumn: ret=" & r & " " & q.columnList );
+q = mk(); r = queryAddColumn( q, "age", "integer", [ 1, 2 ] ); println( "addColumn typed: ret=" & r & " " & q.columnList );
+q = mk(); r = q.addColumn( "age", [ 1, 2 ] ); println( "member addColumn: ret=" & r );
+q = mk(); r = querySetCell( q, "name", "x", 1 ); println( "setCell: ret=" & ( isQuery( r ) ? "query" : r ) );
+q = mk(); r = queryDeleteRow( q, 1 ); println( "deleteRow: ret=" & ( isQuery( r ) ? "query" : r ) & " " & describeRows( q ) );
+q = mk(); r = queryDeleteColumn( q, "name" ); println( "deleteColumn: ret=" & ( isQuery( r ) ? "query" : r ) & " " & q.columnList );
