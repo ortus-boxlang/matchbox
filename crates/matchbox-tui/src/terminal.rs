@@ -30,6 +30,8 @@ pub struct TUI {
     dirty: bool,
     /// What has been sent to the terminal for pictures drawn with the Kitty protocol.
     kitty: KittyState,
+    /// Raw bytes `raw()` queued for the terminal; written after the next frame is flushed.
+    raw: String,
 }
 
 thread_local! {
@@ -132,6 +134,27 @@ impl TUI {
     /// read from the environment only (the terminal is never asked). `MATCHBOX_TUI_IMAGES` overrides it.
     pub fn bx_image_support(&self) -> String {
         imaging::detect().name().to_string()
+    }
+
+    /// `capabilities()`: a struct `{ kitty, sixel }` of booleans, read from the environment only (the terminal is never asked).
+    /// `kitty` is true when `image_support()` is `"kitty"`; `sixel` is true for a terminal known to draw Sixel; both are false when unknown.
+    pub fn bx_capabilities(&self, vm: &mut dyn BxVM) -> BxValue {
+        let id = vm.struct_new();
+        vm.struct_set(id, "kitty", BxValue::new_bool(imaging::detect() == imaging::Protocol::Kitty));
+        vm.struct_set(id, "sixel", BxValue::new_bool(imaging::sixel()));
+        BxValue::new_ptr(id)
+    }
+
+    /// `raw( bytes )`: queues text (escape sequences included) that is written to the terminal right after the next `end_frame()`
+    /// has flushed the cells, at the cursor position the frame left. Nothing is written when no frame is ended.
+    /// The bytes are the string's UTF-8; use it for graphics protocols the engine does not draw itself (Sixel, iTerm2).
+    pub fn bx_raw(&mut self, bytes: String) {
+        self.raw.push_str(&bytes);
+    }
+
+    /// `raw_pending()`: what `raw()` has queued and the next frame has not written yet. Lets a test check a UI without a terminal.
+    pub fn bx_raw_pending(&self, vm: &mut dyn BxVM) -> BxValue {
+        BxValue::new_ptr(vm.string_new(self.raw.clone()))
     }
 
     /// `render_to_string( width, height )`: the current frame's canvas drawn into memory as plain text, one line per
@@ -321,6 +344,7 @@ impl TUI {
             mouse_motion: false,
             dirty: true,
             kitty: KittyState::new(),
+            raw: String::new(),
         }
     }
 
@@ -437,7 +461,8 @@ impl TUI {
         res?;
         // Pictures drawn with the Kitty protocol go to the terminal after the cells, only when they changed.
         let kitty = &mut self.kitty;
-        let bytes = imaging::guard(|| kitty.emit(&kitty_wanted, &|key| imaging::load(&key.path).map(|(_, img)| imaging::png_bytes(&img)).filter(|png| !png.is_empty()))).unwrap_or_default();
+        let mut bytes = imaging::guard(|| kitty.emit(&kitty_wanted, &|key| imaging::load(&key.path).map(|(_, img)| imaging::png_bytes(&img)).filter(|png| !png.is_empty()))).unwrap_or_default();
+        bytes.push_str(&std::mem::take(&mut self.raw));
         if !bytes.is_empty() {
             if let Some(terminal) = self.terminal.as_mut() {
                 use std::io::Write;
