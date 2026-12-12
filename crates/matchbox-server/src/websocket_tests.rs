@@ -99,7 +99,7 @@ mod tests {
             class BroadcastListener {
                 function onConnect(channel) {}
                 function onMessage(msg, channel) {
-                    channel.broadcastMessage("all:" + msg);
+                    channel.broadcastMessage("all:" & msg);
                 }
                 function onClose(channel) {}
             }
