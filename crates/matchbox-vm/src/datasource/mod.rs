@@ -27,6 +27,35 @@ pub struct BxQuery {
 }
 
 impl BxQuery {
+    /// The 0-based row index `value` names, as BoxLang's `Query` members take it.
+    ///
+    /// # Errors
+    /// Fails with BoxLang's message when the number is negative or not below the row count.
+    fn row_index(&self, value: BxValue) -> Result<usize, String> {
+        let row = value.as_number() as i64;
+        usize::try_from(row)
+            .ok()
+            .filter(|row| *row < self.record_count)
+            .ok_or_else(|| format!("Row index {row} is out of bounds for query of size {}", self.record_count))
+    }
+
+    /// The row at the 0-based `row_idx` as an ordered struct keyed by column name.
+    fn row_struct(&self, vm: &mut dyn BxVM, row_idx: usize) -> BxValue {
+        let struct_id = vm.struct_new_ordered();
+        for (col_idx, col) in self.columns.iter().enumerate() {
+            let value = self.data.get(col_idx).and_then(|column| column.get(row_idx)).cloned().unwrap_or(SqlValue::Null);
+            let bx_value = sql_to_bx(vm, &value);
+            vm.struct_set(struct_id, &col.name, bx_value);
+        }
+        BxValue::new_ptr(struct_id)
+    }
+
+    /// An ordered struct that holds, for each column, its cell in the current row. BoxLang's `getColumns()` and
+    /// `cloneColumns()` hold its `QueryColumn` objects there, which read as that cell.
+    fn column_struct(&self, vm: &mut dyn BxVM) -> BxValue {
+        self.row_struct(vm, self.current_row.saturating_sub(1))
+    }
+
     /// Adds `count` rows whose cells are all null.
     fn push_empty_rows(&mut self, count: usize) {
         for column in &mut self.data {
@@ -240,7 +269,17 @@ impl BxNativeObject for BxQuery {
             // The same operations under the names of BoxLang's `Query` class.
             "getcolumndata" | "getcolumndataasarray" => self.call_method(vm, _id, "columndata", args),
             "getcolumnarray" => self.call_method(vm, _id, "columnarray", args),
-            "rowdata" => self.call_method(vm, _id, "getrow", args),
+            // 1-based, like BoxLang. A row past the end has a message of its own there, and one before the
+            // start names the 0-based index.
+            "rowdata" => {
+                let row = args.first().ok_or_else(|| "rowData() requires a row number argument (1-based)".to_string())?.as_number() as i64;
+                if row > self.record_count as i64 {
+                    return Err("Row number outside of query row range.".to_string());
+                }
+                let row_idx = usize::try_from(row - 1)
+                    .map_err(|_| format!("Row index {} is out of bounds for query of size {}", row - 1, self.record_count))?;
+                Ok(self.row_struct(vm, row_idx))
+            }
             "addemptyrow" | "addrows" | "adddata" => self.call_method(vm, _id, "addrow", args),
             "hascolumn" => self.call_method(vm, _id, "columnexists", args),
             "hascolumns" => Ok(BxValue::new_bool(!self.columns.is_empty())),
@@ -368,33 +407,53 @@ impl BxNativeObject for BxQuery {
                 }
                 Ok(BxValue::new_ptr(struct_id))
             }
-            "getrowasstruct" => {
-                if args.is_empty() {
-                    return Err(
-                        "getRowAsStruct() requires a row number argument (0-based)".to_string()
-                    );
-                }
-                let row_idx = args[0].as_number() as usize;
-                if row_idx >= self.record_count {
-                    return Err(format!(
-                        "Row {} out of range (0..{})",
-                        row_idx,
-                        self.record_count.saturating_sub(1)
-                    ));
-                }
-                let struct_id = vm.struct_new_ordered();
-                for (col_idx, col) in self.columns.iter().enumerate() {
-                    let value = self
-                        .data
-                        .get(col_idx)
-                        .and_then(|column| column.get(row_idx))
-                        .cloned()
-                        .unwrap_or(SqlValue::Null);
-                    let bx_value = sql_to_bx(vm, &value);
-                    vm.struct_set(struct_id, &col.name, bx_value);
-                }
-                Ok(BxValue::new_ptr(struct_id))
+            // 0-based, like BoxLang: `getRowAsStruct( 0 )` is the first row.
+            "getrowasstruct" | "getrowasstructraw" => {
+                let row = args.first().copied().ok_or_else(|| "getRowAsStruct() requires a row number argument (0-based)".to_string())?;
+                let row_idx = self.row_index(row)?;
+                Ok(self.row_struct(vm, row_idx))
             }
+            // The columns as a struct: each name holds the column's cell in the current row.
+            "getcolumns" | "clonecolumns" => Ok(self.column_struct(vm)),
+            // Swaps two rows, 0-based, and answers the query.
+            "swaprow" => {
+                if args.len() < 2 {
+                    return Err("swapRow() requires 2 arguments: (row, row)".to_string());
+                }
+                let (first, second) = (self.row_index(args[0])?, self.row_index(args[1])?);
+                for column in &mut self.data {
+                    column.swap(first, second);
+                }
+                Ok(BxValue::new_ptr(_id))
+            }
+            // Adds one row from a struct, like `addRow( struct )`, and answers true as a Java list does.
+            "add" => {
+                let row = args.first().copied().filter(|row| vm.is_struct_value(*row)).ok_or_else(|| "add() requires a struct".to_string())?;
+                self.push_row_from_struct(vm, row.as_gc_id().unwrap());
+                Ok(BxValue::new_bool(true))
+            }
+            // Inserts the rows of a query at a 0-based index, in order, and answers this query.
+            "insertqueryat" => {
+                if args.len() < 2 {
+                    return Err("insertQueryAt() requires 2 arguments: (index, query)".to_string());
+                }
+                let index = args[0].as_number() as i64;
+                let position = usize::try_from(index)
+                    .ok()
+                    .filter(|index| *index <= self.record_count)
+                    .ok_or_else(|| format!("Index {index} is out of bounds for insertQueryAt (valid insert range: 0 to {})", self.record_count))?;
+                self.call_method(vm, _id, "insertat", &[args[1], BxValue::new_number((position + 1) as f64)])
+            }
+            // A query holds rows, and no value a script can pass equals one, so as in BoxLang nothing is contained,
+            // except that every element of an empty collection is.
+            "contains" => Ok(BxValue::new_bool(false)),
+            "containsall" => {
+                let empty = args.first().and_then(|list| list.as_gc_id()).is_some_and(|id| vm.is_array_value(args[0]) && vm.array_len(id) == 0);
+                Ok(BxValue::new_bool(empty))
+            }
+            // The details of the query itself, as BoxLang's `getMetaData()` gives them.
+            #[cfg(feature = "bif-datasource")]
+            "getmetadata" => Ok(crate::bifs::datasource::query_object_metadata(vm, &self.columns, self.record_count)),
             "addrow" => {
                 // As in BoxLang: no argument adds one empty row, a number adds that many empty rows, a struct adds a row of
                 // its values by column name, an array of values adds a row by position and an array of structs adds a row

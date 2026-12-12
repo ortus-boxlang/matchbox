@@ -1798,6 +1798,47 @@ pub(crate) fn query_result_metadata(vm: &mut dyn BxVM, details: &crate::datasour
     metadata_id
 }
 
+/// The struct `getMetaData()` of a query gives: `executionTime`, `recordCount`, `columnMetadata`, `hashcode`, the
+/// cache settings, `type` and `columnList`, in BoxLang's order. A query that was not run by a statement has no
+/// cache key or provider and was not cached.
+#[cfg(feature = "bif-datasource")]
+pub(crate) fn query_object_metadata(vm: &mut dyn BxVM, columns: &[crate::datasource::traits::QueryColumn], record_count: usize) -> BxValue {
+    let metadata_id = vm.struct_new_ordered();
+    vm.struct_set(metadata_id, "executionTime", BxValue::new_number(0.0));
+    vm.struct_set(metadata_id, "recordCount", BxValue::new_number(record_count as f64));
+    let column_metadata = vm.struct_new();
+    for (index, column) in columns.iter().enumerate() {
+        let (jdbc_type, bx_type) = column_type_details(&column.col_type);
+        let info = vm.struct_new();
+        vm.struct_set(info, "decimals", BxValue::new_null());
+        vm.struct_set(info, "index", BxValue::new_number(index as f64));
+        vm.struct_set(info, "maxLength", BxValue::new_number(2_147_483_647.0));
+        let name = BxValue::new_ptr(vm.string_new(column.name.clone()));
+        vm.struct_set(info, "name", name);
+        vm.struct_set(info, "nullable", BxValue::new_bool(true));
+        vm.struct_set(info, "readOnly", BxValue::new_bool(false));
+        vm.struct_set(info, "sqltype", BxValue::new_number(jdbc_type as f64));
+        let bx_type = BxValue::new_ptr(vm.string_new(bx_type.to_string()));
+        vm.struct_set(info, "type", bx_type);
+        vm.struct_set(column_metadata, &column.name, BxValue::new_ptr(info));
+    }
+    vm.struct_set(metadata_id, "columnMetadata", BxValue::new_ptr(column_metadata));
+    let column_list = columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>().join(",");
+    vm.struct_set(metadata_id, "hashcode", BxValue::new_number(java_string_hash(&column_list) as f64));
+    vm.struct_set(metadata_id, "cacheTimeout", BxValue::new_number(0.0));
+    let kind = BxValue::new_ptr(vm.string_new("Query".to_string()));
+    vm.struct_set(metadata_id, "type", kind);
+    let empty = BxValue::new_ptr(vm.string_new(String::new()));
+    vm.struct_set(metadata_id, "cacheKey", empty);
+    let empty = BxValue::new_ptr(vm.string_new(String::new()));
+    vm.struct_set(metadata_id, "cacheProvider", empty);
+    vm.struct_set(metadata_id, "cached", BxValue::new_bool(false));
+    vm.struct_set(metadata_id, "cacheLastAccessTimeout", BxValue::new_number(0.0));
+    let column_list = BxValue::new_ptr(vm.string_new(column_list));
+    vm.struct_set(metadata_id, "columnList", column_list);
+    BxValue::new_ptr(metadata_id)
+}
+
 /// The JDBC type code and BoxLang's name for a column type, as `result.columnMetadata` reports them.
 #[cfg(feature = "bif-datasource")]
 fn column_type_details(column_type: &QueryColumnType) -> (i32, &'static str) {
