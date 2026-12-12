@@ -173,7 +173,7 @@ impl Index {
         let mut items = Vec::new();
         for folder in folders.iter().filter(|f| f.is_dir()) {
             let mut found = Vec::new();
-            walk(folder, folder, &mut found)?;
+            walk(folder, folder, &mut Vec::new(), &mut found)?;
             for (rel, file) in found {
                 let metadata = std::fs::metadata(&file).map_err(|e| format!("Cannot read resource {}: {e}", file.display()))?;
                 items.push(Item { rel, size: metadata.len(), modified: metadata.modified().ok(), source: Some(file), folder: Some(folder.clone()) });
@@ -257,7 +257,7 @@ fn clear_modules() {
 /// Returns an error when a file cannot be listed or read, or when two paths differ only by case.
 pub fn collect_folder(folder: &Path) -> Result<Resources, String> {
     let mut found = Vec::new();
-    walk(folder, folder, &mut found)?;
+    walk(folder, folder, &mut Vec::new(), &mut found)?;
     let mut files = BTreeMap::new();
     for (rel, file) in found {
         let bytes = std::fs::read(&file).map_err(|e| format!("Cannot read resource {}: {e}", file.display()))?;
@@ -363,7 +363,14 @@ pub fn collect() -> Result<Resources, String> {
     Ok(Resources { files })
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+/// Adds the files under `dir` to `out`, following symbolic links to files and folders. A link that leads back into
+/// a folder being walked (`ancestors` holds their real paths) is skipped, so a loop ends.
+fn walk(root: &Path, dir: &Path, ancestors: &mut Vec<PathBuf>, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+    let real = dir.canonicalize().map_err(|e| format!("Cannot list {}: {e}", dir.display()))?;
+    if ancestors.contains(&real) {
+        return Ok(());
+    }
+    ancestors.push(real);
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("Cannot list {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
@@ -372,13 +379,14 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(),
     for entry in entries {
         let path = entry.path();
         if path.is_dir() {
-            walk(root, &path, out)?;
+            walk(root, &path, ancestors, out)?;
         } else if path.is_file() {
             let rel = path.strip_prefix(root).unwrap_or(&path);
             let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
             out.push((rel, path));
         }
     }
+    ancestors.pop();
     Ok(())
 }
 

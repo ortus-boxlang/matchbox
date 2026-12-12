@@ -42,6 +42,8 @@ mapping. The packed templates are a virtual disk behind that order, so they neve
 - The `bx:` tags of a packed template (`<bx:card>`, `<bx:use>`) call the components of the modules that are loaded,
   whether they were built into the program, installed as `.bxb` bundles in the modules home (see `--modules-home`), or
   loaded from source with `--module` when you run a script.
+
+A module folder may be made of symbolic links (`models -> ../shared/models`): classes, BIFs and resources are found through links to files and folders, and a link that leads back into a folder already being walked is skipped.
 - `include name;` with a path that is only known while the program runs works when the template is one of the packed
   ones. A template the program writes or downloads while it runs is not: the runner has no parser or compiler, so
   ship it in the entry script's folder (or a mapping) and include it from there.
