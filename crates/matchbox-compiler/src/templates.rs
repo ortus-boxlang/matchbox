@@ -57,7 +57,12 @@ pub fn compile_dir(entry_script: &Path, mappings: &[Mapping], runtime_module_cla
         match compile_one(&path, &key, runtime_module_classes) {
             Ok((chunk, ast)) => {
                 tracker.track_statements(&ast);
-                out.chunks.insert(key, chunk);
+                // A class is not a template: it is never an `include` target, and the program already
+                // carries one shared copy of each class it uses. Packing it too would store it again,
+                // together with a copy of every class it mentions.
+                if !declares_class(&ast) {
+                    out.chunks.insert(key, chunk);
+                }
             }
             Err(error) => eprintln!("warning: template {} is not compiled into the program: {error}", path.display()),
         }
@@ -86,6 +91,11 @@ fn compile_one(path: &Path, key: &str, runtime_module_classes: bool) -> Result<(
     let mut chunk = compiler.compile(&ast, &source).map_err(|e| anyhow::anyhow!("{e}"))?;
     chunk.strip_source();
     Ok((chunk, ast))
+}
+
+/// Whether `ast` declares a class or an interface, so the file is a class and not a template.
+fn declares_class(ast: &[crate::ast::Statement]) -> bool {
+    ast.iter().any(|stmt| matches!(stmt.kind, crate::ast::StatementKind::ClassDecl { .. } | crate::ast::StatementKind::InterfaceDecl { .. }))
 }
 
 /// Adds the template files under `dir` to `files`.
