@@ -3456,10 +3456,27 @@ fn cargo_target_dir(workspace_root: &Path, configured: Option<std::ffi::OsString
     }
 }
 
+/// Returns the directory cargo writes build output to: `CARGO_TARGET_DIR` when it is set (CI jobs
+/// move it, for example onto a faster drive), otherwise `target` in the workspace. A relative
+/// `CARGO_TARGET_DIR` is taken from `workspace_root`, where the build runs.
+fn cargo_target_dir(workspace_root: &Path) -> PathBuf {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => workspace_root.join(dir),
+        _ => workspace_root.join("target"),
+    }
+}
+
+/// Reads the WASI HTTP runner component, building it with cargo first when it is not there yet.
+///
+/// The runner is built into [`cargo_target_dir`] and read back from the same place, so a moved
+/// `CARGO_TARGET_DIR` does not leave the file where the read does not look.
+///
+/// # Errors
+/// Fails when cargo cannot be run or the build fails, or when the runner file cannot be read.
 fn read_or_build_wasi_http_runner() -> Result<Vec<u8>> {
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // The cargo build below inherits CARGO_TARGET_DIR, so read the runner from the same place.
-    let runner_path = cargo_target_dir(&workspace_root, std_env::var_os("CARGO_TARGET_DIR"))
+    let target_dir = cargo_target_dir(&workspace_root);
+    let runner_path = target_dir
         .join("wasm32-wasip2")
         .join("release")
         .join("matchbox_wasi_http_runner.wasm");
@@ -3474,7 +3491,9 @@ fn read_or_build_wasi_http_runner() -> Result<Vec<u8>> {
                 "wasm32-wasip2",
                 "-p",
                 "matchbox_wasi_http_runner",
+                "--target-dir",
             ])
+            .arg(&target_dir)
             .status()
             .context("failed to invoke cargo to build the WASI HTTP runner")?;
         if !status.success() {
