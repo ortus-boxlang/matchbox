@@ -32,3 +32,16 @@ tries `.bxs` and `.bx`. When nothing is found the error is `Include file not fou
 A literal include is inlined when the build finds a template. When the build finds nothing, or a file that is not a
 template, the compiler emits the run time call instead, so an `onMissingMapping` interceptor can still answer and
 the run time reports the error with the same message.
+
+## The root mapping and native programs
+
+`/` means the same thing in a program run from source and in a native binary: the `/` mapping, or else the working
+folder (BoxLang's `${user-dir}`, so `boxlang script.bxs` reads `/x.bxm` from the folder it is started in, not from the
+script's folder; verified against BoxLang 1.20: `expandPath( "/" )` is the working folder while `expandPath( "a" )`
+and a relative `include` start in the script's folder). `matchbox_vm::templates::root_folder` is the one place that
+says so.
+
+A native build keys each packed template from that root (`/app/views/page.bxm`), not from the entry script's folder,
+and a native program looks an include up under its own root mapping, so `include "/app/views/page.bxm"` finds the same
+template from source and from the binary, from any working folder. A template under no root is keyed by its absolute
+path (`key_for`). See [native builds](../building-and-deploying/native-builds.md).
