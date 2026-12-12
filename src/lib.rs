@@ -125,84 +125,8 @@ The embedded HTTP transport for `listen()` and heavier server features is not im
     bail!(message)
 }
 
-pub fn include_bif(
-    vm: &mut dyn types::BxVM,
-    args: &[types::BxValue],
-) -> Result<types::BxValue, String> {
-    if args.is_empty() {
-        return Err("include() expects 1 argument".to_string());
-    }
+pub use matchbox_compiler::include::include_bif;
 
-    let include_path = vm.to_string(args[0]);
-    let current_file = vm
-        .current_chunk()
-        .and_then(|chunk| {
-            let chunk = chunk.borrow();
-            if chunk.filename.is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(&chunk.filename))
-            }
-        })
-        .unwrap_or_else(|| std_env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-
-    let base_dir = current_file
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let raw_path = Path::new(&include_path);
-    let resolved = if raw_path.is_absolute() {
-        raw_path.to_path_buf()
-    } else {
-        base_dir.join(raw_path)
-    };
-
-    let file_path = if resolved.exists() {
-        resolved
-    } else if resolved.extension().is_none() {
-        let with_bxs = resolved.with_extension("bxs");
-        if with_bxs.exists() {
-            with_bxs
-        } else {
-            let with_bx = resolved.with_extension("bx");
-            if with_bx.exists() {
-                with_bx
-            } else {
-                return Err(format!("Include file not found: {}", resolved.display()));
-            }
-        }
-    } else {
-        return Err(format!("Include file not found: {}", resolved.display()));
-    };
-
-    let source = fs::read_to_string(&file_path)
-        .map_err(|e| format!("Failed to read include file {}: {}", file_path.display(), e))?;
-    let source_path = file_path.to_str().unwrap_or("<include>");
-    let ast = if file_path.extension().and_then(|s| s.to_str()) == Some("bxm") {
-        parser::parse_bxm(&source, Some(source_path))
-            .map_err(|e| format!("Parse error in include {}: {}", file_path.display(), e))?
-    } else {
-        parser::parse(&source, Some(source_path))
-            .map_err(|e| format!("Parse error in include {}: {}", file_path.display(), e))?
-    };
-
-    let mut compiler = compiler::Compiler::new(source_path);
-    let chunk = compiler
-        .compile(&ast, &source)
-        .map_err(|e| format!("Compile error in include {}: {}", file_path.display(), e))?;
-
-    // Run in the calling task so the template finishes before `include` returns.
-    vm.interpret_chunk_with_receiver(chunk, None)?;
-    Ok(types::BxValue::new_null())
-}
-
-/// `__bxLoadClassFile( path )`: compiles a class file and defines its class in the VM, naming a
-/// nameless class after the file like classes loaded through `new`, and returns the class name. The
-/// scheduler service uses it for the scheduler classes of `scheduler.schedulers`.
-///
-/// # Errors
-///
-/// Fails when the file cannot be read, parsed or compiled, or has no class.
 pub fn load_class_file_bif(
     vm: &mut dyn types::BxVM,
     args: &[types::BxValue],
