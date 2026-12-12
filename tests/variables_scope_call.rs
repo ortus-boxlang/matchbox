@@ -1,4 +1,5 @@
-//! `variables.name( args )` calls a function stored in the `variables` scope, like BoxLang.
+//! `variables.name( args )` calls a function stored in the `variables` scope, and the scope answers the struct member
+//! functions (`variables.keyExists( "a" )`, `variables.count()` and the rest) like BoxLang.
 
 use std::{fs, path::PathBuf, process::Command};
 
@@ -70,4 +71,71 @@ fn calling_something_that_is_not_in_variables_is_still_an_error() {
     let (ok, _out, err) = run(&dir, "main.bxs");
     assert!(!ok);
     assert!(err.to_lowercase().contains("notthere"), "{err}");
+}
+
+/// What BoxLang 1.20 prints for [`HOLDER`]'s `run()`; record it with the `boxlang` runner on the same two files.
+const HOLDER_EXPECTED: &str = "keyExists=true|keyExistsCase=true|keyExistsMissing=false|get=1|count=true|isEmpty=false|keyList=true|insert=3|delete=false|append=4|each=alpha,beta|filter=1|index=1|indexSet=5|isStruct=true";
+
+/// A class that uses the struct member functions on its own `variables` scope.
+const HOLDER: &str = r#"class Holder {
+    function init() {
+        variables.alpha = 1;
+        variables.Beta = "two";
+        return this;
+    }
+    function run() {
+        var out = [];
+        out.append( "keyExists=" & variables.keyExists( "alpha" ) );
+        out.append( "keyExistsCase=" & variables.keyExists( "BETA" ) );
+        out.append( "keyExistsMissing=" & variables.keyExists( "nope" ) );
+        out.append( "get=" & variables.get( "alpha" ) );
+        out.append( "count=" & ( variables.count() >= 2 ) );
+        out.append( "isEmpty=" & variables.isEmpty() );
+        out.append( "keyList=" & ( listFindNoCase( variables.keyList(), "beta" ) > 0 ) );
+        variables.insert( "gamma", 3 );
+        out.append( "insert=" & variables.gamma );
+        variables.delete( "gamma" );
+        out.append( "delete=" & variables.keyExists( "gamma" ) );
+        variables.append( { delta : 4 } );
+        out.append( "append=" & variables.delta );
+        var seen = [];
+        variables.each( ( k, v ) => { if ( k == "alpha" || k == "beta" ) { seen.append( lcase( k ) ); } } );
+        seen.sort( "text" );
+        out.append( "each=" & seen.toList() );
+        out.append( "filter=" & variables.filter( ( k, v ) => k == "alpha" ).len() );
+        out.append( "index=" & variables[ "alpha" ] );
+        variables[ "eps" ] = 5;
+        out.append( "indexSet=" & variables.eps );
+        out.append( "isStruct=" & isStruct( variables ) );
+        return out.toList( "|" );
+    }
+}
+"#;
+
+#[test]
+fn a_class_variables_scope_answers_the_struct_member_functions() {
+    let dir = project(&[
+        ("models/Holder.bx", HOLDER),
+        ("main.bxs", r#"println( new models.Holder().run() );"#),
+    ]);
+    let (ok, out, err) = run(&dir, "main.bxs");
+    assert!(ok, "{err}");
+    assert_eq!(out.trim(), HOLDER_EXPECTED);
+}
+
+#[test]
+fn the_script_variables_scope_answers_the_struct_member_functions() {
+    let dir = project(&[(
+        "main.bxs",
+        r#"alpha = 1;
+        println( "keyExists=" & variables.keyExists( "alpha" ) );
+        println( "builtinsAreNotVariables=" & variables.keyExists( "len" ) );
+        println( "listed=" & ( variables.keyArray().findNoCase( "alpha" ) > 0 ) & "," & ( variables.keyArray().findNoCase( "len" ) > 0 ) );
+        variables.delete( "alpha" );
+        println( "afterDelete=" & isDefined( "alpha" ) );"#,
+    )]);
+    let (ok, out, err) = run(&dir, "main.bxs");
+    assert!(ok, "{err}");
+    assert!(out.contains("keyExists=true") && out.contains("builtinsAreNotVariables=false"), "{out}");
+    assert!(out.contains("listed=true,false") && out.contains("afterDelete=false"), "{out}");
 }
