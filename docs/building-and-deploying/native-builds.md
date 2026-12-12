@@ -21,10 +21,31 @@ This means no intermediate files, no installers, and no external loaders — jus
 
 A native binary has no parser or compiler, so it cannot compile a template when `include` asks for one. The build
 does it instead. `matchbox --target native app/main.bxs` compiles every `.bxm`, `.bxs` and `.bx` file under the
-entry script's folder (hidden folders, `node_modules` and `target` are skipped), plus every template under the
+entry script's folder (hidden folders, `node_modules` and `target` are skipped, and so is anything the `ignore` list of a `box.json` names, see below), plus every template under the
 folders of the program's mappings (`boxlang.json`, `Application.bx`), and packs the compiled chunks into the binary.
-There is no flag: it always does this, as it does for classes. A file that does not compile is reported as a warning
-and left out, and an `include` of it fails when the program runs.
+There is no flag: it always does this, as it does for classes. What is packed is only compiled chunks: a raw file is
+never packed (a file the program reads while it runs goes in `--resources`). The build cannot know which templates the
+program includes (`include name;` picks them while it runs), so it packs every one it finds, including views the app
+never includes.
+
+The build tells you what it did:
+
+- A file that does not compile is a warning on stderr that names the file and says an `include` of it fails when the
+  program runs. The file is left out.
+- With `--verbose` the build also logs how many templates were packed, how many class files were compiled as classes
+  (they are not packed as templates), and the folders the templates came from (the entry folder and each mapping), with
+  a count for each.
+- To leave templates out, give the folder a `box.json` with an `ignore` list, the CommandBox packaging convention:
+
+  ```json
+  { "name": "my-app", "ignore": [ "/views/", "*.draft.bxm", "docs" ] }
+  ```
+
+  Entries are gitignore-style globs relative to the folder of the `box.json` (the entry script's folder, or a mapping's
+  folder): a name with no `/` matches at any depth, a leading `/` anchors it, a trailing `/` matches folders only,
+  `**` crosses folders, and a match on a folder leaves out everything in it. Negated entries (`!x`) are an error.
+  `--verbose` lists what was left out. An ignored template is not compiled, so an `include` of it fails when the
+  program runs, like any template that is not packed. There is no flag for this: the list lives with the app.
 
 `include` resolves its path in the same order as a program run from source (see
 [path resolution](../design/path-resolution.md)): a mapping, then the folder of the including template, then the root
@@ -46,6 +67,8 @@ mapping. The packed templates are a virtual disk behind that order, so they neve
 - The `bx:` tags of a packed template (`<bx:card>`, `<bx:use>`) call the components of the modules that are loaded,
   whether they were built into the program, installed as `.bxb` bundles in the modules home (see `--modules-home`), or
   loaded from source with `--module` when you run a script.
+
+A module folder may contain symbolic links (`models -> lib`): classes, BIFs and resources are found through links to files and folders, and a link that leads back into a folder already being walked is skipped. A link to a class file or class folder whose real path is outside the module's real folder is an error that names the link and its target (`Module class path escapes module package`).
 - `include name;` with a path that is only known while the program runs works when the template is one of the packed
   ones. A template the program writes or downloads while it runs is not: the runner has no parser or compiler, so
   ship it in the entry script's folder (or a mapping) and include it from there.

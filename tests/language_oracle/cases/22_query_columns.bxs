@@ -1,0 +1,29 @@
+// A query column read: an unknown column is an error (safe in ?: / isNull / ?.), and getColumn( name ) is the column as an array.
+function t( label, fn ){ try { r = fn(); println( label & " => " & ( isNull( r ) ? "null" : ( isSimpleValue( r ) ? r : ( isArray( r ) ? "array[" & arrayToList( r ) & "]" : ( isStruct( r ) ? "struct{" & structKeyList( r ) & "}" : "complex" ) ) ) ) ); } catch( any e ){ println( label & " => THREW " & e.type & " | " & e.message ); } }
+q = queryNew( "id,name", "integer,varchar", [ [ 1, "a" ], [ 2, "b" ], [ 3, "c" ] ] );
+col = q.getColumn( "name" );
+ids = q.getColumn( "id" );
+t( "isArray", ()=>isArray( col ) );
+t( "isSimpleValue", ()=>isSimpleValue( col ) );
+t( "isStruct", ()=>isStruct( col ) );
+t( "arrayLen", ()=>arrayLen( col ) );
+t( "len", ()=>len( col ) );
+t( "arrayToList", ()=>arrayToList( col ) );
+t( "arraySum ids", ()=>arraySum( ids ) );
+t( "col[2]", ()=>col[ 2 ] );
+t( "col[0]", ()=>col[ 0 ] );
+t( "jsonSerialize", ()=>jsonSerialize( col ) );
+t( "arrayMap", ()=>arrayMap( col, (v)=>v & "!" ) );
+t( "arrayFirst", ()=>arrayFirst( col ) );
+t( "NAME case", ()=>arrayLen( q.getColumn( "NAME" ) ) );
+t( "getColumn nope", ()=>q.getColumn( "nope" ) );
+t( "empty query", ()=>arrayLen( queryNew( "a" ).getColumn( "a" ) ) );
+t( "cols.id", ()=>q.getColumns().id );
+t( "cloneColumns.id", ()=>q.cloneColumns().id );
+t( "q.nope", ()=>q.nope );
+t( "q['nope']", ()=>q[ "nope" ] );
+t( "q.nope[1]", ()=>q.nope[ 1 ] );
+t( "isNull q.nope", ()=>isNull( q.nope ) );
+t( "q.nope ?: d", ()=>q.nope ?: "d" );
+t( "q?.nope", ()=>isNull( q?.nope ) );
+t( "q.NAME", ()=>q.NAME );
