@@ -3554,7 +3554,7 @@ impl Compiler {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let template = PathBuf::from(&self.chunk.filename);
         // A file the build cannot see (an `onMissingMapping` interceptor may know it) is the run time's to find.
-        let Ok(target) = matchbox_vm::paths::resolve_include(&mappings, &cwd, Some(&template), include_path, &mut |_| None) else {
+        let Ok(target) = matchbox_vm::paths::resolve_include(&mappings, &cwd, Some(&template), include_path, &|_| false, &mut |_| None) else {
             return Ok(false);
         };
         if !target.is_template {

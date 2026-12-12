@@ -1537,6 +1537,17 @@ name = "matchbox-plugin-sdk"
 version = "0.1.0"
 
 [[package]]
+name = "matchbox_compiler"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "matchbox_parser",
+ "matchbox_vm",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "matchbox_parser"
 version = "0.1.0"
 dependencies = [
@@ -1552,6 +1563,7 @@ dependencies = [
  "bincode",
  "console_error_panic_hook",
  "js-sys",
+ "matchbox_compiler",
  "matchbox_tui",
  "matchbox_utility",
  "matchbox_vm",
