@@ -113,7 +113,7 @@ fn cached_templates_do_not_cross_mounts_or_class_contexts() {
         );
     }
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("index.bxs"), "writeOutput(marker);").unwrap();
+    std::fs::write(root.path().join("index.bxs"), "writeOutput(marker ?: '');").unwrap();
     let engine = WebrootEngine::new(
         FileSystemAssetStore::new(root.path().into()),
         WebrootConfig::default(),
