@@ -184,3 +184,19 @@ To maximize compatibility with the JVM BoxLang runtime:
 5. **Keep scoping simple** — use `var` for locals and avoid web-specific scopes.
 
 Code that follows these rules will run identically on both MatchBox and the JVM runtime.
+
+---
+
+## `getFunctionList()`
+
+`getFunctionList()` returns the same shape as BoxLang's: an ordered struct keyed by function name, each value `{ module, className, namespace, arguments, isGlobal }` with `arguments` a struct of `{ validators, annotations, type, required, documentation, defaultValue }` per parameter. What differs:
+
+| | BoxLang | MatchBox |
+| :--- | :--- | :--- |
+| Which functions | every BIF of the JVM runtime (about 730 on 1.20) | the BIFs this VM has registered, including those modules and plugins add; nothing is invented. The prelude functions (BIFs written in BoxLang) are compiled into a program only when it uses them, so only those are not listed |
+| Key spelling | the Java class's name (`ArrayAppend`) | lower case (`arrayappend`); lookups are case-insensitive either way |
+| `className` | the Java class | an empty string |
+| Argument `type`, `validators`, `annotations`, `documentation` | the declared ones | `any`, and empty |
+| Argument `required` | declared | true for a native parameter that has no default, and for the required parameters of a function written in BoxLang |
+| Argument names | as declared (`sortType`) | lower case; only the parameters the BIF declares are listed, and a BIF that declares none lists none |
+| `module` and `namespace` | `---` for a core function | `---` |

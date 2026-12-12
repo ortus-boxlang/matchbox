@@ -690,7 +690,7 @@ compat_test!(bf_system_get_component_list, "runtime/bifs/global/system/GetCompon
 compat_test!(bf_system_get_current_template_path, "runtime/bifs/global/system/GetCurrentTemplatePathTest.bxs");
 compat_test!(bf_system_get_file_from_path, "runtime/bifs/global/system/GetFileFromPathTest.bxs");
 compat_test!(bf_system_get_function_called_name, "runtime/bifs/global/system/GetFunctionCalledNameTest.bxs");
-compat_test!(bf_system_get_function_list, "runtime/bifs/global/system/GetFunctionListTest.bxs", "Unsupported: complete JVM BIF descriptor reflection");
+compat_test!(bf_system_get_function_list, "runtime/bifs/global/system/GetFunctionListTest.bxs");
 compat_test!(bf_system_get_module_info, "runtime/bifs/global/system/GetModuleInfoTest.bxs");
 compat_test!(bf_system_get_module_list, "runtime/bifs/global/system/GetModuleListTest.bxs");
 compat_test!(bf_system_get_semver, "runtime/bifs/global/system/GetSemverTest.bxs", "JVM-only: org.semver4j Java library");

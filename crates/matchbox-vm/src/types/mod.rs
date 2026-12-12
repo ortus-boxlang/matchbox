@@ -402,6 +402,10 @@ pub trait BxVM {
     fn global_function_names(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The registered global functions with their parameters, in the order of [`BxVM::global_function_names`].
+    fn global_function_descriptors(&self) -> Vec<FunctionDescriptor> {
+        Vec::new()
+    }
     fn soap_client_get(&self, _url: &str) -> Option<BxValue> {
         None
     }
@@ -453,6 +457,27 @@ impl NativeBif {
     pub fn positional(func: BxNativeFunction) -> Self {
         Self { func, params: &[] }
     }
+}
+
+/// One parameter of a global function as `getFunctionList()` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionParameter {
+    /// The parameter name, in lower case.
+    pub name: String,
+    /// Whether a call must pass it: for a native built-in, whether it has no default; for a function written in
+    /// BoxLang, whether it is among the required parameters.
+    pub required: bool,
+    /// The default value a native built-in declares; [`ParamDefault::None`] for a function written in BoxLang.
+    pub default: ParamDefault,
+}
+
+/// One global function (built-in function) as `getFunctionList()` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionDescriptor {
+    /// The registered name, in lower case.
+    pub name: String,
+    /// The declared parameters; empty for a built-in that declares none.
+    pub parameters: Vec<FunctionParameter>,
 }
 
 /// One parameter of a [`NativeBif`].

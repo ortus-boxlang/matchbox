@@ -1833,6 +1833,38 @@ impl BxVM for VM {
         names
     }
 
+    fn global_function_descriptors(&self) -> Vec<crate::types::FunctionDescriptor> {
+        use crate::types::{FunctionDescriptor, FunctionParameter, ParamDefault};
+        self.global_function_names()
+            .into_iter()
+            .map(|name| {
+                let parameters = match self.get_global(&name).and_then(|value| value.as_gc_id()).map(|id| self.heap.get(id)) {
+                    Some(GcObject::NativeFunction(bif)) => bif
+                        .params
+                        .iter()
+                        .map(|param| FunctionParameter {
+                            name: param.name.to_string(),
+                            required: param.default == ParamDefault::None,
+                            default: param.default,
+                        })
+                        .collect(),
+                    Some(GcObject::CompiledFunction(function)) => function
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(index, param)| FunctionParameter {
+                            name: param.to_lowercase(),
+                            required: index < function.min_arity as usize,
+                            default: ParamDefault::None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                FunctionDescriptor { name, parameters }
+            })
+            .collect()
+    }
+
     fn is_native_abort(&self, message: &str) -> bool { VM::is_native_abort(self, message) }
     fn raise_typed_exception(&mut self, exception_type: &str, message: &str, detail: &str) -> Result<(), String> {
         let exception = self.exception_from_message(exception_type, message.to_string(), None);
