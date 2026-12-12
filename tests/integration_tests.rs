@@ -1170,6 +1170,8 @@ fn test_native_fusion_compilation_ignores_outer_cargo_target_dir() {
         .env("MATCHBOX_FUSION_CHILD", "1")
         .env("MATCHBOX_FUSION_OUTPUT_PATH", &output_path)
         .env("CARGO_TARGET_DIR", &cargo_target_dir)
+        // This test is about the build's own folder, not the shared one CI sets.
+        .env_remove("MATCHBOX_FUSION_TARGET_DIR")
         .status()
         .unwrap();
 

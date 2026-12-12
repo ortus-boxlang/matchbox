@@ -4,9 +4,6 @@ name: Tests
 # request. The release workflow calls it twice: Linux, macOS and the live databases gate the
 # release; Windows runs alongside and gates nothing.
 #
-# The suite runs under cargo-nextest (config in .config/nextest.toml): every test is its own process
-# and tests from all test binaries run at once. Locally: cargo nextest run, or cargo test.
-#
 # Live databases: locally, set MATCHBOX_TEST_<ENGINE> (POSTGRESQL, MYSQL, MARIADB, MSSQL) to
 # host,port,database,user,password and run
 # cargo test -p matchbox_vm --features bif-datasource --lib live_
@@ -41,8 +38,7 @@ jobs:
     name: Test - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     env:
-      # Windows builds on a Dev Drive mounted at .devdrive (see "Set Up Dev Drive" below).
-      CARGO_TARGET_DIR: ${{ github.workspace }}/${{ matrix.os == 'windows-latest' && '.devdrive/target' || 'target' }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       # build.rs reads Git/date and writes generated files outside OUT_DIR.
       KACHE_BUILD_SCRIPT_CACHE: "0"
     strategy:
@@ -52,17 +48,6 @@ jobs:
         os: ${{ fromJSON(inputs.os || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
-      # A ReFS Dev Drive for the build output: Windows Defender scans it far less than the system
-      # drive, and Rust builds write many small files. It is mounted inside the workspace, after the
-      # checkout (which would try to wipe it), and before the cache restores into it.
-      - name: Set Up Dev Drive (Windows)
-        if: matrix.os == 'windows-latest'
-        uses: samypr100/setup-dev-drive@cf663fdf88945e3faaa980ec525b5bc2350fbf9d # v3
-        with:
-          drive-size: 40GB
-          drive-format: ReFS
-          mount-path: ${{ github.workspace }}/.devdrive
-          trusted-dev-drive: true
       - name: Install Rust
         id: rust
         uses: dtolnay/rust-toolchain@stable
@@ -73,7 +58,6 @@ jobs:
         with:
           key: test
           cache-bin: false
-          workspaces: ${{ matrix.os == 'windows-latest' && '. -> .devdrive/target' || '. -> target' }}
           # Cache only dependencies, not workspace or incremental artifacts.
           # On the Linux pilot Kache owns compiler artifacts instead.
           cache-targets: ${{ matrix.os != 'ubuntu-latest' }}
@@ -151,10 +135,6 @@ jobs:
           cargo build --manifest-path crates/matchbox-runner/Cargo.toml --release --target wasm32-unknown-unknown --features js
           cp target/wasm32-unknown-unknown/release/matchbox_runner.wasm stubs/runner_stub_wasm32-unknown-unknown.wasm
           test -s stubs/runner_stub_wasm32-unknown-unknown.wasm
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
-        with:
-          tool: cargo-nextest
       - name: Run Tests
         env:
           # Line numbers in backtraces without full debug info: faster compiles and links.
@@ -165,7 +145,10 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
-        run: cargo nextest run --profile ci
+          # The Native Fusion and plugin tests each build a release runtime. Sharing one build
+          # folder means only the first of those builds compiles the dependencies.
+          MATCHBOX_FUSION_TARGET_DIR: ${{ runner.temp }}/fusion-target
+        run: cargo test
       - name: sccache statistics
         if: always() && matrix.os != 'ubuntu-latest'
         shell: bash
