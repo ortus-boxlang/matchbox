@@ -1,0 +1,24 @@
+call before declaration => inner1 called before declaration
+call after declaration => inner3
+inner leaks to caller scope => inner4
+declared in a block => inner5
+inner sees outer local => 10
+as a value before declaration => true i7
+closure uses later inner => g8
+inner mutates outer var-local => 3
+return inner as value, call later => helper
+inner metadata name => typeof1
+two inners, both hoisted => f,s
+nested twice => deep
+lambda uses later inner => from lambda
+inner after early return path => n=3
+where inner lives (variables, local) => true false
+closure mutates outer var => 3
+call before block declaration => from block
+declared in loop => looploop
+param visible after hoist => pos
+inner reads var set before call => 5
+inner has own arguments => 3
+inner reads outer param => param
+metadata closure flag => false
+inner var does not leak => no leak
