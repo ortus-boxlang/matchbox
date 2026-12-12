@@ -1,0 +1,55 @@
+// Struct member functions on the scopes, which BoxLang treats as structs: variables, local, arguments, request, server.
+function show( label, body ) {
+    try {
+        println( label & ": " & body() );
+    } catch ( any e ) {
+        println( label & " threw" );
+    }
+}
+
+variables.alpha = 1;
+variables.Beta = "two";
+
+show( "variables.keyExists", () => variables.keyExists( "alpha" ) );
+show( "variables.keyExists case", () => variables.keyExists( "BETA" ) );
+show( "variables.keyExists missing", () => variables.keyExists( "nope" ) );
+show( "variables.get", () => variables.get( "alpha" ) );
+show( "variables.find", () => variables.find( "beta" ) );
+show( "variables.count", () => variables.count() >= 2 );
+show( "variables.len", () => variables.len() >= 2 );
+show( "variables.isEmpty", () => variables.isEmpty() );
+show( "variables.keyArray", () => variables.keyArray().findNoCase( "alpha" ) > 0 );
+show( "variables.keyList", () => listFindNoCase( variables.keyList(), "beta" ) > 0 );
+show( "variables.insert", () => { variables.insert( "gamma", 3 ); return variables.gamma; } );
+show( "variables.update", () => { variables.update( "gamma", 4 ); return variables.gamma; } );
+show( "variables.delete", () => { variables.delete( "gamma" ); return variables.keyExists( "gamma" ); } );
+show( "variables.append", () => { variables.append( { delta : 5 } ); return variables.delta; } );
+show( "variables.filter", () => variables.filter( ( k, v ) => k == "alpha" ).len() );
+show( "variables.map", () => variables.map( ( k, v ) => k ).keyExists( "alpha" ) );
+show( "variables.each", () => { var seen = false; variables.each( ( k, v ) => { if ( k == "alpha" ) { seen = true; } } ); return seen; } );
+show( "variables.some", () => variables.some( ( k, v ) => k == "alpha" ) );
+show( "variables.every", () => variables.every( ( k, v ) => true ) );
+show( "variables.reduce", () => variables.reduce( ( acc, k, v ) => acc + 1, 0 ) >= 2 );
+show( "variables.findKey", () => variables.findKey( "alpha" ).len() );
+show( "variables.keyExists on a stored function", () => variables.keyExists( "show" ) );
+
+function inner( x, y = 2 ) {
+    var mine = 1;
+    println( "local.keyExists: " & local.keyExists( "mine" ) );
+    println( "local.count: " & local.count() );
+    println( "local.keyArray: " & local.keyArray().toList() );
+    println( "arguments.keyExists: " & arguments.keyExists( "y" ) );
+    println( "arguments.count: " & arguments.count() );
+    println( "arguments.keyList: " & arguments.keyList() );
+    println( "arguments.len: " & arguments.len() );
+    println( "variables.keyExists in a function: " & variables.keyExists( "alpha" ) );
+}
+inner( 1 );
+
+request.marker = "m";
+println( "request.keyExists: " & request.keyExists( "marker" ) );
+println( "request.keyExists missing: " & request.keyExists( "nope" ) );
+println( "request.count: " & request.count() );
+println( "request.get: " & request.get( "marker" ) );
+println( "server.keyExists missing: " & server.keyExists( "nope" ) );
+println( "server.isEmpty: " & server.isEmpty() );

@@ -241,6 +241,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("getbasetaglist".to_string(), NativeBif { func: system::get_base_tag_list, params: params![] });
     bifs.insert("getbasetemplatepath".to_string(), NativeBif { func: system::get_base_template_path, params: params![] });
     bifs.insert("getcurrenttemplatepath".to_string(), NativeBif { func: system::get_current_template_path, params: params![] });
+    bifs.insert("__bxscopelockname".to_string(), NativeBif::positional(system::scope_lock_name));
     bifs.insert("getboxversioninfo".to_string(), NativeBif { func: system::get_box_version_info, params: params![] });
     bifs.insert("getcomponentlist".to_string(), NativeBif { func: system::get_component_list, params: params![] });
     bifs.insert("getfunctionlist".to_string(), NativeBif { func: system::get_function_list, params: params![] });
