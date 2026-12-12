@@ -59,6 +59,7 @@ mapping. The packed templates are a virtual disk behind that order, so they neve
   spelling. At run time `include "/app/x.bxm"` is looked up under the program's root mapping (its `/` mapping, or the
   working folder it is started in), so source and native agree: build `app/main.bxs` from the folder that holds `app/`
   and `/app/views/page.bxm` resolves the same way in both, and the binary finds it from any working folder.
+- The entry script's folder is not `/`. Built from the folder that holds `examples/`, the entry script `examples/app/run.bxs` includes `examples/app/views/x.bxm` as `/examples/app/views/x.bxm` (from any working folder, in the binary) or as `views/x.bxm` (relative to the entry script). `/views/x.bxm` is `Include file not found`, from source and in the binary.
 - A packed template is named by its key, not by the folder it was built in. A relative include inside it starts from
   its key, so the binary runs from any folder, on any machine, and the folders it was built from do not have to exist.
 - A file that is not a template (`.txt`, `.html`) is read from disk and written to the output.
