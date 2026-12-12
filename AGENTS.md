@@ -65,6 +65,9 @@ Load the `reference-boxlang` skill. BoxLang JVM defines canonical behavior. Alwa
 - Choose the simplest implementation that fully meets the current requirements. Avoid speculative abstractions, configuration, and indirection.
 - Grow the system in layers. Start from the smallest version that works end to end, and add each new capability on top of a product that already works. Never trade a working product for unfinished complexity.
 - Keep components modular and concerns clearly separated.
+- Single responsibility: a module does one job, and its name says which. A resolver turns a path into a location and does nothing else.
+- Abstraction: callers ask for what they need (`resolve_include( path )`) and never repeat how it is done. When two places need the same rule, it lives in one function that both call. Remove duplicated logic instead of keeping a copy in sync.
+- Encapsulation: a module owns its rules and its state. Keep its items private unless a caller needs them, and give callers a small function rather than the data or the steps behind it.
 - Prefer established, well-maintained libraries when they reduce overall complexity or improve reliability. Do not reimplement common functionality without a clear reason.
 - Lean on the dependencies already in the project before writing your own implementation or adding packages. Do not assume a library lacks a capability without checking its documentation and types.
 - Make architectural decisions for the long term. Do not accept a stopgap that only works for now and is meant to be replaced later.
