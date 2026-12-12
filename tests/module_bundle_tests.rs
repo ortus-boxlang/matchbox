@@ -406,33 +406,34 @@ fn a_native_app_reports_an_include_that_cannot_be_found() {
     assert!(text(&output.stderr).contains("Include file not found"), "{}", text(&output.stderr));
 }
 
-/// A module whose folders and class file are symbolic links, as a package manager or a monorepo lays them out, plus
-/// a link that leads back up the tree. Its classes, BIFs and resources load as if the folders were real.
+/// A module with a BIF that uses `models.Thing` and `models.deep.Leaf` (read through `models`), a resource, and the
+/// classes in `lib/`. Returns the module folder.
+#[cfg(unix)]
+fn linkable_module(root: &Path) -> PathBuf {
+    let module = root.join("linked");
+    fs::create_dir_all(module.join("bifs")).unwrap();
+    fs::create_dir_all(module.join("resources/t")).unwrap();
+    fs::create_dir_all(module.join("lib/deep")).unwrap();
+    fs::write(module.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
+    fs::write(module.join("bifs/LinkHi.bx"), r#"class { function invoke() { return resourceRead( "t/a.txt@linked" ) & new models.Thing@linked().name() & new models.deep.Leaf@linked().name(); } }"#).unwrap();
+    fs::write(module.join("resources/t/a.txt"), "file").unwrap();
+    fs::write(module.join("lib/Thing.bx"), r#"class { function name() { return ":thing"; } }"#).unwrap();
+    fs::write(module.join("lib/deep/Leaf.bx"), r#"class { function name() { return ":leaf"; } }"#).unwrap();
+    module
+}
+
+/// A module whose class folder is a symbolic link inside the module, plus a link back up the tree, loads: classes
+/// found through links count as part of the package, and the loop link is skipped.
 #[cfg(unix)]
 #[test]
-fn a_module_made_of_symlinked_folders_loads_in_source_and_in_a_native_build() {
+fn a_module_with_links_inside_it_loads_in_source_and_in_a_native_build() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().join("real");
-    fs::create_dir_all(real.join("bifs")).unwrap();
-    fs::create_dir_all(real.join("resources/t")).unwrap();
-    fs::create_dir_all(real.join("models/deep")).unwrap();
-    fs::write(real.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
-    fs::write(real.join("bifs/LinkHi.bx"), r#"class { function invoke() { return resourceRead( "t/a.txt@linked" ) & new models.Thing@linked().name() & new models.deep.Leaf@linked().name(); } }"#).unwrap();
-    fs::write(real.join("resources/t/a.txt"), "file").unwrap();
-    fs::write(real.join("models/Thing.bx"), r#"class { function name() { return ":thing"; } }"#).unwrap();
-    fs::write(real.join("models/deep/Leaf.bx"), r#"class { function name() { return ":leaf"; } }"#).unwrap();
+    let module = linkable_module(dir.path());
+    symlink("lib", module.join("models")).unwrap();
     // a link back to the folder that holds it: a walk that follows links must not run forever
-    symlink("..", real.join("models/deep/up")).unwrap();
-
-    let module = dir.path().join("linked");
-    fs::create_dir_all(&module).unwrap();
-    symlink(real.join("ModuleConfig.bx"), module.join("ModuleConfig.bx")).unwrap();
-    for folder in ["bifs", "resources", "models"] {
-        symlink(real.join(folder), module.join(folder)).unwrap();
-    }
-    let script = "println( linkHi() );";
-    fs::write(dir.path().join("app.bxs"), script).unwrap();
+    symlink("..", module.join("lib/deep/up")).unwrap();
+    fs::write(dir.path().join("app.bxs"), "println( linkHi() );").unwrap();
 
     let source = matchbox(dir.path(), &["--module", module.to_str().unwrap(), "app.bxs"]);
     success(&source);
@@ -443,4 +444,28 @@ fn a_module_made_of_symlinked_folders_loads_in_source_and_in_a_native_build() {
     let output = run_app(dir.path(), &app);
     success(&output);
     assert_eq!(text(&output.stdout).trim(), "file:thing:leaf");
+}
+
+/// A link to a class folder or class file outside the module is refused, naming the link and where it leads.
+#[cfg(unix)]
+#[test]
+fn a_link_that_leaves_the_module_is_refused_with_its_target() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.bxs"), "println( 1 );").unwrap();
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(outside.join("shared")).unwrap();
+    fs::write(outside.join("shared/Other.bx"), "class {}").unwrap();
+    fs::write(outside.join("Loose.bx"), "class {}").unwrap();
+    for (name, target) in [("folder", outside.join("shared")), ("file", outside.join("Loose.bx"))] {
+        let module = dir.path().join(name).join("linked");
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
+        symlink(&target, module.join(if name == "folder" { "models" } else { "Loose.bx" })).unwrap();
+        let output = matchbox(dir.path(), &["--module", module.to_str().unwrap(), "app.bxs"]);
+        assert!(!output.status.success(), "{name}: {}", text(&output.stdout));
+        let message = text(&output.stderr);
+        let real = fs::canonicalize(&target).unwrap().to_string_lossy().replace('\\', "/");
+        assert!(message.contains("escapes module package") && message.replace('\\', "/").contains(&real), "{name}: {message}");
+    }
 }
