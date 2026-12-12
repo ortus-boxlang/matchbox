@@ -1,0 +1,38 @@
+getRowAsStruct 0 => struct(id,name)
+getRowAsStruct 1 id => 1
+getRowAsStruct 3 => THREW Application | Row index 3 is out of bounds for query of size 3
+getRowAsStruct -1 => THREW Application | Row index -1 is out of bounds for query of size 3
+getRowAsStructRaw 0 => struct(id,name)
+getRowAsStructRaw 1 id => 1
+getRowAsStructRaw 3 => THREW Application | Row index 3 is out of bounds for query of size 3
+rowData 0 => THREW Application | Row index -1 is out of bounds for query of size 3
+rowData 1 id => 3
+rowData 3 id => 2
+rowData 4 => THREW Application | Row number outside of query row range.
+swapRow 0 2 => query(rows=3 ids=2,1,3) query(rows=3 ids=2,1,3)
+swapRow 1 2 => query(rows=3 ids=3,2,1) query(rows=3 ids=3,2,1)
+swapRow 1 1 => query(rows=3 ids=3,1,2)
+swapRow -1 0 => THREW Application | Row index -1 is out of bounds for query of size 3
+swapRow 0 3 => THREW Application | Row index 3 is out of bounds for query of size 3
+swapRow 5 0 => THREW Application | Row index 5 is out of bounds for query of size 3
+add struct => true query(rows=4 ids=3,1,2,7)
+add partial struct => 9||
+insertQueryAt 0 => query(rows=6 ids=3,1,2,3,1,2) query(rows=6 ids=3,1,2,3,1,2)
+insertQueryAt 1 => query(rows=6 ids=3,3,1,2,1,2) query(rows=6 ids=3,3,1,2,1,2)
+insertQueryAt 3 => query(rows=6 ids=3,1,2,3,1,2) query(rows=6 ids=3,1,2,3,1,2)
+contains value => false
+contains struct => false
+containsAll rows => false
+containsAll empty => true
+getColumns keys => id,name
+getColumns cell => c
+cloneColumns keys => id,name
+getMetaData keys => executionTime,recordCount,columnMetadata,hashcode,cacheTimeout,type,cacheKey,cacheProvider,cached,cacheLastAccessTimeout,columnList
+getMetaData recordCount => 3
+getMetaData columnList => id,name
+getMetaData type => Query
+getMetaData cached => false
+getMetaData columnMetadata keys => id,name
+getMetaData column name => name
+getMetaData column type => integer
+getMetaData column index => 1
