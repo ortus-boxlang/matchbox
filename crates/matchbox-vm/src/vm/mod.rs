@@ -2731,6 +2731,27 @@ impl VM {
         })))
     }
 
+    /// The number an arithmetic operator reads from `val`: a number, text that is a number, or null as 0, as in BoxLang.
+    fn arithmetic_value(&self, val: BxValue) -> Option<f64> {
+        Self::arithmetic_value_in(&self.heap, val)
+    }
+
+    /// [`Self::arithmetic_value`] on a heap alone, for the places that hold a borrow of the fiber.
+    fn arithmetic_value_in(heap: &Heap, val: BxValue) -> Option<f64> {
+        if val.is_null() {
+            Some(0.0)
+        } else {
+            Self::numeric_value_in(heap, val)
+        }
+    }
+
+    /// The error for an arithmetic operator given something that is not a number: `Can't cast [abc] to a Number.`,
+    /// naming the first operand that is not one.
+    fn operand_cast_error(&self, a: BxValue, b: BxValue) -> String {
+        let culprit = if self.arithmetic_value(a).is_none() { a } else { b };
+        format!("Can't cast [{}] to a Number.", self.to_string(culprit))
+    }
+
     fn numeric_value(&self, val: BxValue) -> Option<f64> {
         Self::numeric_value_in(&self.heap, val)
     }
@@ -5084,9 +5105,12 @@ impl VM {
                         fiber.set_local_value(slot as usize, BxValue::new_number(val.as_number() + 1.0), &mut self.heap, &mut self.shapes, &mut self.interner);
                     } else if val.is_int() {
                         fiber.set_local_value(slot as usize, BxValue::new_integer(i64::from(val.as_int()) + 1), &mut self.heap, &mut self.shapes, &mut self.interner);
+                    } else if let Some(number) = Self::numeric_value_in(&self.heap, val) {
+                        fiber.set_local_value(slot as usize, BxValue::new_number(number + 1.0), &mut self.heap, &mut self.shapes, &mut self.interner);
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Increment operand must be a number")?;
+                        let message = self.operand_cast_error(val, val);
+                        self.throw_error(fiber_idx, &message)?;
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5651,14 +5675,15 @@ impl VM {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                     } else if let (Some(na), Some(nb)) =
-                        (Self::numeric_value_in(&self.heap, a), Self::numeric_value_in(&self.heap, b))
+                        (Self::arithmetic_value_in(&self.heap, a), Self::arithmetic_value_in(&self.heap, b))
                     {
                         fiber.stack.push(BxValue::new_number(na + nb));
                     } else {
-                        let a_s = self.to_box_string(a);
-                        let b_s = self.to_box_string(b);
-                        let res_id = self.heap.alloc(GcObject::String(a_s.concat(&b_s)));
-                        self.fibers[fiber_idx].stack.push(BxValue::new_ptr(res_id));
+                        flush_ip!();
+                        let message = self.operand_cast_error(a, b);
+                        self.throw_error(fiber_idx, &message)?;
+                        frame_changed = true;
+                        continue 'quantum;
                     }
                 }
                 op::SUBTRACT => {
@@ -5687,14 +5712,14 @@ impl VM {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                     } else if let (Some(na), Some(nb)) =
-                        (self.numeric_value(a), self.numeric_value(b))
+                        (self.arithmetic_value(a), self.arithmetic_value(b))
                     {
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_number(na - nb));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5737,13 +5762,13 @@ impl VM {
                     if let Some(values) = array_intersection {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
-                    } else if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    } else if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_number(na * nb));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5764,7 +5789,7 @@ impl VM {
                 op::DIVIDE => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(b_n)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(b_n)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         if b_n == 0.0 {
                             flush_ip!();
                             self.throw_error(fiber_idx, "You cannot divide by zero.")?;
@@ -5777,7 +5802,7 @@ impl VM {
                         }
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5785,15 +5810,15 @@ impl VM {
                 op::DIV_FLOAT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    let Some(na) = self.numeric_value(a) else {
+                    let Some(na) = self.arithmetic_value(a) else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     };
-                    let Some(nb) = self.numeric_value(b) else {
+                    let Some(nb) = self.arithmetic_value(b) else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     };
@@ -5811,7 +5836,7 @@ impl VM {
                 op::INTEGER_DIVIDE => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let left = na.floor();
                         let right = nb.floor();
                         if right == 0.0 {
@@ -5825,7 +5850,7 @@ impl VM {
                             .push(BxValue::new_number((left / right).trunc()));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5833,7 +5858,7 @@ impl VM {
                 op::MODULO => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(b_n)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(b_n)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         if b_n == 0.0 {
                             flush_ip!();
                             self.throw_error(fiber_idx, "You cannot divide by zero.")?;
@@ -5846,7 +5871,7 @@ impl VM {
                         }
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers for modulo.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5854,7 +5879,7 @@ impl VM {
                 op::BIT_OR => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let result = (na as i32) | (nb as i32);
                         self.fibers[fiber_idx]
                             .stack
@@ -5872,7 +5897,7 @@ impl VM {
                 op::BIT_AND => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let result = (na as i32) & (nb as i32);
                         self.fibers[fiber_idx]
                             .stack
@@ -5890,7 +5915,7 @@ impl VM {
                 op::BIT_XOR => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let result = (na as i32) ^ (nb as i32);
                         self.fibers[fiber_idx]
                             .stack
@@ -5922,7 +5947,7 @@ impl VM {
                 op::BIT_SHL => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let shift = (nb as i32 as u32) & 31;
                         let result = (na as i32 as u32).wrapping_shl(shift) as i32;
                         self.fibers[fiber_idx]
@@ -5941,7 +5966,7 @@ impl VM {
                 op::BIT_SHR => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let shift = (nb as i32 as u32) & 31;
                         let result = (na as i32) >> shift;
                         self.fibers[fiber_idx]
@@ -5960,7 +5985,7 @@ impl VM {
                 op::BIT_USHR => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let shift = (nb as i32 as u32) & 31;
                         let result = (na as i32 as u32) >> shift;
                         self.fibers[fiber_idx]
@@ -6009,7 +6034,7 @@ impl VM {
                     if let Some(values) = array_symmetric_difference {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
-                    } else if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    } else if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         // Zero to a negative power divides by zero, which BoxLang reports instead of returning infinity.
                         if na == 0.0 && nb < 0.0 {
                             flush_ip!();
@@ -6022,7 +6047,7 @@ impl VM {
                             .push(BxValue::new_number(na.powf(nb)));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers for power.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -6416,9 +6441,12 @@ impl VM {
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_integer(i64::from(val.as_int()) + 1));
+                    } else if let Some(number) = self.numeric_value(val) {
+                        self.fibers[fiber_idx].stack.push(BxValue::new_number(number + 1.0));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Increment operand must be a number")?;
+                        let message = self.operand_cast_error(val, val);
+                        self.throw_error(fiber_idx, &message)?;
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -6433,9 +6461,12 @@ impl VM {
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_integer(i64::from(val.as_int()) - 1));
+                    } else if let Some(number) = self.numeric_value(val) {
+                        self.fibers[fiber_idx].stack.push(BxValue::new_number(number - 1.0));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Decrement operand must be a number")?;
+                        let message = self.operand_cast_error(val, val);
+                        self.throw_error(fiber_idx, &message)?;
                         frame_changed = true;
                         continue 'quantum;
                     }
