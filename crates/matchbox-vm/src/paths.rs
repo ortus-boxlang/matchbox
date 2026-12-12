@@ -111,10 +111,14 @@ pub fn resolve_include(
 
 /// [`resolve_include`] for the code running in `vm`: its calling file, mappings and `onMissingMapping` interceptors.
 ///
+/// `force_relative` is BoxLang's switch of `includeTemplate`: `include` passes `true`. The runtime passes `false`
+/// when it runs a template it was given a disk path for (a scheduled task's `path` and `file`), so an absolute
+/// path that exists is kept.
+///
 /// # Errors
 /// As [`resolve_include`].
-pub fn resolve_include_for_vm(vm: &mut dyn BxVM, path: &str) -> Result<IncludeTarget, String> {
-    let resolved = expand_for_vm_with(vm, path.trim(), true)?;
+pub fn resolve_include_for_vm(vm: &mut dyn BxVM, path: &str, force_relative: bool) -> Result<IncludeTarget, String> {
+    let resolved = expand_for_vm_with(vm, path.trim(), force_relative)?;
     locate(PathBuf::from(resolved))
 }
 
