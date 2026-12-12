@@ -529,11 +529,45 @@ Files a program reads at run time travel with it. Put them in a `resources/` fol
 apps = jsonDeserialize( resourceRead( "catalog/apps.json" ) );
 logo = resourceReadBinary( "icons/logo.png" );
 if ( resourceExists( "templates/app.toml" ) ) println( resourceRead( "templates/app.toml" ) );
-for ( path in resourceList( "templates" ) ) println( path );
+for ( path in resourceList( "templates", true, "path", "*.html" ) ) println( path );
 ```
 
-Run from source they are read from disk; a native build packs them into the binary. See
-[Resources](../building-and-deploying/native-builds.md#resources).
+Run from source they are read from disk; a native build packs them into the binary, and both give the
+same answers. A module's own `resources/` folder is read with the module name, `templates/hello.html@greeter`.
+
+The functions mirror the file functions, so code moves between the disk and the resources with the same
+arguments:
+
+| Function | Like | What it does |
+| :--- | :--- | :--- |
+| `resourceRead( path, [charset] )` | `fileRead` | The resource as text. UTF-8 unless `charset` (`UTF-8`, `US-ASCII`, `ISO-8859-1`, `windows-1252`) says otherwise |
+| `resourceReadBinary( path )` | `fileReadBinary` | The resource as binary |
+| `resourceExists( path )` | `fileExists` and `directoryExists` | `true` for a file or a folder |
+| `resourceInfo( path )` | `fileInfo` | A struct: `name`, `path`, `size`, `type` (`File` or `Dir`), `is_file`, `is_directory`, `lastModified` |
+| `resourceList( [path], recurse, listInfo, filter, sort, type )` | `directoryList` | The files and folders under `path` |
+
+`resourceList` takes `directoryList`'s arguments and defaults:
+
+| Argument | Default | Meaning |
+| :--- | :--- | :--- |
+| `path` | `""` | The folder to list (the top). `"@greeter"` or `"dir@greeter"` lists a module |
+| `recurse` | `false` | Also list what is in the folders below. Before this argument existed the list was always recursive, so pass `true` for that |
+| `listInfo` | `"path"` | `"path"` or `"array"`: the paths to give `resourceRead` (a module's carry `@module`). `"name"`: the last component. `"query"`: a query with the columns `name`, `size`, `type`, `dateLastModified`, `attributes`, `mode`, `directory` |
+| `filter` | none | A glob matched against the name (`"*.bxm"`, `"*.json\|*.toml"`), or a closure called with the path |
+| `sort` | `"name"` | `name`, `size`, `date` or `type`, optionally followed by `asc` or `desc` |
+| `type` | `"all"` | `"file"`, `"dir"` or `"all"` |
+
+Things to know:
+
+- Folders are the ones the file paths imply (`catalog` exists because `catalog/apps.json` does). An empty
+  folder on disk is not a resource. A path that is not a folder lists nothing.
+- Paths are matched ignoring case, as BoxLang matches mappings, and come back in the spelling the file has.
+  Two files, or two folders, that differ only by case, or one path in two resource folders, are an error.
+- A packed file has no modification time: `lastModified` of `resourceInfo` and `dateLastModified` of the
+  query are null, and `sort="date"` treats it as the oldest. Run from source they are the file's time.
+  Everything else is the same either way.
+
+See [Resources](../building-and-deploying/native-builds.md#resources).
 
 ## Standard Library (Prelude)
 
@@ -547,8 +581,8 @@ MatchBox includes a small standard library of BIFs compiled into every program. 
 | `arrayMap(arr, fn)` | Map over an array |
 | `arrayToList(arr, delim)` | Join array as string |
 | `deserializeYAML(yaml)` | Convert YAML null, boolean, number, string, sequence, and string-keyed mapping values to native BoxLang values |
-| `resourceRead(path)` / `resourceReadBinary(path)` | A file packed with the program, as text or binary ([Resources](#resources)) |
-| `resourceExists(path)` / `resourceList([dir])` | Whether a resource exists; the sorted resource paths under `dir` |
+| `resourceRead(path, [charset])` / `resourceReadBinary(path)` | A file packed with the program, as text or binary ([Resources](#resources)) |
+| `resourceExists(path)` / `resourceInfo(path)` / `resourceList([path], recurse, listInfo, filter, sort, type)` | Whether a resource file or folder exists; its details; the files and folders under a folder, like `directoryList` |
 | `fileWriteExclusive(path, content, mode)` | Create and write a new file atomically, failing if the path already exists (`bif-io`) |
 | `abs(n)` | Absolute value |
 | `min(a, b)` | Minimum of two numbers |

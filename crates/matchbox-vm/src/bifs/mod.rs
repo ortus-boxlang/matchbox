@@ -132,6 +132,7 @@ mod http;
 mod i18n;
 mod java_time_format;
 mod java_time_locale;
+mod listing;
 pub(crate) mod json;
 mod list_query_extra;
 mod math_datetime;
@@ -299,10 +300,11 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("bytesget".to_string(), NativeBif::positional(bytes_get_bif));
     bifs.insert("bytesset".to_string(), NativeBif::positional(bytes_set_bif));
     bifs.insert("isbinary".to_string(), NativeBif { func: is_bytes_bif, params: params!["value"] });
-    bifs.insert("resourceread".to_string(), NativeBif::positional(resource::resource_read));
-    bifs.insert("resourcereadbinary".to_string(), NativeBif::positional(resource::resource_read_binary));
-    bifs.insert("resourceexists".to_string(), NativeBif::positional(resource::resource_exists));
-    bifs.insert("resourcelist".to_string(), NativeBif::positional(resource::resource_list));
+    bifs.insert("resourceread".to_string(), NativeBif { func: resource::resource_read, params: params!["path", "charset"] });
+    bifs.insert("resourcereadbinary".to_string(), NativeBif { func: resource::resource_read_binary, params: params!["path"] });
+    bifs.insert("resourceexists".to_string(), NativeBif { func: resource::resource_exists, params: params!["path"] });
+    bifs.insert("resourceinfo".to_string(), NativeBif { func: resource::resource_info, params: params!["path"] });
+    bifs.insert("resourcelist".to_string(), NativeBif { func: resource::resource_list, params: params!["path" = Str(""), "recurse" = Bool(false), "listinfo" = Str("path"), "filter", "sort" = Str("name"), "type" = Str("all")] });
 
     // Struct BIFs
     bifs.insert("structnew".to_string(), NativeBif { func: struct_new, params: params!["type" = Str("default"), "sorttype", "sortorder" = Str("asc"), "localesensitive" = Bool(false), "callback"] });

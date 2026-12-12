@@ -90,6 +90,17 @@ cross build --release --target x86_64-unknown-linux-gnu
 
 ---
 
+## Resources
+
+Files a program reads at run time (data, templates, pictures) go in a `resources/` folder next to the program,
+or in any folder passed with `--resources DIR` (repeatable). A native build packs every file, raw and once,
+into the binary, which serves them from memory from any directory; run from source they are read from disk.
+Both answer `resourceRead`, `resourceReadBinary`, `resourceExists`, `resourceInfo` and `resourceList` the same
+way, except that a packed file has no modification time. Paths are matched ignoring case, and a build fails
+when two files or folders differ only by case or one path is in two folders. `--no-resources` leaves a
+module's `resources/` out of its bundle. The functions and their arguments are described in
+[Resources](../getting-started/features-overview.md#resources).
+
 ## Binary Size
 
 MatchBox applies aggressive size optimizations in the release profile:
