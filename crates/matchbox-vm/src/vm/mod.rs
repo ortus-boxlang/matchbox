@@ -1550,6 +1550,10 @@ impl BxVM for VM {
         BxValue::new_null()
     }
 
+    fn scope_lock_name(&self, id: usize) -> Option<String> {
+        VM::scope_lock_name(self, id)
+    }
+
     fn struct_scope_name(&self, id: usize) -> &'static str {
         match self.heap.get_opt(id) {
             Some(GcObject::Struct(BxStruct { scope: Some(kind), .. })) => kind.name(),

@@ -700,3 +700,15 @@ mod tests {
         assert_eq!(escape_html4(""), "");
     }
 }
+
+/// `scope.getLockName()` (BoxLang's `BaseScope.getLockName`): the name a lock on this scope takes, stable for the
+/// life of the scope. A struct that is not a scope has no such member, as in BoxLang.
+///
+/// - `args[0]`: the receiver, a scope.
+pub fn scope_lock_name(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().and_then(|scope| scope.as_gc_id()).and_then(|id| vm.scope_lock_name(id));
+    match name {
+        Some(name) => Ok(BxValue::new_ptr(vm.string_new(name))),
+        None => Err("Error getting method [getLockName] for class [ortus.boxlang.runtime.types.Struct]".to_string()),
+    }
+}

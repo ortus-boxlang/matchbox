@@ -4379,6 +4379,7 @@ pub fn member_function_candidates(member: &str) -> Vec<String> {
         "remove" => candidates.extend(["__bxstructremove", "__bxarrayremove"].map(String::from)),
         "containsvalue" => candidates.push("__bxstructcontainsvalue".to_string()),
         "gettype" => candidates.push("__bxstructgettype".to_string()),
+        "getlockname" => candidates.push("__bxscopelockname".to_string()),
         "getboxtypename" => {
             candidates.extend(["__bxstructtypename", "__bxarraytypename"].map(String::from))
         }

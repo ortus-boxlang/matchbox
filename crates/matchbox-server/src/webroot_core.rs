@@ -1538,6 +1538,46 @@ mod tests {
         );
     }
 
+    /// The application and session scopes answer the struct member functions, and name their lock after their scope.
+    /// BoxLang 1.20 prints the same values for these calls on the CLI scopes of the same names; the application lock name is the one
+    /// `ApplicationScope` takes from `BaseScope`, which the CLI runtime does not exercise.
+    #[test]
+    fn application_and_session_scopes_answer_the_struct_member_functions() {
+        let temp = tempfile::tempdir().unwrap();
+        let webroot = temp.path().canonicalize().unwrap();
+        std::fs::write(
+            webroot.join("Application.bx"),
+            "class {this.name='scope-members-fixture';this.sessionManagement=true;}",
+        )
+        .unwrap();
+        std::fs::write(
+            webroot.join("members.bxm"),
+            "<bx:set application.alpha = 1><bx:set application.Beta = 2><bx:set session.alpha = 1><bx:output>#application.keyExists( \"ALPHA\" )# #application.get( \"beta\" )# #application.keyList().listSort( \"text\" )# <bx:set application.delete( \"beta\" )>#application.keyExists( \"beta\" )# #session.keyExists( \"alpha\" )# #session.find( \"alpha\" )# #session.get( \"alpha\" )# #left( application.getLockName(), 11 )# #left( session.getLockName(), 7 )# #application.getLockName() EQ application.getLockName()#</bx:output>",
+        )
+        .unwrap();
+
+        let engine =
+            WebrootEngine::new(FileSystemAssetStore::new(webroot), WebrootConfig::default());
+        let response = engine
+            .handle(WebrootRequest {
+                method: "GET".to_string(),
+                path: "/members.bxm".to_string(),
+                form_arrays: Default::default(),
+                uploads: Default::default(),
+                query: Default::default(),
+                form: Default::default(),
+                headers: Default::default(),
+                body: Vec::new(),
+            })
+            .unwrap();
+
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            String::from_utf8(response.body).unwrap(),
+            "true 2 Beta,alpha false true 1 1 application session true"
+        );
+    }
+
     #[test]
     fn session_scope_persists_for_subsequent_request_with_session_cookie() {
         let temp = tempfile::tempdir().unwrap();

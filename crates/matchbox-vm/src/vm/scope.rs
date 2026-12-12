@@ -8,6 +8,7 @@
 //! (`scope_keys`, `scope_put`, `scope_remove`) read and change either store, and the VM's `struct_*` operations call
 //! them when the receiver is such a scope. `this` is a class instance, not a scope of this kind, as in BoxLang.
 use super::{VM, gc::GcObject};
+use crate::types::{BxStruct, BxVM};
 use crate::types::BxValue;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -27,6 +28,31 @@ impl VM {
             return None;
         }
         self.get_global(key)
+    }
+
+    /// A new, empty struct that is the scope `kind`, so it answers the scope members and names itself in the final-key
+    /// messages (BoxLang's `new LocalScope()`, `new ArgumentsScope()` and the like).
+    pub(super) fn scope_new(&mut self, kind: crate::types::ScopeKind) -> usize {
+        let id = self.struct_new();
+        if let GcObject::Struct(structure) = self.heap.get_mut(id) {
+            structure.scope = Some(kind);
+        }
+        id
+    }
+
+    /// `BaseScope.getLockName()`: the scope's name followed by a number that is unique to the scope instance and
+    /// stable for as long as it lives, so the same scope always names the same lock. `None` when `id` is not a scope.
+    /// The script `variables` scope is one scope, whatever number of proxies reach it.
+    pub(super) fn scope_lock_name(&self, id: usize) -> Option<String> {
+        match self.heap.get_opt(id)? {
+            GcObject::Struct(BxStruct { scope: Some(kind), .. }) => Some(format!("{}{id}", kind.name())),
+            GcObject::NativeObject(_) => {
+                let (variables, script) = self.scope_store_of(id)?;
+                let instance = if script { 0 } else { Rc::as_ptr(&variables) as usize };
+                Some(format!("variables{instance}"))
+            }
+            _ => None,
+        }
     }
 
     /// The names held by a `variables` scope. The script scope lists its globals, leaving out classes and
@@ -147,6 +173,7 @@ impl VM {
                     "size" => Some("structcount".to_string()),
                     "values" => Some("structvaluearray".to_string()),
                     "getkeys" | "getkeysasstrings" => Some("structkeyarray".to_string()),
+                    "getlockname" => Some("__bxscopelockname".to_string()),
                     "gettype" => Some("__bxstructgettype".to_string()),
                     "getboxtypename" => Some("__bxstructtypename".to_string()),
                     "issoftreferenced" => Some("__bxstructissoftreferenced".to_string()),

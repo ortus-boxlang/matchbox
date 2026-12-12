@@ -250,6 +250,8 @@ pub trait BxVM {
     fn struct_key_is_final(&self, _id: usize, _key: &str) -> bool { false }
     /// The name of the scope this struct is (`"static"`, `"server"`, ...), as BoxLang prints it in scope messages;
     /// `"static"` for a struct that is not tagged, the only scope that has final keys.
+    /// The lock name of the scope `id` (`BaseScope.getLockName()`), or `None` when it is not a scope.
+    fn scope_lock_name(&self, _id: usize) -> Option<String> { None }
     fn struct_scope_name(&self, _id: usize) -> &'static str { ScopeKind::Static.name() }
     /// Marks the struct `id` as the scope named `name` (see [`ScopeKind::from_name`]); an unknown name is ignored.
     /// Hosts call it for the scopes they fill: `url`, `form`, `cgi`, `cookie`, `session`, `application`.
