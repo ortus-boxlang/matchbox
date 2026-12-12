@@ -125,76 +125,7 @@ The embedded HTTP transport for `listen()` and heavier server features is not im
     bail!(message)
 }
 
-pub fn include_bif(
-    vm: &mut dyn types::BxVM,
-    args: &[types::BxValue],
-) -> Result<types::BxValue, String> {
-    if args.is_empty() {
-        return Err("include() expects 1 argument".to_string());
-    }
-
-    let include_path = vm.to_string(args[0]);
-    let current_file = vm
-        .current_chunk()
-        .and_then(|chunk| {
-            let chunk = chunk.borrow();
-            if chunk.filename.is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(&chunk.filename))
-            }
-        })
-        .unwrap_or_else(|| std_env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-
-    let base_dir = current_file
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let raw_path = Path::new(&include_path);
-    let resolved = if raw_path.is_absolute() {
-        raw_path.to_path_buf()
-    } else {
-        base_dir.join(raw_path)
-    };
-
-    let file_path = if resolved.exists() {
-        resolved
-    } else if resolved.extension().is_none() {
-        let with_bxs = resolved.with_extension("bxs");
-        if with_bxs.exists() {
-            with_bxs
-        } else {
-            let with_bx = resolved.with_extension("bx");
-            if with_bx.exists() {
-                with_bx
-            } else {
-                return Err(format!("Include file not found: {}", resolved.display()));
-            }
-        }
-    } else {
-        return Err(format!("Include file not found: {}", resolved.display()));
-    };
-
-    let source = fs::read_to_string(&file_path)
-        .map_err(|e| format!("Failed to read include file {}: {}", file_path.display(), e))?;
-    let source_path = file_path.to_str().unwrap_or("<include>");
-    let ast = if file_path.extension().and_then(|s| s.to_str()) == Some("bxm") {
-        parser::parse_bxm(&source, Some(source_path))
-            .map_err(|e| format!("Parse error in include {}: {}", file_path.display(), e))?
-    } else {
-        parser::parse(&source, Some(source_path))
-            .map_err(|e| format!("Parse error in include {}: {}", file_path.display(), e))?
-    };
-
-    let mut compiler = compiler::Compiler::new(source_path);
-    let chunk = compiler
-        .compile(&ast, &source)
-        .map_err(|e| format!("Compile error in include {}: {}", file_path.display(), e))?;
-
-    // Run in the calling task so the template finishes before `include` returns.
-    vm.interpret_chunk_with_receiver(chunk, None)?;
-    Ok(types::BxValue::new_null())
-}
+pub use matchbox_compiler::include::{include_bif, include_disk_template_bif};
 
 /// `__bxLoadClassFile( path )`: compiles a class file and defines its class in the VM, naming a
 /// nameless class after the file like classes loaded through `new`, and returns the class name. The
@@ -2146,6 +2077,9 @@ fn process_file_with_args(
         // Module BIFs and settings are installed at runtime, never baked by executing hooks.
         let extra_preludes: Vec<String> = Vec::new();
         let absolute_source = std::path::absolute(source_path).unwrap_or_else(|_| source_path.to_path_buf());
+        // A native program has no compiler: its templates are compiled now, and the tree shaker keeps what they use.
+        let mut keep_symbols = keep_symbols;
+        let packed_templates = pack_templates(orig_target, &absolute_source, !modules_info.is_empty() || modules_home().is_some(), &mut keep_symbols)?;
         let mut chunk = matchbox_compiler::compile_with_treeshaking(
             // absolute, so a binary built from a relative path knows its template wherever it runs
             absolute_source.to_str().unwrap_or("unknown"),
@@ -2174,7 +2108,7 @@ fn process_file_with_args(
                 { matchbox_vm::bundle::Application {
                     chunk: chunk.clone(), modules: module_programs::prepare(&modules_info, matchbox_vm::bundle::TARGET)?,
                     resources: Default::default(), mappings: runtime_mappings(), modules_home: modules_home(),
-                    scheduler: Some(scheduler_boot_chunk()?),
+                    scheduler: Some(scheduler_boot_chunk()?), templates: Default::default(),
                 }.append_to(&[])? }
                 #[cfg(any(target_family = "wasm", target_os = "espidf"))]
                 { bail!("Module application envelopes currently require a desktop host"); }
@@ -2240,7 +2174,7 @@ fn process_file_with_args(
                         esp32_config.as_ref(),
                     )?;
                 }
-                target_val => produce_native_binary(&chunk, source_path, target_val, output, &modules_info)?,
+                target_val => produce_native_binary(&chunk, source_path, target_val, output, &modules_info, packed_templates)?,
             }
         } else {
             // Register datasources from matchbox.toml only when actually running.
@@ -2348,6 +2282,24 @@ pub fn run_chunk(chunk: Chunk, modules: &[modules::ModuleInfo]) -> Result<()> {
     run_chunk_with_args(chunk, modules, args)
 }
 
+/// The templates a native build packs (every template under the entry script's folder and its mappings), compiled
+/// before the program so that `keep_symbols` can name the prelude functions they use. Empty for other targets.
+fn pack_templates(
+    target: Option<&str>,
+    entry_script: &Path,
+    runtime_module_classes: bool,
+    keep_symbols: &mut Vec<String>,
+) -> Result<matchbox_vm::templates::Templates> {
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    if target == Some("native") {
+        let compiled = matchbox_compiler::templates::compile_dir(entry_script, &matchbox_compiler::mappings::current_mappings(), runtime_module_classes)?;
+        keep_symbols.extend(compiled.keep_symbols);
+        return Ok(compiled.templates);
+    }
+    let _ = (target, entry_script, runtime_module_classes, keep_symbols);
+    Ok(matchbox_vm::templates::Templates::default())
+}
+
 /// The mappings found while compiling (`boxlang.json`, `Application.bx`), as the VM's `expandPath` sees them.
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 fn runtime_mappings() -> Vec<matchbox_vm::paths::PathMapping> {
@@ -2369,6 +2321,10 @@ fn run_chunk_with_args(
     external_bifs.insert(
         "include".to_string(),
         include_bif as types::BxNativeFunction,
+    );
+    external_bifs.insert(
+        "__bxIncludeTemplate".to_string(),
+        include_disk_template_bif as types::BxNativeFunction,
     );
     external_bifs.insert(
         "__bxLoadClassFile".to_string(),
@@ -2405,7 +2361,7 @@ fn run_chunk_with_args(
                 if modules.iter().zip(&prepared).any(|(source, compiled)| source.has_native && compiled.artifact.is_none()) {
                     bail!("Source-only native modules require --target native; publish a prebuilt artifact for runtime loading");
                 }
-                matchbox_vm::bundle::Application { chunk, modules: prepared, resources: Default::default(), mappings: runtime_mappings(), modules_home: None, scheduler: None }.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
+                matchbox_vm::bundle::Application { chunk, modules: prepared, resources: Default::default(), mappings: runtime_mappings(), modules_home: None, scheduler: None, templates: Default::default() }.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
             }
             #[cfg(any(target_family = "wasm", target_os = "espidf"))]
             { bail!("Runtime module initialization currently requires a desktop host"); }
@@ -2548,6 +2504,7 @@ fn produce_native_binary(
     target: &str,
     output: Option<&Path>,
     modules: &[modules::ModuleInfo],
+    templates: matchbox_vm::templates::Templates,
 ) -> Result<()> {
     let stub_key = if target == "native" { "host" } else { target };
     let native_bytes = stubs::get_stub(stub_key)?;
@@ -2560,6 +2517,7 @@ fn produce_native_binary(
         binary_bytes = matchbox_vm::bundle::Application {
             chunk: chunk.clone(), modules, resources, mappings: runtime_mappings(), modules_home: modules_home(),
             scheduler: Some(scheduler_boot_chunk()?),
+            templates,
         }
         .append_to(native_bytes)?;
     }
@@ -3010,6 +2968,7 @@ use std::collections::HashMap;
                 mappings: runtime_mappings(),
                 modules_home: None,
                 scheduler: Some(scheduler_boot_chunk()?),
+                templates: Default::default(),
             };
             let bytes = application.append_to(&[])?;
             code.push_str(&format!(r#"

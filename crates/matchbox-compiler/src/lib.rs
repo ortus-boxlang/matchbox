@@ -1,5 +1,7 @@
 pub mod compiler;
+pub mod include;
 pub mod mappings;
+pub mod templates;
 pub use matchbox_parser::{ast, cst, inspect, parser, tokenizer};
 #[cfg(all(feature = "qoq", not(target_arch = "wasm32")))]
 pub use matchbox_vm::qoq;

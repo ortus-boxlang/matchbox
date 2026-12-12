@@ -48,26 +48,107 @@ pub fn clean_name(name: &str) -> String {
 /// `expandPath( path )` for the code running in `vm`: its calling file, the VM's mappings and its
 /// `onMissingMapping` interceptors. A trailing separator on `path` is kept on the result.
 pub fn expand_for_vm(vm: &mut dyn BxVM, path: &str) -> Result<String, String> {
+    expand_for_vm_with(vm, path, false)
+}
+
+/// [`expand_for_vm`] with BoxLang's `forceRelative` switch. `include` passes `true`: an absolute-looking path is
+/// then looked up under the mappings and the root mapping like a relative one.
+pub fn expand_for_vm_with(vm: &mut dyn BxVM, path: &str, force_relative: bool) -> Result<String, String> {
     let has_trailing = path.ends_with('/') || path.ends_with('\\');
     let mappings = vm.path_mappings();
     let template = vm.current_chunk().map(|chunk| PathBuf::from(chunk.borrow().filename()));
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let options = ExpandOptions { template: template.as_deref(), ..ExpandOptions::default() };
-    let resolved = expand_path(&mappings, &cwd, path, &options, &mut |missing: &str| {
-        // BoxLang's onMissingMapping: a handler puts the answer in `resolvedFilePath`.
-        let data = vm.struct_new();
-        let text = vm.string_new(missing.to_string());
-        vm.struct_set(data, "path", BxValue::new_ptr(text));
-        vm.struct_set(data, "resolvedFilePath", BxValue::new_null());
-        vm.announce("onMissingMapping", BxValue::new_ptr(data)).ok()?;
-        let answer = vm.struct_get(data, "resolvedFilePath");
-        (!answer.is_null()).then(|| PathBuf::from(vm.to_string(answer)))
-    });
+    let options = ExpandOptions { template: template.as_deref(), force_relative, ..ExpandOptions::default() };
+    let resolved = expand_path(&mappings, &cwd, path, &options, &mut |missing: &str| on_missing_mapping(vm, missing));
     let mut result = resolved.to_string_lossy().into_owned();
     if has_trailing && !result.ends_with(std::path::MAIN_SEPARATOR) {
         result.push(std::path::MAIN_SEPARATOR);
     }
     Ok(result)
+}
+
+/// BoxLang's `onMissingMapping`: an interceptor puts the answer in `resolvedFilePath`.
+fn on_missing_mapping(vm: &mut dyn BxVM, missing: &str) -> Option<PathBuf> {
+    let data = vm.struct_new();
+    let text = vm.string_new(missing.to_string());
+    vm.struct_set(data, "path", BxValue::new_ptr(text));
+    vm.struct_set(data, "resolvedFilePath", BxValue::new_null());
+    vm.announce("onMissingMapping", BxValue::new_ptr(data)).ok()?;
+    let answer = vm.struct_get(data, "resolvedFilePath");
+    (!answer.is_null()).then(|| PathBuf::from(vm.to_string(answer)))
+}
+
+/// What an `include` names once it is resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncludeTarget {
+    /// The file the include resolved to.
+    pub path: PathBuf,
+    /// A template runs; any other file is read and written to the output, as the JVM does.
+    pub is_template: bool,
+}
+
+/// Extensions of files that `include` runs. Anything else is read and written to the output.
+const TEMPLATE_EXTENSIONS: [&str; 5] = ["bxm", "bxs", "bx", "cfm", "cfs"];
+
+/// The one resolver of `include`, for hosts that have no running VM (the compiler, at build time).
+///
+/// `path` follows BoxLang's `includeTemplate`: trimmed, one leading `//` dropped, `\` read as `/`, and looked up
+/// with `forceRelative` (see [`expand_path`]). `template` is the file holding the `include`; `mappings` are the ones
+/// the program runs with. An extension-less path that names no file also tries `.bxs` and `.bx`.
+///
+/// `virtual_files` says whether a path exists on a virtual disk that sits behind the real one, such as the program's
+/// packed `resources/` or the templates packed into a native program (see `crate::templates`). It never changes the
+/// order above, it only answers "is there a file here" after the disk has said no.
+///
+/// # Errors
+/// `Include file not found: <resolved path>` when nothing is there.
+pub fn resolve_include(
+    mappings: &[PathMapping],
+    cwd: &Path,
+    template: Option<&Path>,
+    path: &str,
+    virtual_files: &dyn Fn(&Path) -> bool,
+    on_missing: &mut dyn FnMut(&str) -> Option<PathBuf>,
+) -> Result<IncludeTarget, String> {
+    let options = ExpandOptions { template, force_relative: true, ..ExpandOptions::default() };
+    locate(expand_path(mappings, cwd, path.trim(), &options, on_missing), virtual_files)
+}
+
+/// [`resolve_include`] for the code running in `vm`: its calling file, mappings and `onMissingMapping` interceptors.
+///
+/// `force_relative` is BoxLang's switch of `includeTemplate`: `include` passes `true`. The runtime passes `false`
+/// when it runs a template it was given a disk path for (a scheduled task's `path` and `file`), so an absolute
+/// path that exists is kept.
+///
+/// # Errors
+/// As [`resolve_include`].
+pub fn resolve_include_for_vm(
+    vm: &mut dyn BxVM,
+    path: &str,
+    force_relative: bool,
+    virtual_files: &dyn Fn(&Path) -> bool,
+) -> Result<IncludeTarget, String> {
+    let resolved = expand_for_vm_with(vm, path.trim(), force_relative)?;
+    locate(PathBuf::from(resolved), virtual_files)
+}
+
+/// Finds the file an expanded include path stands for and classifies it.
+fn locate(resolved: PathBuf, virtual_files: &dyn Fn(&Path) -> bool) -> Result<IncludeTarget, String> {
+    let exists = |path: &Path| path.exists() || virtual_files(path);
+    let path = if exists(&resolved) {
+        resolved
+    } else if resolved.extension().is_none() {
+        ["bxs", "bx"]
+            .iter()
+            .map(|ext| resolved.with_extension(ext))
+            .find(|candidate| exists(candidate))
+            .ok_or_else(|| format!("Include file not found: {}", resolved.display()))?
+    } else {
+        return Err(format!("Include file not found: {}", resolved.display()));
+    };
+    let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let is_template = TEMPLATE_EXTENSIONS.contains(&extension.as_str());
+    Ok(IncludeTarget { path, is_template })
 }
 
 /// Options for [`expand_path`].
@@ -308,6 +389,28 @@ mod tests {
             panic!("must not be asked")
         });
         assert_eq!(result, PathBuf::from("/data/io/a"));
+    }
+
+    #[test]
+    fn include_resolution_forces_relative_and_reports_the_resolved_path() {
+        let error = resolve_include(&mappings(), Path::new("/work"), None, "  //nothing/here.bxs ", &|_| false, &mut none).unwrap_err();
+        assert_eq!(error, format!("Include file not found: {}", Path::new("/work/nothing/here.bxs").display()));
+        let mapped = resolve_include(&mappings(), Path::new("/work"), None, "\\MYTEST\\x.bxs", &|_| false, &mut none).unwrap_err();
+        assert_eq!(mapped, format!("Include file not found: {}", Path::new("/data/io/x.bxs").display()));
+    }
+
+    #[test]
+    fn only_template_extensions_run() {
+        let dir = std::env::temp_dir().join(format!("matchbox-paths-locate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.BXM", "b.txt", "c.bxs"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let target = |path: &str| resolve_include(&[], &dir, None, path, &|_| false, &mut none).unwrap();
+        assert!(target("a.BXM").is_template);
+        assert!(!target("b.txt").is_template);
+        assert_eq!(target("c").path, dir.join("c.bxs"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
