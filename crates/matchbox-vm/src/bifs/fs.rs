@@ -23,15 +23,14 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 #[cfg(all(feature = "bif-io", not(target_arch = "wasm32")))]
-use crate::datasource::{
-    BxQuery,
-    traits::{QueryColumn, QueryColumnType, QueryResult, SqlValue},
-};
+use super::listing::{listing_query, ListingRow};
+#[cfg(all(feature = "bif-io", not(target_arch = "wasm32")))]
+use crate::datasource::{BxQuery, traits::QueryResult};
 #[cfg(feature = "bif-io")]
 use std::{cell::RefCell, rc::Rc};
 
 #[cfg(feature = "bif-io")]
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use super::listing::{optional_bool, EntryFilter, SortDirective};
 #[cfg(feature = "bif-io")]
 use walkdir::WalkDir;
 
@@ -248,96 +247,11 @@ fn list_entries(
     }
     let mut entries = Vec::new();
     for path in walker.into_iter().filter_map(|entry| entry.ok()).map(|entry| entry.into_path()) {
-        if keep(&path) && filter.matches(vm, &path)? {
+        if keep(&path) && filter.matches(vm, file_name(&path), &path.to_string_lossy())? {
             entries.push(path);
         }
     }
     Ok(entries)
-}
-
-/// The `filter` argument of `directoryList()` and `directoryCopy()`.
-#[cfg(feature = "bif-io")]
-enum EntryFilter {
-    /// Keep every entry.
-    All,
-    /// Keep entries whose name matches any of the globs.
-    Globs(GlobSet),
-    /// Keep entries for which the closure, called with the full path, returns
-    /// a truthy value.
-    Closure(BxValue),
-}
-
-#[cfg(feature = "bif-io")]
-impl EntryFilter {
-    /// Builds a filter from a BIF argument, following BoxLang's rules.
-    ///
-    /// A function becomes [`EntryFilter::Closure`]. A string is split on `|`
-    /// into globs in Java syntax (`*`, `?`, `**`, `[abc]`, `[!abc]`, `{a,b}` and
-    /// `\` escapes), matched case-sensitively against the entry name. As in
-    /// BoxLang, a string of one character or fewer, such as `""` or `"*"`, is
-    /// no filter; a blank string is no filter too. A missing or null argument
-    /// is no filter.
-    ///
-    /// # Errors
-    /// Returns an error when a glob is not valid.
-    fn from_argument(vm: &mut dyn BxVM, value: Option<&BxValue>) -> Result<Self, String> {
-        let Some(value) = value.filter(|value| !value.is_null()) else {
-            return Ok(Self::All);
-        };
-        if vm.value_matches_type_name(*value, "function") {
-            return Ok(Self::Closure(*value));
-        }
-        let pattern = vm.to_string(*value);
-        if pattern.chars().count() <= 1 || pattern.trim().is_empty() {
-            return Ok(Self::All);
-        }
-        let mut builder = GlobSetBuilder::new();
-        for part in pattern.split('|').filter(|part| !part.is_empty()) {
-            let glob = GlobBuilder::new(part)
-                .literal_separator(true)
-                .backslash_escape(true)
-                .build()
-                .map_err(|error| format!("The filter [{pattern}] is not a valid glob: {error}"))?;
-            builder.add(glob);
-        }
-        builder
-            .build()
-            .map(Self::Globs)
-            .map_err(|error| format!("The filter [{pattern}] is not a valid glob: {error}"))
-    }
-
-    /// Reports whether `path` passes the filter.
-    ///
-    /// # Errors
-    /// Returns an error when a closure filter fails or no code context is
-    /// available to call it.
-    fn matches(&self, vm: &mut dyn BxVM, path: &Path) -> Result<bool, String> {
-        match self {
-            Self::All => Ok(true),
-            Self::Globs(globs) => Ok(globs.is_match(file_name(path))),
-            Self::Closure(closure) => {
-                let chunk = vm
-                    .current_chunk()
-                    .ok_or_else(|| "No code context is available to call the filter".to_string())?;
-                let argument = vm.string_new(path.to_string_lossy().into_owned());
-                let result = vm.call_function_by_value(closure, vec![BxValue::new_ptr(argument)], chunk)?;
-                Ok(vm.is_truthy(result))
-            }
-        }
-    }
-}
-
-/// Reads an optional boolean argument, using `default` when it is missing or null.
-///
-/// A caller can pass null explicitly, and a named call skipping a parameter
-/// with no declared default passes null, so null means "use the default"
-/// rather than `false`.
-#[cfg(feature = "bif-io")]
-fn optional_bool(value: Option<&BxValue>, default: bool) -> bool {
-    value
-        .filter(|value| !value.is_null())
-        .map(|value| value.as_bool())
-        .unwrap_or(default)
 }
 
 /// Returns the last component of `path`.
@@ -354,30 +268,19 @@ fn file_name(path: &Path) -> &str {
 /// Sorts directory entries in place by a BoxLang sort directive.
 ///
 /// `sort` is a column name optionally followed by `asc` or `desc`, such as
-/// `"size desc"`. The columns are `size`, `date` (or `datelastmodified`),
-/// `type` (files before directories) and `name`. An unknown column sorts by
-/// name. Names compare case-sensitively.
+/// `"size desc"` (see [`SortDirective`]). The columns are `size`, `date` (or
+/// `datelastmodified`), `type` (files before directories) and `name`. An
+/// unknown column sorts by name. Names compare case-sensitively.
 #[cfg(feature = "bif-io")]
 fn sort_directory_entries(entries: &mut [PathBuf], sort: &str) {
-    let mut directives = sort.split_whitespace();
-    let column = directives.next().unwrap_or("name").to_lowercase();
-    let descending = directives
-        .next()
-        .map(|direction| direction.eq_ignore_ascii_case("desc"))
-        .unwrap_or(false);
-
+    let directive = SortDirective::parse(sort);
     entries.sort_by(|left, right| {
-        let ordering = match column.as_str() {
+        directive.apply(match directive.column.as_str() {
             "size" => file_size(left).cmp(&file_size(right)),
             "date" | "datelastmodified" => file_modified(left).cmp(&file_modified(right)),
             "type" => is_directory(left).cmp(&is_directory(right)),
             _ => file_name(left).cmp(file_name(right)),
-        };
-        if descending {
-            ordering.reverse()
-        } else {
-            ordering
-        }
+        })
     });
 }
 
@@ -405,71 +308,34 @@ fn is_directory(path: &Path) -> bool {
 
 /// Builds the `directoryList( listInfo = "query" )` result for `entries`.
 ///
-/// The columns are `name`, `size`, `type` (`"Dir"` or `"File"`),
-/// `dateLastModified` (RFC 3339 text), `attributes` (see [`file_attributes`]),
-/// `mode` (always empty) and `directory` (the parent directory).
+/// The columns are those of [`listing_query`]: `name`, `size`, `type` (`"Dir"`
+/// or `"File"`), `dateLastModified` (RFC 3339 text), `attributes` (see
+/// [`file_attributes`]), `mode` (always empty) and `directory` (the parent
+/// directory).
 #[cfg(all(feature = "bif-io", not(target_arch = "wasm32")))]
 fn directory_entries_to_query(entries: &[PathBuf]) -> QueryResult {
-    let columns = vec![
-        QueryColumn {
-            name: "name".to_string(),
-            col_type: QueryColumnType::Varchar,
-        },
-        QueryColumn {
-            name: "size".to_string(),
-            col_type: QueryColumnType::BigInt,
-        },
-        QueryColumn {
-            name: "type".to_string(),
-            col_type: QueryColumnType::Varchar,
-        },
-        QueryColumn {
-            name: "dateLastModified".to_string(),
-            col_type: QueryColumnType::Timestamp,
-        },
-        QueryColumn {
-            name: "attributes".to_string(),
-            col_type: QueryColumnType::Varchar,
-        },
-        QueryColumn {
-            name: "mode".to_string(),
-            col_type: QueryColumnType::Varchar,
-        },
-        QueryColumn {
-            name: "directory".to_string(),
-            col_type: QueryColumnType::Varchar,
-        },
-    ];
     let rows = entries
         .iter()
         .map(|path| {
             let metadata = path.metadata().ok();
-            let size = metadata
-                .as_ref()
-                .map(|metadata| metadata.len())
-                .unwrap_or(0);
-            let modified = metadata
-                .as_ref()
-                .and_then(|metadata| metadata.modified().ok())
-                .map(DateTime::<Utc>::from)
-                .map(|date| date.to_rfc3339())
-                .unwrap_or_default();
-            let directory = path
-                .parent()
-                .map(|parent| parent.to_string_lossy().to_string())
-                .unwrap_or_default();
-            vec![
-                SqlValue::Text(file_name(path).to_string()),
-                SqlValue::Int(size as i64),
-                SqlValue::Text(if path.is_dir() { "Dir" } else { "File" }.to_string()),
-                SqlValue::Text(modified),
-                SqlValue::Text(file_attributes(path)),
-                SqlValue::Text(String::new()),
-                SqlValue::Text(directory),
-            ]
+            ListingRow {
+                name: file_name(path).to_string(),
+                size: metadata.as_ref().map(|metadata| metadata.len()).unwrap_or(0),
+                is_dir: path.is_dir(),
+                modified: Some(
+                    metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.modified().ok())
+                        .map(DateTime::<Utc>::from)
+                        .map(|date| date.to_rfc3339())
+                        .unwrap_or_default(),
+                ),
+                attributes: file_attributes(path),
+                directory: path.parent().map(|parent| parent.to_string_lossy().to_string()).unwrap_or_default(),
+            }
         })
         .collect();
-    QueryResult { columns, rows, ..Default::default() }
+    listing_query(rows)
 }
 
 /// Returns the attribute letters for `path`.

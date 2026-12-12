@@ -53,7 +53,11 @@ fn include_template(vm: &mut dyn BxVM, args: &[BxValue], force_relative: bool) -
             .flatten()
             .find_map(|base| path.strip_prefix(base).ok())
             .map(|rest| rest.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
-            .filter(|key| resources::exists(key))
+            // A file counts; so does a broken resource set, so the read below reports it rather than "not found".
+            .filter(|key| match resources::info(key) {
+                Ok(entry) => !entry.is_dir,
+                Err(_) => resources::exists(key).is_err(),
+            })
     };
     let target = matchbox_vm::paths::resolve_include_for_vm(vm, &include_path, force_relative, &|p| resource_key(p).is_some())?;
 
@@ -81,4 +85,3 @@ fn include_template(vm: &mut dyn BxVM, args: &[BxValue], force_relative: bool) -
     vm.interpret_chunk_with_receiver(chunk, None)?;
     Ok(BxValue::new_null())
 }
-

@@ -50,6 +50,15 @@ impl Charset {
         }
     }
 
+    /// Decodes a whole byte string in this charset.
+    ///
+    /// Invalid input becomes U+FFFD, as Java's decoders do with `REPLACE`.
+    pub(crate) fn decode_all(self, bytes: &[u8]) -> String {
+        let mut text = String::new();
+        self.decoder().decode(bytes, true, &mut text);
+        text
+    }
+
     /// Creates a streaming decoder for this charset.
     fn decoder(self) -> TextDecoder {
         let inner = match self {
