@@ -17,7 +17,7 @@ mod tests {
                     channel.sendMessage("welcome");
                 }
                 function onMessage(msg, channel) {
-                    channel.sendMessage("echo:" + msg);
+                    channel.sendMessage("echo:" & msg);
                 }
                 function onClose(channel) {}
             }
