@@ -975,7 +975,8 @@ impl Compiler {
                 for part in &parts[1..] {
                     lookup = Expression::new(ExpressionKind::SafeMemberAccess { base: Box::new(lookup), member: (*part).to_owned() }, line);
                 }
-                self.compile_expression(&lookup)?;
+                // The variable may not exist yet; that is what `param` is for.
+                self.compile_safe_chain(&lookup)?;
                 let jn_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP_IF_NULL, 0, stmt.line as u32);
                 // Variable exists — pop and skip to end
@@ -3362,7 +3363,7 @@ impl Compiler {
 
     /// Leaves the parent of a missing param on the stack, creating only missing structs.
     fn compile_param_parent(&mut self, root: Expression, parts: &[&str], line: u32) -> Result<()> {
-        self.compile_expression(&root)?;
+        self.compile_safe_chain(&root)?;
         for (index, part) in parts.iter().enumerate() {
             let key = self.chunk.add_constant(Constant::String(BoxString::new(part)));
             if index == 0 && matches!(part.to_ascii_lowercase().as_str(), "variables" | "this" | "static" | "arguments" | "local") { continue; }
