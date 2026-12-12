@@ -3339,14 +3339,20 @@ impl VM {
     }
 
     /// Reads column `name` of the query at heap id `id` as `read` asks: the cell of the current row, a
-    /// reference to the column (the base of `q.col[ n ]`), or the whole column as an array. An unknown
-    /// column gives null.
+    /// reference to the column (the base of `q.col[ n ]`), or the whole column as an array.
+    ///
+    /// # Errors
+    /// An unknown column is an error ("Column 'x' does not exist in query"), as in BoxLang, unless
+    /// `unknown_is_null` is set: inside `?:`, `isNull()` and `?.` it reads as null.
     #[cfg(not(target_arch = "wasm32"))]
-    fn query_column_value(&mut self, id: usize, name: &str, read: ColumnRead) -> Result<BxValue, String> {
+    fn query_column_value(&mut self, id: usize, name: &str, read: ColumnRead, unknown_is_null: bool) -> Result<BxValue, String> {
         let column = BxValue::new_ptr(self.string_new(name.to_string()));
         let exists = BxVM::native_object_call_method(self, id, "columnexists", &[column])?;
         if !exists.as_bool() {
-            return Ok(BxValue::new_null());
+            if unknown_is_null {
+                return Ok(BxValue::new_null());
+            }
+            return Err(format!("Column '{name}' does not exist in query"));
         }
         let method = match read {
             ColumnRead::Cell => "cell",
@@ -6696,7 +6702,7 @@ impl VM {
                                     op::INDEX_REF | op::VIVIFY_INDEX => ColumnRead::Reference,
                                     op::INDEX_COLUMN => ColumnRead::Array,
                                     _ => ColumnRead::Cell,
-                                }) {
+                                }, opcode == op::SAFE_INDEX) {
                                     Ok(value) => self.fibers[fiber_idx].stack.push(value),
                                     Err(error) => vm_throw!("{}", error),
                                 }
@@ -7130,7 +7136,7 @@ impl VM {
                                         };
                                         let read = match special {
                                             Some(method) => BxVM::native_object_call_method(self, id, method, &[]),
-                                            None => self.query_column_value(id, &name, if want_ref { ColumnRead::Reference } else { ColumnRead::Cell }),
+                                            None => self.query_column_value(id, &name, if want_ref { ColumnRead::Reference } else { ColumnRead::Cell }, opcode == op::MEMBER_SAFE),
                                         };
                                         match read {
                                             Ok(value) => value,
