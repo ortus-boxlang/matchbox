@@ -22,3 +22,9 @@ function viv(){ try { variables.q2.x = 2; return "q2.x = " & variables.q2.x; } c
 println( viv() );
 function viv2(){ try { local.a.b = 5; return "local viv " & local.a.b; } catch( any e ){ return "local THREW " & e.message; } }
 println( viv2() );
+// ?. guards only its own base: a missing key further up the chain still raises.
+st = { a: 1 };
+t( "s.nope?.x", ()=>st.nope?.x );
+t( "s?.nope.x", ()=>st?.nope.x );
+t( "s?.nope", ()=>isNull( st?.nope ) );
+t( "undefined?.x?.y", ()=>isNull( nopeq?.x?.y ) );

@@ -2893,7 +2893,13 @@ impl Compiler {
                 Ok(())
             }
             ExpressionKind::SafeMemberAccess { base, member } => {
-                self.compile_safe_chain(base)?;
+                // `?.` guards its own base only: a bare undefined name is tolerated, but `s.nope?.x` and
+                // `s?.nope.x` still raise the missing key error, as in BoxLang.
+                if matches!(base.kind, ExpressionKind::Identifier(_)) {
+                    self.compile_safe_chain(base)?;
+                } else {
+                    self.compile_expression(base)?;
+                }
                 let jmp_null_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP_IF_NULL, 0, expr.line); // if null, leave null on stack and jump over member access
                 let name_idx = self
