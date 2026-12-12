@@ -1,0 +1,101 @@
+// Functions declared inside functions: hoisted to the start of the body, kept in the variables scope, and sharing the locals of the function around them.
+function t( label, fn ){ try { println( label & " => " & fn() ); } catch( any e ){ println( label & " => THREW " & e.type & " " & left( e.message, 80 ) ); } }
+function outer1(){
+    return inner1();
+    function inner1(){ return "inner1 called before declaration"; }
+}
+t( "call before declaration", ()=>outer1() );
+function outer3(){
+    function inner3(){ return "inner3"; }
+    return inner3();
+}
+t( "call after declaration", ()=>outer3() );
+function outer4(){
+    function inner4(){ return "inner4"; }
+}
+outer4();
+t( "inner leaks to caller scope", ()=>inner4() );
+function outer5(){
+    if( true ){ function inner5(){ return "inner5"; } }
+    return inner5();
+}
+t( "declared in a block", ()=>outer5() );
+function outer6(){
+    var x = 10;
+    function inner6(){ return x; }
+    return inner6();
+}
+t( "inner sees outer local", ()=>outer6() );
+function outer7(){
+    return isCustomFunction( inner7 ) & " " & inner7();
+    function inner7(){ return "i7"; }
+}
+t( "as a value before declaration", ()=>outer7() );
+function outer8(){
+    var f = function(){ return g8(); };
+    function g8(){ return "g8"; }
+    return f();
+}
+t( "closure uses later inner", ()=>outer8() );
+
+function a1(){
+    var x = 1;
+    function bump(){ x = x + 1; return x; }
+    bump(); bump();
+    return x;
+}
+t( "inner mutates outer var-local", ()=>a1() );
+function a3(){
+    function helper(){ return "helper"; }
+    return helper;
+}
+t( "return inner as value, call later", ()=>a3()() );
+function a4(){
+    return typeof1();
+    function typeof1(){ return getMetadata( typeof1 ).name; }
+}
+t( "inner metadata name", ()=>a4() );
+function a5(){
+    var r = [];
+    r.append( first5() );
+    function first5(){ return "f"; }
+    function second5(){ return "s"; }
+    r.append( second5() );
+    return r.toList();
+}
+t( "two inners, both hoisted", ()=>a5() );
+function a6(){
+    return inner6a();
+    function inner6a(){ return inner6b(); function inner6b(){ return "deep"; } }
+}
+t( "nested twice", ()=>a6() );
+function a7(){ return ( ()=>lam7() )(); function lam7(){ return "from lambda"; } }
+t( "lambda uses later inner", ()=>a7() );
+function a8( n ){
+    if( n > 0 ){ return a8inner( n ); }
+    function a8inner( k ){ return "n=" & k; }
+    return "zero";
+}
+t( "inner after early return path", ()=>a8( 3 ) );
+inner4after = 0;
+function a10(){ return structKeyExists( variables, "hoisted10" ) & " " & structKeyExists( local, "hoisted10" ); function hoisted10(){ return 1; } }
+t( "where inner lives (variables, local)", ()=>a10() );
+
+function c1(){ var x = 1; var g = function(){ x = x + 1; return x; }; g(); g(); return x; }
+t( "closure mutates outer var", ()=>c1() );
+function c2(){ return b2(); if( true ){ function b2(){ return "from block"; } } }
+t( "call before block declaration", ()=>c2() );
+function c3(){ var r = ""; for( i = 1; i <= 2; i++ ){ function inLoop(){ return "loop"; } r &= inLoop(); } return r; }
+t( "declared in loop", ()=>c3() );
+function c4( n ){ return n > 0 ? c4a() : "none"; function c4a(){ return "pos"; } }
+t( "param visible after hoist", ()=>c4( 1 ) );
+function c5(){ var y = 5; return c5a(); function c5a(){ return y; } }
+t( "inner reads var set before call", ()=>c5() );
+function c7(){ function c7a(){ return arguments.len(); } return c7a( 1, 2, 3 ); }
+t( "inner has own arguments", ()=>c7() );
+function c8( p ){ function c8a(){ return p; } return c8a(); }
+t( "inner reads outer param", ()=>c8( "param" ) );
+function c9(){ function c9a(){ return getMetadata( c9a ).closure; } return c9a(); }
+t( "metadata closure flag", ()=>c9() );
+function c10(){ function c10a(){ var z = "inner z"; return z; } c10a(); return isNull( local.z ) ? "no leak" : "leak"; }
+t( "inner var does not leak", ()=>c10() );
