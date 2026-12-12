@@ -2076,7 +2076,7 @@ function __bxScheduleFetcher(attributes) {
         // A task without a url runs a template, `path` or the `file` in `path`
         var template = len(trim(file)) ? path & "/" & file : path;
         return function() {
-            include "#template#";
+            __bxIncludeTemplate(template);
         };
     }
     if (len(port)) {

@@ -113,7 +113,7 @@ pub fn include_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
     let root = run_root(&vm.path_mappings());
     let store = packed();
     let in_store = |candidate: &Path| store.as_ref().is_some_and(|s| s.find(candidate, &root).is_some());
-    let target = crate::paths::resolve_include_for_vm(vm, &path, &in_store)?;
+    let target = crate::paths::resolve_include_for_vm(vm, &path, true, &in_store)?;
     if !target.is_template {
         let text = std::fs::read_to_string(&target.path).map_err(|e| format!("Failed to read include file {}: {e}", target.path.display()))?;
         vm.write_output(&text);

@@ -135,12 +135,33 @@ pub fn include_bif(
     vm: &mut dyn types::BxVM,
     args: &[types::BxValue],
 ) -> Result<types::BxValue, String> {
+    include_template(vm, args, true)
+}
+
+/// `__bxIncludeTemplate( path )`: BoxLang's `includeTemplate( path, externalOnly, forceRelative = false )`. The
+/// scheduler runs the template of a task with it, because a task's `path` and `file` name a place on disk.
+///
+/// # Errors
+/// As [`include_bif`].
+pub fn include_disk_template_bif(
+    vm: &mut dyn types::BxVM,
+    args: &[types::BxValue],
+) -> Result<types::BxValue, String> {
+    include_template(vm, args, false)
+}
+
+/// Resolves and runs the include named by `args[0]`.
+fn include_template(
+    vm: &mut dyn types::BxVM,
+    args: &[types::BxValue],
+    force_relative: bool,
+) -> Result<types::BxValue, String> {
     if args.is_empty() {
         return Err("include() expects 1 argument".to_string());
     }
 
     let include_path = vm.to_string(args[0]);
-    let target = matchbox_vm::paths::resolve_include_for_vm(vm, &include_path, &|_| false)?;
+    let target = matchbox_vm::paths::resolve_include_for_vm(vm, &include_path, force_relative, &|_| false)?;
     let file_path = target.path;
     let source = fs::read_to_string(&file_path)
         .map_err(|e| format!("Failed to read include file {}: {}", file_path.display(), e))?;
@@ -2361,6 +2382,10 @@ fn run_chunk_with_args(
     external_bifs.insert(
         "include".to_string(),
         include_bif as types::BxNativeFunction,
+    );
+    external_bifs.insert(
+        "__bxIncludeTemplate".to_string(),
+        include_disk_template_bif as types::BxNativeFunction,
     );
     external_bifs.insert(
         "__bxLoadClassFile".to_string(),
