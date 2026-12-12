@@ -35,6 +35,16 @@ fn include_both_ways(dir: &PathBuf, path: &str) -> (bool, String) {
     literal
 }
 
+/// A path as the resolver reports it: `/` separators and no Windows verbatim prefix (`//?/C:/x` is `C:/x`).
+fn plain(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else {
+        text.strip_prefix("//?/").unwrap_or(&text).to_string()
+    }
+}
+
 fn mapped_project(name: &str) -> PathBuf {
     project(
         name,
@@ -84,10 +94,12 @@ fn an_absolute_looking_path_is_looked_up_from_the_root_never_as_a_disk_path() {
     // `/views/part.bxs` exists under the root mapping (the working folder)...
     assert_eq!(include_both_ways(&dir, "/views/part.bxs"), (true, "part".into()));
     // ...and a real absolute path is not used as one: it is looked up under the root.
-    let absolute = dir.join("top.bxs").to_string_lossy().replace('\\', "/");
+    // Rooted but with no drive, so it is absolute-looking on every platform (a drive path is absolute on Windows).
+    let full = plain(&dir.join("top.bxs"));
+    let absolute = full.find(':').map_or(full.clone(), |i| full[i + 1..].to_string());
     let (ok, text) = include_both_ways(&dir, &absolute);
     assert!(!ok);
-    assert!(text.contains(&format!("Include file not found: {}{}", dir.to_string_lossy().replace('\\', "/"), absolute)), "{text}");
+    assert!(text.contains(&format!("Include file not found: {}{}", plain(&dir), absolute)), "{text}");
 }
 
 #[test]
@@ -127,13 +139,13 @@ fn a_missing_include_names_the_resolved_path() {
     let dir = mapped_project("missing");
     let (ok, text) = include_both_ways(&dir, "/lib/nope.bxs");
     assert!(!ok);
-    assert!(text.contains(&format!("Include file not found: {}/libdir/nope.bxs", dir.to_string_lossy().replace('\\', "/"))), "{text}");
+    assert!(text.contains(&format!("Include file not found: {}/libdir/nope.bxs", plain(&dir))), "{text}");
 }
 
 #[test]
 fn on_missing_mapping_may_answer_for_an_include() {
     let dir = mapped_project("on-missing");
-    let target = dir.join("libdir/a.bxs").to_string_lossy().replace('\\', "/");
+    let target = plain(&dir.join("libdir/a.bxs"));
     let script = format!(
         "boxRegisterInterceptor( ( data ) => {{ data.resolvedFilePath = '{target}'; }}, 'onMissingMapping' );\ninclude '/unmapped/whatever.bxs';\n"
     );
