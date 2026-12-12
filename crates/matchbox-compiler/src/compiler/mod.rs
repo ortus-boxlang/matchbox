@@ -206,6 +206,9 @@ pub struct Compiler {
     /// Distinguishes static methods and static initializer bodies from instance code.
     static_function_kind: Option<FunctionKind>,
     is_function: bool,
+    /// Set once the function declarations of the body being compiled were compiled up front, so the
+    /// statement that declares one compiles to nothing where it stands.
+    hoisted_scope: bool,
     is_component_body: bool,
 }
 
@@ -244,6 +247,7 @@ impl Compiler {
             class_has_init_map: HashMap::new(),
             static_function_kind: None,
             is_function: false,
+            hoisted_scope: false,
             is_component_body: false,
         }
     }
@@ -276,16 +280,12 @@ impl Compiler {
         // Hoisted functions compile before the script's classes, so record now which classes
         // have a constructor: `new Name()` in a hoisted function must still call `init`.
         self.predeclare_class_inits(ast);
-        for hoisted in [
-            |kind: &StatementKind| matches!(kind, StatementKind::Import { .. }),
-            |kind: &StatementKind| matches!(kind, StatementKind::FunctionDecl { .. }),
-        ] {
-            for stmt in ast {
-                if hoisted(&stmt.kind) {
-                    self.compile_statement(stmt, false)?;
-                }
+        for stmt in ast {
+            if matches!(stmt.kind, StatementKind::Import { .. }) {
+                self.compile_statement(stmt, false)?;
             }
         }
+        self.hoist_function_declarations(ast)?;
         for (i, stmt) in ast.iter().enumerate() {
             if matches!(stmt.kind, StatementKind::Import { .. } | StatementKind::FunctionDecl { .. }) {
                 continue;
@@ -295,6 +295,57 @@ impl Compiler {
         }
         self.chunk.emit0(op::RETURN, self.current_line as u32);
         Ok(self.chunk.clone())
+    }
+
+    /// Compiles one function declaration and defines it in the `variables` scope.
+    ///
+    /// A function declared inside another function is a [`FunctionKind::Nested`]: it keeps the
+    /// scopes of the function around it, so it reads and writes that function's locals.
+    ///
+    /// # Errors
+    /// Fails when the function body does not compile.
+    fn compile_function_decl(&mut self, stmt: &Statement, is_last: bool) -> Result<()> {
+        let StatementKind::FunctionDecl { name, modifiers, params, body, .. } = &stmt.kind else {
+            return Ok(());
+        };
+        if let FunctionBody::Abstract = body {
+            // Abstract function: no body to emit.
+            return Ok(());
+        }
+        let kind = if self.is_function { FunctionKind::Nested } else { FunctionKind::Udf };
+        let func = self.compile_function(name, params, body, modifiers.clone(), kind)?;
+        let func_idx = self.chunk.add_constant(Constant::CompiledFunction(func));
+        if self.is_repl && is_last {
+            self.chunk.emit1(op::CONSTANT, func_idx, stmt.line as u32);
+        }
+        self.chunk.emit1(op::CONSTANT, func_idx, stmt.line as u32);
+        let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(name.as_str())));
+        self.chunk.emit1(op::DEFINE_GLOBAL, name_idx as u32, stmt.line as u32);
+        Ok(())
+    }
+
+    /// Compiles every function declared in `stmts`, wherever it stands in the body, before the
+    /// body's other statements, as BoxLang declares them when the body starts: a call can come
+    /// before the declaration, also when the declaration is inside an `if` or a loop. Functions
+    /// declared inside another function's body belong to that function and are not looked at here.
+    ///
+    /// # Errors
+    /// Fails when two declarations share a name (BoxLang: "Cannot define multiple functions with
+    /// the same name"), or when a function does not compile.
+    fn hoist_function_declarations(&mut self, stmts: &[Statement]) -> Result<()> {
+        let mut found: Vec<&Statement> = Vec::new();
+        collect_function_declarations(stmts, &mut found);
+        let mut seen = std::collections::HashSet::new();
+        for stmt in found {
+            if let StatementKind::FunctionDecl { name, body, .. } = &stmt.kind {
+                if !matches!(body, FunctionBody::Abstract) && !seen.insert(name.to_lowercase()) {
+                    bail!("Cannot define multiple functions with the same name: {name}");
+                }
+            }
+            self.compile_function_decl(stmt, false)?;
+        }
+        self.hoisted_scope = true;
+        Ok(())
     }
 
     /// Index into `jump_targets` of the loop (or switch, for `break`) a jump leaves.
@@ -1772,36 +1823,13 @@ impl Compiler {
 
                 Ok(())
             }
-            StatementKind::FunctionDecl {
-                name,
-                attributes: _,
-                modifiers,
-                return_type: _,
-                params,
-                body,
-            } => {
-                if let FunctionBody::Abstract = body {
-                    // Abstract function — skip compilation (no body to emit)
+            StatementKind::FunctionDecl { .. } => {
+                // Declarations are compiled at the top of the body that holds them (see
+                // `hoist_function_declarations`), so there is nothing to emit where one stands.
+                if self.hoisted_scope {
                     return Ok(());
                 }
-                let func = self.compile_function(
-                    &name,
-                    &params,
-                    &body,
-                    modifiers.clone(),
-                    FunctionKind::Udf,
-                )?;
-                let func_idx = self.chunk.add_constant(Constant::CompiledFunction(func));
-                if self.is_repl && is_last {
-                    self.chunk.emit1(op::CONSTANT, func_idx, stmt.line as u32);
-                }
-                self.chunk.emit1(op::CONSTANT, func_idx, stmt.line as u32);
-                let name_idx = self
-                    .chunk
-                    .add_constant(Constant::String(BoxString::new(name.as_str())));
-                self.chunk
-                    .emit1(op::DEFINE_GLOBAL, name_idx as u32, stmt.line as u32);
-                Ok(())
+                self.compile_function_decl(stmt, is_last)
             }
             StatementKind::ForLoop {
                 item,
@@ -3247,6 +3275,7 @@ impl Compiler {
         }
         match body {
             FunctionBody::Block(stmts) | FunctionBody::Component(stmts) => {
+                sub_compiler.hoist_function_declarations(stmts)?;
                 for stmt in stmts {
                     sub_compiler.compile_statement(stmt, false)?;
                 }
@@ -4267,6 +4296,46 @@ impl Compiler {
 const MEMBER_BIF_PREFIXES: &[&str] = &[
     "array", "struct", "string", "list", "date", "query", "boxset", "future", "number",
 ];
+
+/// Appends to `out` the function declarations in `stmts` and in the blocks inside them (`if`,
+/// loops, `switch`, `try`, bare blocks), in source order. It does not enter a function's own body.
+fn collect_function_declarations<'a>(stmts: &'a [Statement], out: &mut Vec<&'a Statement>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StatementKind::FunctionDecl { .. } => out.push(stmt),
+            StatementKind::ForLoop { body, .. }
+            | StatementKind::ForClassic { body, .. }
+            | StatementKind::WhileLoop { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Labeled { body, .. }
+            | StatementKind::Block(body) => collect_function_declarations(body, out),
+            StatementKind::If { then_branch, else_branch, .. } => {
+                collect_function_declarations(then_branch, out);
+                if let Some(branch) = else_branch {
+                    collect_function_declarations(branch, out);
+                }
+            }
+            StatementKind::Switch { cases, default_case, .. } => {
+                for case in cases {
+                    collect_function_declarations(&case.body, out);
+                }
+                if let Some(body) = default_case {
+                    collect_function_declarations(body, out);
+                }
+            }
+            StatementKind::TryCatch { try_branch, catches, finally_branch } => {
+                collect_function_declarations(try_branch, out);
+                for catch in catches {
+                    collect_function_declarations(&catch.body, out);
+                }
+                if let Some(body) = finally_branch {
+                    collect_function_declarations(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 /// Prelude functions a member call `.name` can resolve to at runtime. The receiver type is
 /// unknown at compile time, so every plausible BIF is kept by tree-shaking.

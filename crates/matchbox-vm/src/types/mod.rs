@@ -743,6 +743,10 @@ pub struct FunctionModifiers {
 pub enum FunctionKind {
     #[default]
     Udf,
+    /// A function declared inside another function's body. It is defined in the `variables` scope
+    /// like any declared function, but reads and writes the locals of the function around it, as a
+    /// closure does.
+    Nested,
     Closure,
     Lambda,
     ComponentBody,

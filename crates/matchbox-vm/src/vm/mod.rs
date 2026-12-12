@@ -1070,7 +1070,7 @@ impl BxVM for VM {
                 })
                 .unwrap_or(false),
             "udf" => val.as_gc_id().is_some_and(|id| {
-                matches!(self.heap.get(id), GcObject::CompiledFunction(f) if f.kind == crate::types::FunctionKind::Udf)
+                matches!(self.heap.get(id), GcObject::CompiledFunction(f) if matches!(f.kind, crate::types::FunctionKind::Udf | crate::types::FunctionKind::Nested))
             }),
             "closure" => val.as_gc_id().is_some_and(|id| {
                 matches!(self.heap.get(id), GcObject::CompiledFunction(f) if f.kind == crate::types::FunctionKind::Closure)
@@ -10185,7 +10185,7 @@ impl VM {
             let frame = self.fibers[fiber_idx].frames.last().unwrap();
             let chunk = frame.chunk.borrow();
             match &chunk.constants()[idx] {
-                Constant::CompiledFunction(function) if matches!(function.kind, crate::types::FunctionKind::Closure | crate::types::FunctionKind::ComponentBody) => Some(function.clone()),
+                Constant::CompiledFunction(function) if matches!(function.kind, crate::types::FunctionKind::Closure | crate::types::FunctionKind::Nested | crate::types::FunctionKind::ComponentBody) => Some(function.clone()),
                 _ => None,
             }
         };
