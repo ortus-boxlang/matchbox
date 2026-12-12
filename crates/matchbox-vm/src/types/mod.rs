@@ -230,6 +230,8 @@ pub trait BxVM {
     }
     fn struct_len(&self, id: usize) -> usize;
     fn struct_new(&mut self) -> usize;
+    /// Makes reading a key the struct does not have give an empty string, as BoxLang's `cgi` scope does.
+    fn struct_set_empty_missing(&mut self, _id: usize) {}
     /// A struct that lists its keys in insertion order, as BoxLang's linked structs do (`structNew( "ordered" )`, the
     /// result of `jsonDeserialize()`, the row of a query).
     fn struct_new_ordered(&mut self) -> usize {
@@ -901,6 +903,9 @@ pub struct BxStruct {
     pub properties: Vec<BxValue>,
     pub case_sensitive: bool,
     pub ordered: bool,
+    /// A key the struct does not have reads as an empty string instead of failing, as in BoxLang's `cgi` scope.
+    #[serde(default)]
+    pub empty_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

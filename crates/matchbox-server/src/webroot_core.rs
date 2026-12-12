@@ -433,6 +433,8 @@ pub(crate) fn insert_scope(vm: &mut VM, name: &str, values: &HashMap<String, Str
     vm.insert_global(name.to_string(), BxValue::new_ptr(scope_id));
     let mut entries: Vec<_> = values.iter().collect();
     if name == "cgi" {
+        // A CGI variable the request does not have reads as an empty string.
+        vm.struct_set_empty_missing(scope_id);
         // Reuse shape transitions for identical CGI field sets across requests.
         entries.sort_unstable_by_key(|(key, _)| *key);
     }

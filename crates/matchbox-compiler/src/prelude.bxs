@@ -836,6 +836,241 @@ function structAppend(target, source, overwrite = true) {
     return target;
 }
 
+// --- Members of BoxLang's Struct class, reachable as `s.get( "k" )`, `s.put( "k", v )` and the like. ---
+
+/** `struct.get( key )`: the value of the key, or null when the struct has no such key. */
+function __bxStructGet(struct, key) {
+    return structKeyExists(struct, key) ? struct[key] : null;
+}
+
+/** `struct.getOrDefault( key, default )`. */
+function __bxStructGetOrDefault(struct, key, defaultValue) {
+    return structKeyExists(struct, key) ? struct[key] : defaultValue;
+}
+
+/** `struct.put( key, value )`: sets the key and returns the value it had, or null. */
+function __bxStructPut(struct, key, value) {
+    var previous = structKeyExists(struct, key) ? struct[key] : null;
+    struct[key] = value;
+    return previous;
+}
+
+/** `struct.putIfAbsent( key, value )`: sets the key unless it exists; returns the value it had, or null. */
+function __bxStructPutIfAbsent(struct, key, value) {
+    if (structKeyExists(struct, key)) {
+        return struct[key];
+    }
+    struct[key] = value;
+    return null;
+}
+
+/** `struct.tryPutIfAbsent( key, value )`: sets the key unless it exists and says whether it did. */
+function __bxStructTryPutIfAbsent(struct, key, value) {
+    if (structKeyExists(struct, key)) {
+        return false;
+    }
+    struct[key] = value;
+    return true;
+}
+
+/** `struct.putAll( other )` and `struct.addAll( other )`: copies the keys of another struct in; returns null. */
+function __bxStructPutAll(struct, source) {
+    structAppend(struct, source);
+    return null;
+}
+
+/** `struct.remove( key )`: removes the key and returns the value it had, or null. */
+function __bxStructRemove(struct, key) {
+    var previous = structKeyExists(struct, key) ? struct[key] : null;
+    structDelete(struct, key);
+    return previous;
+}
+
+/** `struct.containsValue( value )`. */
+function __bxStructContainsValue(struct, value) {
+    for (var key in struct) {
+        if (_arrayValueEquals(struct[key], value)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** `struct.getBoxTypeName()`, `array.getBoxTypeName()`. */
+function __bxStructTypeName(struct) { return "Struct"; }
+function __bxArrayTypeName(array) { return "Array"; }
+
+/** `struct.isSoftReferenced()`: a MatchBox struct never is. */
+function __bxStructIsSoftReferenced(struct) { return false; }
+
+/** `struct.getType()`: how the struct keeps its keys. */
+function __bxStructGetType(struct) {
+    return structIsOrdered(struct) ? "LINKED" : "DEFAULT";
+}
+
+/** `struct.getAsString( key )` and the other `getAs...` readers: the value when it is of that type, null when the key is
+ * missing, and an error when it is of another type. */
+function __bxStructGetAs(struct, key, typeName) {
+    if (!structKeyExists(struct, key) || isNull(struct[key])) {
+        return null;
+    }
+    var value = struct[key];
+    var matches = false;
+    switch (typeName) {
+        case "String": matches = isSimpleValue(value) && !isNumeric(value) && !isBoolean(value); break;
+        case "Number": matches = isNumeric(value); break;
+        case "Boolean": matches = isBoolean(value) && !isNumeric(value); break;
+        case "Array": matches = isArray(value); break;
+        case "Struct": matches = isStruct(value); break;
+        case "Query": matches = isQuery(value); break;
+        case "DateTime": matches = isDateObject(value); break;
+    }
+    if (!matches) {
+        throw(type = "Application", message = "Can't cast [" & value & "] to a " & typeName & ".");
+    }
+    return value;
+}
+function __bxStructGetAsString(struct, key) { return __bxStructGetAs(struct, key, "String"); }
+function __bxStructGetAsNumber(struct, key) { return __bxStructGetAs(struct, key, "Number"); }
+function __bxStructGetAsBoolean(struct, key) { return __bxStructGetAs(struct, key, "Boolean"); }
+function __bxStructGetAsArray(struct, key) { return __bxStructGetAs(struct, key, "Array"); }
+function __bxStructGetAsStruct(struct, key) { return __bxStructGetAs(struct, key, "Struct"); }
+function __bxStructGetAsQuery(struct, key) { return __bxStructGetAs(struct, key, "Query"); }
+function __bxStructGetAsDateTime(struct, key) { return __bxStructGetAs(struct, key, "DateTime"); }
+
+// --- Members of BoxLang's Array class that are not BIFs: Java's List methods count from 0, BoxLang's own from 1. ---
+
+/** `array.get( index )`: the item at a position counted from 0, as Java's `List.get`. */
+function __bxArrayGet(array, index) {
+    var size = arrayLen(array);
+    if (index < 0 || index >= size) {
+        throw(type = "Application", message = "Index " & index & " out of bounds for length " & size);
+    }
+    return array[index + 1];
+}
+
+/** `array.getAt( index )`: the item at a position counted from 1. */
+function __bxArrayGetAt(array, index) {
+    var size = arrayLen(array);
+    if (index < 1 || index > size) {
+        throw(type = "Application", message = "Index [" & index & "] out of bounds for list with " & size & " elements.");
+    }
+    return array[index];
+}
+
+/** `array.indexOf( value )`: the position of the first match counted from 0, or -1. */
+function __bxArrayIndexOf(array, value) {
+    return arrayFind(array, value) - 1;
+}
+
+/** `array.lastIndexOf( value )`: the position of the last match counted from 0, or -1. */
+function __bxArrayLastIndexOf(array, value) {
+    for (var i = arrayLen(array); i >= 1; i--) {
+        if (_arrayValueEquals(array[i], value)) {
+            return i - 1;
+        }
+    }
+    return -1;
+}
+
+/** `array.addFirst( value )`. Returns null. */
+function __bxArrayAddFirst(array, value) {
+    arrayPrepend(array, value);
+    return null;
+}
+
+/** `array.addLast( value )`. Returns null. */
+function __bxArrayAddLast(array, value) {
+    arrayAppend(array, value);
+    return null;
+}
+
+/** `array.containsAll( other )`. */
+/**
+ * Java `List.add`: `add(v)` appends and returns true, `add(index, v)` inserts at a 0-based index and returns null.
+ */
+function __bxArrayAdd(array, first, second = "__bx_unset__") {
+    if (second != "__bx_unset__") {
+        arrayInsertAt(array, first + 1, second);
+        return null;
+    }
+    arrayAppend(array, first);
+    return true;
+}
+/** Java `List.remove(index)`: removes the 0-based index and returns the removed value. */
+function __bxArrayRemove(array, index) {
+    var removed = array[index + 1];
+    arrayDeleteAt(array, index + 1);
+    return removed;
+}
+/** Removes the element at the 0-based index and returns it. */
+function __bxArrayRemoveAt(array, index) {
+    return __bxArrayRemove(array, index);
+}
+/** Removes and returns the first element; throws on an empty array. */
+function __bxArrayRemoveFirst(array) {
+    var removed = arrayFirst(array);
+    arrayDeleteAt(array, 1);
+    return removed;
+}
+/** Removes and returns the last element; throws on an empty array. */
+function __bxArrayRemoveLast(array) {
+    var removed = arrayLast(array);
+    arrayDeleteAt(array, array.len());
+    return removed;
+}
+/** Returns a copy without duplicate values, keeping the first occurrence. */
+function __bxArrayRemoveDuplicates(array) {
+    return arrayUnique(array);
+}
+/** Returns a reversed copy. */
+function __bxArrayReversed(array) {
+    return arrayReverse(array);
+}
+/** Removes every element the predicate accepts; returns true when any was removed. */
+function __bxArrayRemoveIf(array, predicate) {
+    var removed = false;
+    for (var i = array.len(); i >= 1; i--) {
+        if (predicate(array[i])) {
+            arrayDeleteAt(array, i);
+            removed = true;
+        }
+    }
+    return removed;
+}
+/** Returns elements from the 0-based `from` up to, not including, `to`. */
+function __bxArraySubList(array, from, to) {
+    return arraySlice(array, from + 1, to - from);
+}
+/** Sets the 1-based position and returns the array. */
+function __bxArraySetAt(array, index, value) {
+    array[index] = value;
+    return array;
+}
+/** Appends every element of `other`; returns true. */
+function __bxArrayAddAll(array, other) {
+    for (var item in other) {
+        arrayAppend(array, item);
+    }
+    return true;
+}
+/** Removes every element found in `other`; returns true when any was removed. */
+function __bxArrayRemoveAll(array, other) {
+    return __bxArrayRemoveIf(array, (x) => arrayFind(other, x) > 0);
+}
+/** Keeps only the elements found in `other`; returns true when any was removed. */
+function __bxArrayRetainAll(array, other) {
+    return __bxArrayRemoveIf(array, (x) => arrayFind(other, x) == 0);
+}
+function __bxArrayContainsAll(array, other) {
+    for (var item in other) {
+        if (arrayFind(array, item) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * Returns a shallow copy of a struct.
  */

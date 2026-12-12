@@ -3340,7 +3340,7 @@ fn struct_find_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
             if args.len() >= 3 {
                 Ok(args[2])
             } else {
-                Err(format!("Key '{}' not found in struct", key))
+                Err(format!("The key [{}] could not be found in the struct", key))
             }
         } else {
             Ok(found)
