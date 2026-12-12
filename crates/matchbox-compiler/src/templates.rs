@@ -38,12 +38,16 @@ pub fn compile_dir(entry_script: &Path, mappings: &[Mapping], runtime_module_cla
     let entry_script = matchbox_vm::paths::normalize(entry_script);
     let entry_folder = entry_script.parent().unwrap_or_else(|| Path::new("."));
     let vm_mappings: Vec<PathMapping> = mappings.iter().map(|m| PathMapping::new(&m.name, m.path.clone(), m.external)).collect();
-    let roots = Templates::roots_for(entry_folder, &vm_mappings);
+    // `/` is what it is in a program run from source: the `/` mapping, or the working folder. The entry folder is
+    // only where the templates are looked for, so the keys do not depend on where the entry script lives.
+    let root_folder = matchbox_vm::paths::normalize(&matchbox_vm::templates::root_folder(&vm_mappings));
+    let roots = Templates::roots_for(&root_folder, &vm_mappings);
 
     let mut files = BTreeSet::new();
-    for root in &roots {
-        if root.folder.is_dir() {
-            walk(&root.folder, &mut files)?;
+    let search = std::iter::once(entry_folder).chain(roots.iter().filter(|r| r.name != "/").map(|r| r.folder.as_path()));
+    for folder in search {
+        if folder.is_dir() {
+            walk(folder, &mut files)?;
         }
     }
     files.remove(&entry_script);
@@ -53,7 +57,7 @@ pub fn compile_dir(entry_script: &Path, mappings: &[Mapping], runtime_module_cla
     let mut out = Templates { roots: roots.clone(), ..Templates::default() };
     let mut tracker = DependencyTracker::new();
     for path in files {
-        let Some(key) = key_for(&roots, &path) else { continue };
+        let key = key_for(&roots, &path);
         match compile_one(&path, &key, runtime_module_classes) {
             Ok((chunk, ast)) => {
                 tracker.track_statements(&ast);

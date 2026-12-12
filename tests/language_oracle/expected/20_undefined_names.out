@@ -1,0 +1,20 @@
+script-level undefined read => Application | The requested key [nope4] was not located in any scope or it's undefined
+script-level undefined println => Application | The requested key [nope5] was not located in any scope or it's undefined
+script-level undefined assign => Application | The requested key [nope6] was not located in any scope or it's undefined
+elvis plain undefined => d
+elvis chain undefined root => d
+isNull undefined => true
+isNull chain undefined root => true
+safe nav undefined root => true
+this in plain function => none
+structKeyExists undefined => false
+script elvis => script default
+script isNull => true
+script chain => chain default
+q1.x = 1
+q2.x = 2
+local viv 5
+s.nope?.x => THREW Application | The key [nope] was not found in the struct. Valid keys are ([a])
+s?.nope.x => THREW Application | Cannot dereference key [x] on a null object
+s?.nope => true
+undefined?.x?.y => true

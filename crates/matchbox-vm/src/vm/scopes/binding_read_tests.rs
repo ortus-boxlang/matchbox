@@ -358,8 +358,9 @@ fn dispatch_composition_consumes_current_dictionary_number_and_changed_type() {
     vm.struct_set(scope, "kept", text);
     vm.fibers[0].frames[0].ip = 0;
     vm.fibers[0].stack.truncate(2);
-    vm.run_fiber_inner(0, None).unwrap();
-    assert_eq!(vm.to_string(*vm.fibers[0].stack.last().unwrap()), "word2");
+    // Text that is not a number cannot be added to a number, as in BoxLang.
+    let error = vm.run_fiber_inner(0, None).unwrap_err().to_string();
+    assert!(error.contains("Can't cast [word] to a Number"), "{error}");
 }
 
 #[test]

@@ -22,9 +22,14 @@ fn run(program: &Path, cwd: &Path, args: &[&str]) -> (bool, String) {
 
 /// Builds `main.bxs` of `app` (from `app`) to a native program in `out` and returns its path.
 fn build(app: &Path, out: &Path) -> PathBuf {
+    build_from(app, "main.bxs", out)
+}
+
+/// Builds `script` (a path as typed in `cwd`) from the working folder `cwd` to a native program in `out`.
+fn build_from(cwd: &Path, script: &str, out: &Path) -> PathBuf {
     fs::create_dir_all(out).unwrap();
     let exe = out.join(if cfg!(windows) { "program.exe" } else { "program" });
-    let (ok, text) = run(Path::new(env!("CARGO_BIN_EXE_matchbox")), app, &["--target", "native", "--output", exe.to_str().unwrap(), "main.bxs"]);
+    let (ok, text) = run(Path::new(env!("CARGO_BIN_EXE_matchbox")), cwd, &["--target", "native", "--output", exe.to_str().unwrap(), script]);
     assert!(ok, "{text}");
     exe
 }
@@ -87,4 +92,56 @@ fn the_runner_has_no_parser_or_compiler() {
     let contains = |bytes: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
     assert!(contains(&fs::read(env!("CARGO_BIN_EXE_matchbox")).unwrap()), "control: the CLI carries the compiler");
     assert!(!contains(&fs::read(&exe).unwrap()), "the native program carries a compiler");
+}
+
+/// An app whose entry script lives in `app/` and includes its views by root mapping paths (`/app/views/...`), so the
+/// paths only mean something relative to the working folder, as in `boxlang script.bxs`.
+fn rooted_app(name: &str) -> PathBuf {
+    project(
+        name,
+        &[
+            ("app/main.bxs", "include \"/app/views/page.bxm\";\nprintln( \"\" );\ninclude \"views/page.bxm\";\nprintln( \"\" );\nv = \"/app/views/page.bxm\"; include v;\n"),
+            ("app/views/page.bxm", "<bx:output>page(<bx:script>include 'part.bxm';</bx:script>)</bx:output>"),
+            ("app/views/part.bxm", "<bx:output>part</bx:output>"),
+        ],
+    )
+}
+
+#[test]
+fn templates_are_keyed_from_the_working_folder_so_source_and_native_agree() {
+    let root = rooted_app("rooted");
+    let source = |cwd: &Path, script: &str| run(Path::new(env!("CARGO_BIN_EXE_matchbox")), cwd, &[script]);
+
+    // from source: `/` is the working folder, wherever the entry script is
+    let (ok, text) = source(&root, "app/main.bxs");
+    assert!(ok, "{text}");
+    assert_eq!(text.lines().collect::<Vec<_>>(), ["page(part)", "page(part)", "page(part)"], "{text}");
+    let (ok, text) = source(&root.join("app"), "main.bxs");
+    assert!(!ok && text.contains("Include file not found"), "from inside app/ `/app/views` is not under `/`: {text}");
+
+    // built from the working folder, run from another folder (and with the build folders gone): the same output
+    let exe = build_from(&root, "app/main.bxs", &root.join("out"));
+    let elsewhere = project("rooted-elsewhere", &[("keep.txt", "")]);
+    let moved = elsewhere.join(exe.file_name().unwrap());
+    fs::copy(&exe, &moved).unwrap();
+    let (ok, native) = run(&moved, &elsewhere, &[]);
+    assert!(ok, "{native}");
+    assert_eq!(native.lines().collect::<Vec<_>>(), ["page(part)", "page(part)", "page(part)"], "{native}");
+    fs::remove_dir_all(&root).unwrap();
+    let (ok, native) = run(&moved, &elsewhere.join(".."), &[]);
+    assert!(ok, "same program from another working folder: {native}");
+}
+
+#[test]
+fn an_entry_script_outside_the_working_folder_still_packs_its_templates() {
+    let root = rooted_app("outside");
+    let work = project("outside-work", &[("keep.txt", "")]);
+    // `/app/views/...` would be under the working folder; the entry script is not, so only relative includes apply
+    let main = root.join("app").join("main.bxs");
+    fs::write(&main, "include \"views/page.bxm\";\n").unwrap();
+    let exe = build_from(&work, main.to_str().unwrap(), &work.join("out"));
+    fs::remove_dir_all(&root).unwrap();
+    let (ok, text) = run(&exe, &work, &[]);
+    assert!(ok, "{text}");
+    assert_eq!(text.trim(), "page(part)", "{text}");
 }
