@@ -405,3 +405,42 @@ fn a_native_app_reports_an_include_that_cannot_be_found() {
     assert!(!output.status.success());
     assert!(text(&output.stderr).contains("Include file not found"), "{}", text(&output.stderr));
 }
+
+/// A module whose folders and class file are symbolic links, as a package manager or a monorepo lays them out, plus
+/// a link that leads back up the tree. Its classes, BIFs and resources load as if the folders were real.
+#[cfg(unix)]
+#[test]
+fn a_module_made_of_symlinked_folders_loads_in_source_and_in_a_native_build() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    fs::create_dir_all(real.join("bifs")).unwrap();
+    fs::create_dir_all(real.join("resources/t")).unwrap();
+    fs::create_dir_all(real.join("models/deep")).unwrap();
+    fs::write(real.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
+    fs::write(real.join("bifs/LinkHi.bx"), r#"class { function invoke() { return resourceRead( "t/a.txt@linked" ) & new models.Thing@linked().name() & new models.deep.Leaf@linked().name(); } }"#).unwrap();
+    fs::write(real.join("resources/t/a.txt"), "file").unwrap();
+    fs::write(real.join("models/Thing.bx"), r#"class { function name() { return ":thing"; } }"#).unwrap();
+    fs::write(real.join("models/deep/Leaf.bx"), r#"class { function name() { return ":leaf"; } }"#).unwrap();
+    // a link back to the folder that holds it: a walk that follows links must not run forever
+    symlink("..", real.join("models/deep/up")).unwrap();
+
+    let module = dir.path().join("linked");
+    fs::create_dir_all(&module).unwrap();
+    symlink(real.join("ModuleConfig.bx"), module.join("ModuleConfig.bx")).unwrap();
+    for folder in ["bifs", "resources", "models"] {
+        symlink(real.join(folder), module.join(folder)).unwrap();
+    }
+    let script = "println( linkHi() );";
+    fs::write(dir.path().join("app.bxs"), script).unwrap();
+
+    let source = matchbox(dir.path(), &["--module", module.to_str().unwrap(), "app.bxs"]);
+    success(&source);
+    assert_eq!(text(&source.stdout).trim(), "file:thing:leaf");
+
+    let app = dir.path().join("app");
+    success(&matchbox(dir.path(), &["--target", "native", "--module", module.to_str().unwrap(), "--output", app.to_str().unwrap(), "app.bxs"]));
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    assert_eq!(text(&output.stdout).trim(), "file:thing:leaf");
+}
