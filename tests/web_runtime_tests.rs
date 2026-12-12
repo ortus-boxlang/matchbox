@@ -1358,3 +1358,17 @@ writeOutput("PASS");
     vm.interpret(chunk).unwrap();
     assert_eq!(vm.output_buffer.unwrap(), "PASS");
 }
+
+/// BoxLang refuses to compile two functions with the same name in one body, at the top of a script
+/// and inside a function alike ("Cannot define multiple functions with the same name").
+#[test]
+fn duplicate_function_names_in_one_body_do_not_compile() {
+    for source in [
+        "function dup(){ return 1; } function dup(){ return 2; }",
+        "function outer(){ function dup(){ return 1; } if( true ){ function DUP(){ return 2; } } }",
+    ] {
+        let ast = parser::parse(source, Some("test")).unwrap();
+        let error = Compiler::new("test").compile(&ast, source).unwrap_err().to_string();
+        assert!(error.contains("Cannot define multiple functions with the same name"), "{error}");
+    }
+}
