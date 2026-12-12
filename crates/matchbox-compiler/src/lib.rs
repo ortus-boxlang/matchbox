@@ -1,4 +1,5 @@
 pub mod compiler;
+pub mod include;
 pub mod mappings;
 pub mod templates;
 pub use matchbox_parser::{ast, cst, inspect, parser, tokenizer};

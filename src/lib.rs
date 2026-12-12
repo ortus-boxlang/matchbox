@@ -125,68 +125,7 @@ The embedded HTTP transport for `listen()` and heavier server features is not im
     bail!(message)
 }
 
-/// `include path;` at run time: resolves the path with [`matchbox_vm::paths::resolve_include_for_vm`] (the same
-/// resolver the compiler uses for a literal include), then runs a template in the calling task or writes any other
-/// file to the output.
-///
-/// # Errors
-/// Fails when nothing is found, or when the file cannot be read, parsed or compiled.
-pub fn include_bif(
-    vm: &mut dyn types::BxVM,
-    args: &[types::BxValue],
-) -> Result<types::BxValue, String> {
-    include_template(vm, args, true)
-}
-
-/// `__bxIncludeTemplate( path )`: BoxLang's `includeTemplate( path, externalOnly, forceRelative = false )`. The
-/// scheduler runs the template of a task with it, because a task's `path` and `file` name a place on disk.
-///
-/// # Errors
-/// As [`include_bif`].
-pub fn include_disk_template_bif(
-    vm: &mut dyn types::BxVM,
-    args: &[types::BxValue],
-) -> Result<types::BxValue, String> {
-    include_template(vm, args, false)
-}
-
-/// Resolves and runs the include named by `args[0]`.
-fn include_template(
-    vm: &mut dyn types::BxVM,
-    args: &[types::BxValue],
-    force_relative: bool,
-) -> Result<types::BxValue, String> {
-    if args.is_empty() {
-        return Err("include() expects 1 argument".to_string());
-    }
-
-    let include_path = vm.to_string(args[0]);
-    let target = matchbox_vm::paths::resolve_include_for_vm(vm, &include_path, force_relative, &|_| false)?;
-    let file_path = target.path;
-    let source = fs::read_to_string(&file_path)
-        .map_err(|e| format!("Failed to read include file {}: {}", file_path.display(), e))?;
-    if !target.is_template {
-        vm.write_output(&source);
-        return Ok(types::BxValue::new_null());
-    }
-    let source_path = file_path.to_str().unwrap_or("<include>");
-    let ast = if file_path.extension().and_then(|s| s.to_str()) == Some("bxm") {
-        parser::parse_bxm(&source, Some(source_path))
-            .map_err(|e| format!("Parse error in include {}: {}", file_path.display(), e))?
-    } else {
-        parser::parse(&source, Some(source_path))
-            .map_err(|e| format!("Parse error in include {}: {}", file_path.display(), e))?
-    };
-
-    let mut compiler = compiler::Compiler::new(source_path);
-    let chunk = compiler
-        .compile(&ast, &source)
-        .map_err(|e| format!("Compile error in include {}: {}", file_path.display(), e))?;
-
-    // Run in the calling task so the template finishes before `include` returns.
-    vm.interpret_chunk_with_receiver(chunk, None)?;
-    Ok(types::BxValue::new_null())
-}
+pub use matchbox_compiler::include::{include_bif, include_disk_template_bif};
 
 /// `__bxLoadClassFile( path )`: compiles a class file and defines its class in the VM, naming a
 /// nameless class after the file like classes loaded through `new`, and returns the class name. The

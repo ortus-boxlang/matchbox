@@ -39,6 +39,12 @@ mapping. The packed templates are a virtual disk behind that order, so they neve
 - A file that is not a template (`.txt`, `.html`) is read from disk and written to the output.
 - A template that was not packed (it is outside the entry folder and the mappings, or it did not compile) fails with an
   error that says so. `Include file not found: <path>` is the error for a path that resolves to nothing.
+- The `bx:` tags of a packed template (`<bx:card>`, `<bx:use>`) call the components of the modules that are loaded,
+  whether they were built into the program, installed as `.bxb` bundles in the modules home (see `--modules-home`), or
+  loaded from source with `--module` when you run a script.
+- `include name;` with a path that is only known while the program runs works when the template is one of the packed
+  ones. A template the program writes or downloads while it runs is not: the runner has no parser or compiler, so
+  ship it in the entry script's folder (or a mapping) and include it from there.
 - Not yet: the WebAssembly runner and Rust-fusion builds do not serve packed templates.
 
 ---
