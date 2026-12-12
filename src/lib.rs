@@ -125,8 +125,15 @@ The embedded HTTP transport for `listen()` and heavier server features is not im
     bail!(message)
 }
 
-pub use matchbox_compiler::include::include_bif;
+pub use matchbox_compiler::include::{include_bif, include_disk_template_bif};
 
+/// `__bxLoadClassFile( path )`: compiles a class file and defines its class in the VM, naming a
+/// nameless class after the file like classes loaded through `new`, and returns the class name. The
+/// scheduler service uses it for the scheduler classes of `scheduler.schedulers`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read, parsed or compiled, or has no class.
 pub fn load_class_file_bif(
     vm: &mut dyn types::BxVM,
     args: &[types::BxValue],
@@ -2293,6 +2300,10 @@ fn run_chunk_with_args(
     external_bifs.insert(
         "include".to_string(),
         include_bif as types::BxNativeFunction,
+    );
+    external_bifs.insert(
+        "__bxIncludeTemplate".to_string(),
+        include_disk_template_bif as types::BxNativeFunction,
     );
     external_bifs.insert(
         "__bxLoadClassFile".to_string(),

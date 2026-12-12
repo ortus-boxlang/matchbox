@@ -345,14 +345,15 @@ fn write_tag_module(root: &Path, name: &str) -> PathBuf {
 /// An app that writes a `.bxm` template at run time (the way a view renderer does) and includes it by a
 /// path that is only known then, then does more work after the include returns.
 const RUNTIME_TEMPLATE_APP: &str = r#"
-    folder = getTempDirectory() & "matchbox-include-" & createUUID();
-    directoryCreate( folder );
-    fileWrite( folder & "/page.bxm", '<bx:shout text="one"/>-<bx:shout text="two"/>' );
-    target = folder & "/page.bxm";
+    // include looks a path up from the root mapping (the working folder), as BoxLang's include does, never as a disk path
+    folder = "matchbox-include-" & createUUID();
+    directoryCreate( expandPath( "/" & folder ) );
+    fileWrite( expandPath( "/" & folder & "/page.bxm" ), '<bx:shout text="one"/>-<bx:shout text="two"/>' );
+    target = "/" & folder & "/page.bxm";
     include target;
     println( "" );
     println( "after=" & uCase( "still running" ) );
-    directoryDelete( folder, true );
+    directoryDelete( expandPath( "/" & folder ), true );
 "#;
 
 #[test]
