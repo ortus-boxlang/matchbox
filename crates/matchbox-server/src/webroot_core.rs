@@ -430,6 +430,7 @@ impl<S: AssetStore + Send + Sync + 'static> WebrootEngine<S> {
 
 pub(crate) fn insert_scope(vm: &mut VM, name: &str, values: &HashMap<String, String>) -> usize {
     let scope_id = vm.struct_new();
+    vm.struct_set_scope(scope_id, name);
     vm.insert_global(name.to_string(), BxValue::new_ptr(scope_id));
     let mut entries: Vec<_> = values.iter().collect();
     if name == "cgi" {
@@ -1501,6 +1502,79 @@ mod tests {
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
             "POST /cgi.bxm example.test:9090"
+        );
+    }
+
+    /// Every web scope is a struct, so each answers the struct member functions through the one scope member table.
+    #[test]
+    fn web_scopes_answer_the_struct_member_functions() {
+        let temp = tempfile::tempdir().unwrap();
+        let webroot = temp.path().canonicalize().unwrap();
+        std::fs::write(
+            webroot.join("members.bxm"),
+            "<bx:set request.marker = 1><bx:output>#url.keyExists( \"a\" )# #url.count()# #form.keyExists( \"b\" )# #form.count()# #cookie.keyExists( \"theme\" )# #cgi.keyExists( \"request_method\" )# #request.keyExists( \"marker\" )# #url.keyArray().len()#</bx:output>",
+        )
+        .unwrap();
+
+        let engine =
+            WebrootEngine::new(FileSystemAssetStore::new(webroot), WebrootConfig::default());
+        let response = engine
+            .handle(WebrootRequest {
+                method: "POST".to_string(),
+                path: "/members.bxm".to_string(),
+                form_arrays: Default::default(),
+                uploads: Default::default(),
+                query: HashMap::from([("a".to_string(), "1".to_string())]),
+                form: HashMap::from([("b".to_string(), "2".to_string())]),
+                headers: HashMap::from([("cookie".to_string(), "theme=dark".to_string())]),
+                body: Vec::new(),
+            })
+            .unwrap();
+
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            String::from_utf8(response.body).unwrap(),
+            "true 1 true 2 true true true 1"
+        );
+    }
+
+    /// The application and session scopes answer the struct member functions, and name their lock after their scope.
+    /// BoxLang 1.20 prints the same values for these calls on the CLI scopes of the same names; the application lock name is the one
+    /// `ApplicationScope` takes from `BaseScope`, which the CLI runtime does not exercise.
+    #[test]
+    fn application_and_session_scopes_answer_the_struct_member_functions() {
+        let temp = tempfile::tempdir().unwrap();
+        let webroot = temp.path().canonicalize().unwrap();
+        std::fs::write(
+            webroot.join("Application.bx"),
+            "class {this.name='scope-members-fixture';this.sessionManagement=true;}",
+        )
+        .unwrap();
+        std::fs::write(
+            webroot.join("members.bxm"),
+            "<bx:set application.alpha = 1><bx:set application.Beta = 2><bx:set session.alpha = 1><bx:output>#application.keyExists( \"ALPHA\" )# #application.get( \"beta\" )# #application.keyList().listSort( \"text\" )# <bx:set application.delete( \"beta\" )>#application.keyExists( \"beta\" )# #session.keyExists( \"alpha\" )# #session.find( \"alpha\" )# #session.get( \"alpha\" )# #left( application.getLockName(), 11 )# #left( session.getLockName(), 7 )# #application.getLockName() EQ application.getLockName()#</bx:output>",
+        )
+        .unwrap();
+
+        let engine =
+            WebrootEngine::new(FileSystemAssetStore::new(webroot), WebrootConfig::default());
+        let response = engine
+            .handle(WebrootRequest {
+                method: "GET".to_string(),
+                path: "/members.bxm".to_string(),
+                form_arrays: Default::default(),
+                uploads: Default::default(),
+                query: Default::default(),
+                form: Default::default(),
+                headers: Default::default(),
+                body: Vec::new(),
+            })
+            .unwrap();
+
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            String::from_utf8(response.body).unwrap(),
+            "true 2 Beta,alpha false true 1 1 application session true"
         );
     }
 

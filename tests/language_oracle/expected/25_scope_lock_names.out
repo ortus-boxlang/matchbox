@@ -1,0 +1,11 @@
+local.getLockName: localN
+arguments.getLockName: argumentsN
+local lock is stable: true
+local differs from arguments: true
+variables.getLockName: variablesN
+variables lock is stable: true
+request.getLockName: requestN
+request lock is stable: true
+server.getLockName: serverN
+variables differs from request: true
+plain struct getLockName threw: Error getting method [getLockName] for class [ortus.boxlang.runtime.types.Struct]

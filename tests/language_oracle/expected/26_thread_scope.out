@@ -1,0 +1,4 @@
+bxthread.keyExists: true
+bxthread.count: true
+bxthread.getLockName: bxthreadN
+bxthread lock is stable: true

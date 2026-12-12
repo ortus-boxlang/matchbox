@@ -1,0 +1,10 @@
+// The thread scope (bxthread) answers the struct member functions like every other scope. The application and session scopes only exist on a web runtime, so the server tests cover them.
+function show( label, body ) {
+    try { println( label & ": " & body() ); } catch ( any e ) { println( label & " threw: " & e.message ); }
+}
+threadNew( () => 1, {}, "worker" );
+threadJoin( "worker" );
+show( "bxthread.keyExists", () => bxthread.keyExists( "worker" ) );
+show( "bxthread.count", () => bxthread.count() >= 1 );
+show( "bxthread.getLockName", () => bxthread.getLockName().reReplace( "[0-9]+$", "N" ) );
+show( "bxthread lock is stable", () => bxthread.getLockName() == bxthread.getLockName() );

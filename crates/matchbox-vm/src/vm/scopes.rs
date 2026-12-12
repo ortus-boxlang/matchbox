@@ -140,7 +140,7 @@ impl VM {
         let captured = (frame.function.kind == crate::types::FunctionKind::ComponentBody)
             .then(|| frame.function.captured_scopes.first().copied())
             .flatten();
-        let scope = captured.unwrap_or_else(|| BxValue::new_ptr(self.struct_new()));
+        let scope = captured.unwrap_or_else(|| BxValue::new_ptr(self.scope_new(crate::types::ScopeKind::Local)));
         self.fibers[fiber].frames.last_mut().unwrap().local_scope = Some(scope);
         scope
     }

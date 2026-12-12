@@ -225,6 +225,7 @@ fn open(vm: &mut dyn BxVM, ctx: &SessionRequest) -> Result<(), String> {
     let id = ctx.id.borrow().clone();
     if !ctx.store.borrow().contains_key(&id) {
         let scope = vm.struct_new();
+        vm.struct_set_scope(scope, "session");
         let root = vm.retain_value(BxValue::new_ptr(scope))?;
         for (key, value) in [
             ("jsessionid", id.clone()),
