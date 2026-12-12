@@ -17,7 +17,7 @@ mod tests {
                     channel.sendMessage("welcome");
                 }
                 function onMessage(msg, channel) {
-                    channel.sendMessage("echo:" + msg);
+                    channel.sendMessage("echo:" & msg);
                 }
                 function onClose(channel) {}
             }
@@ -99,7 +99,7 @@ mod tests {
             class BroadcastListener {
                 function onConnect(channel) {}
                 function onMessage(msg, channel) {
-                    channel.broadcastMessage("all:" + msg);
+                    channel.broadcastMessage("all:" & msg);
                 }
                 function onClose(channel) {}
             }
