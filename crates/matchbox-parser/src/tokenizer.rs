@@ -90,6 +90,28 @@ pub enum LexerMode {
     TemplateScript,
 }
 
+impl TokenKind {
+    /// Whether this keyword is also a plain name in BoxLang: `var include = 1;`, `function f( class )`,
+    /// `default = 2;` and `catch ( any catch )` all run there, so the parser accepts the word wherever a variable,
+    /// argument, function or property name goes. The words that are not here stay reserved, as in BoxLang: the
+    /// literals (`true`, `false`, `null`), `new`, `return` and the operator words (`not`, `contains`,
+    /// `instanceof`, and `and`, `or`, `eq`, `is` and the rest, which the lexer turns into operator tokens).
+    pub fn is_soft_keyword(self) -> bool {
+        matches!(
+            self,
+            TokenKind::Import | TokenKind::Class | TokenKind::Interface | TokenKind::Property | TokenKind::Function
+                | TokenKind::Var | TokenKind::Required | TokenKind::For | TokenKind::While | TokenKind::In
+                | TokenKind::If | TokenKind::Else | TokenKind::Try | TokenKind::Catch | TokenKind::Finally
+                | TokenKind::Continue | TokenKind::Break | TokenKind::Switch | TokenKind::Case | TokenKind::Default
+                | TokenKind::Throw | TokenKind::As | TokenKind::Public | TokenKind::Private | TokenKind::Remote
+                | TokenKind::Package | TokenKind::Extends | TokenKind::Implements | TokenKind::Accessors
+                | TokenKind::Abstract | TokenKind::Final | TokenKind::Static | TokenKind::Do | TokenKind::Assert
+                | TokenKind::Param | TokenKind::Rethrow | TokenKind::Include | TokenKind::Xor | TokenKind::Eqv
+                | TokenKind::CastAs
+        )
+    }
+}
+
 impl std::fmt::Display for TokenKind {
     /// Human-readable token name for error messages.
     ///

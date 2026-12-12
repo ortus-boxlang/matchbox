@@ -1,0 +1,58 @@
+// Words that are keywords in some positions are plain names in others: variables, arguments, function names,
+// struct keys and catch variables. `true`, `false`, `null`, `new`, `return` and the operator words stay reserved.
+function viaVar() {
+    var include = 1;
+    var class = 2;
+    var default = 3;
+    var final = 4;
+    var param = 6;
+    var for = 7;
+    var catch = 8;
+    var function = 9;
+    var import = 10;
+    return include + class + default + final + param + for + catch + function + import;
+}
+println( "var: " & viaVar() );
+
+function viaArguments( include, class = 2, default = 3, required string property = "p" ) {
+    return include & "," & class & "," & default & "," & property;
+}
+println( "arguments: " & viaArguments( 1 ) );
+println( "named arguments: " & viaArguments( include = 5, default = 6 ) );
+
+function include() { return "a function called include"; }
+println( "function: " & include() );
+
+include = "assigned";
+println( "assignment: " & include );
+class = 1;
+class++;
+println( "increment: " & class );
+default = { x : 1 };
+default.x += 4;
+println( "member: " & default.x );
+
+keys = { include : 1, class : 2, if : 3, function : 4, default : 5 };
+println( "struct keys: " & keys.include & keys.class & keys.if & keys.function & keys.default );
+
+try {
+    throw "boom";
+} catch ( any catch ) {
+    println( "catch variable: " & catch.message );
+}
+
+function includeAndVariable() {
+    var include = "inc_target";
+    return include;
+}
+println( "statement keyword and variable: " & includeAndVariable() );
+
+function loops() {
+    var numbers = [ 1, 2, 3 ];
+    var total = 0;
+    for ( var item in numbers ) { total += item; }
+    var do = 0;
+    while ( do < 3 ) { do++; }
+    return total & "," & do;
+}
+println( "loop names: " & loops() );
