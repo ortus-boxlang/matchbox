@@ -22,7 +22,8 @@ fn pending() -> BTreeSet<String> {
         .collect()
 }
 
-/// True when MatchBox exits 0 and prints exactly the expected file.
+/// True when MatchBox exits 0 and prints exactly the expected file. A failure prints the differing
+/// lines, so a case that misses is diagnosable from the log.
 fn passes(script: &std::path::Path, expected: &std::path::Path) -> bool {
     let expected = fs::read_to_string(expected).expect("expected output");
     let out = Command::new(env!("CARGO_BIN_EXE_matchbox"))
@@ -30,7 +31,21 @@ fn passes(script: &std::path::Path, expected: &std::path::Path) -> bool {
         .current_dir(oracle_dir())
         .output()
         .expect("run matchbox");
-    out.status.success() && String::from_utf8_lossy(&out.stdout) == expected
+    let actual = String::from_utf8_lossy(&out.stdout);
+    let ok = out.status.success() && actual == expected;
+    if !ok {
+        eprintln!("--- {} (status {:?})", script.display(), out.status.code());
+        for (n, (e, a)) in expected.lines().zip(actual.lines()).enumerate() {
+            if e != a {
+                eprintln!("line {}: expected `{e}` but got `{a}`", n + 1);
+            }
+        }
+        if expected.lines().count() != actual.lines().count() {
+            eprintln!("expected {} lines, got {}", expected.lines().count(), actual.lines().count());
+        }
+        eprintln!("stderr: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    ok
 }
 
 /// The oracle cases, sorted.
