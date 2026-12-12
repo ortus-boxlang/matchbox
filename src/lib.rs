@@ -2294,10 +2294,34 @@ fn pack_templates(
     if target == Some("native") {
         let compiled = matchbox_compiler::templates::compile_dir(entry_script, &matchbox_compiler::mappings::current_mappings(), runtime_module_classes)?;
         keep_symbols.extend(compiled.keep_symbols);
+        report_templates(&compiled.report, compiled.templates.chunks.len());
         return Ok(compiled.templates);
     }
     let _ = (target, entry_script, runtime_module_classes, keep_symbols);
     Ok(matchbox_vm::templates::Templates::default())
+}
+
+/// Tells what a native build packed: a warning for every template that did not compile, and with `--verbose` how
+/// many templates were packed from which folders, and what a `box.json` `ignore` list left out.
+///
+/// The build cannot know which templates the program includes (`include name;` names them at run time), so it packs
+/// all it finds; `ignore` in the folder's `box.json` is how an app leaves out the ones it never includes.
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+fn report_templates(report: &matchbox_compiler::templates::TemplateReport, packed: usize) {
+    for failed in &report.failed {
+        eprintln!(
+            "Warning: template {} did not compile and is not in the program, so an include of it fails when the program runs: {}",
+            failed.path.display(),
+            failed.error
+        );
+    }
+    matchbox_utility::try_log!("templates: {} packed into the program, {} class file(s) compiled as classes, {} failed", packed, report.classes, report.failed.len());
+    for root in &report.roots {
+        matchbox_utility::try_log!("templates: {} from {} ({})", root.templates, root.folder.display(), root.label);
+    }
+    for path in &report.ignored {
+        matchbox_utility::try_log!("templates: left out by `ignore` in box.json: {}", path.display());
+    }
 }
 
 /// The mappings found while compiling (`boxlang.json`, `Application.bx`), as the VM's `expandPath` sees them.
