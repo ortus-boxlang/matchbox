@@ -133,6 +133,11 @@ pub mod op {
     pub const VIVIFY_MEMBER: u8 = 105;
     /// Like [`INDEX_REF`], for the base of an assignment (`a["b"]["c"] = 1`): a missing key is created as an empty struct.
     pub const VIVIFY_INDEX: u8 = 106;
+    /// Like [`GET_PRIVATE`], but a name that no scope has gives null instead of an error. Emitted for the first
+    /// name of a chain inside `?:`, `isNull()` and `?.`, where BoxLang tolerates an undefined variable.
+    pub const GET_PRIVATE_SAFE: u8 = 107;
+    /// Like [`GET_GLOBAL`], but a name nothing defines is an error, as reading an undefined variable is in BoxLang.
+    pub const GET_GLOBAL_CHECKED: u8 = 108;
 }
 
 pub fn opcode_name(op: u8) -> &'static str {
@@ -243,6 +248,8 @@ pub fn opcode_name(op: u8) -> &'static str {
         op::MEMBER_SAFE => "MEMBER_SAFE",
         op::VIVIFY_MEMBER => "VIVIFY_MEMBER",
         op::VIVIFY_INDEX => "VIVIFY_INDEX",
+        op::GET_PRIVATE_SAFE => "GET_PRIVATE_SAFE",
+        op::GET_GLOBAL_CHECKED => "GET_GLOBAL_CHECKED",
         op::MARK_ORDERED => "MARK_ORDERED",
         _ => "UNKNOWN",
     }

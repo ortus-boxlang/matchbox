@@ -85,6 +85,14 @@ fn run(vm: &mut VM) -> BxValue {
     *vm.fibers[0].stack.last().unwrap()
 }
 
+/// Runs the fixture's fiber and returns the error message it ends with.
+///
+/// # Panics
+/// Panics when the fiber finishes without an error.
+fn run_err(vm: &mut VM) -> String {
+    vm.run_fiber_inner(0, None).unwrap_err().to_string()
+}
+
 fn restart(vm: &mut VM) {
     vm.fibers[0].frames[0].ip = 0;
     vm.fibers[0].stack.truncate(2);
@@ -128,17 +136,15 @@ fn integer_string_and_array_left_keep_generic_add() {
         let mut vm = fixture(BxValue::new_null(), 2.0);
         let left = BxValue::new_ptr(vm.string_new(text.into()));
         vm.fibers[0].stack[1] = left;
-        let result = run(&mut vm);
-        if text == "7" { assert_eq!(result.as_number(), 9.0); }
-        else { assert_eq!(vm.to_string(result), "word2"); }
+        // Text that is a number adds; any other text is not a number, as in BoxLang.
+        if text == "7" { assert_eq!(run(&mut vm).as_number(), 9.0); }
+        else { assert!(run_err(&mut vm).contains("Can't cast [word] to a Number"), "text that is not a number"); }
         assert_eq!(hits(&vm), 0);
     }
     let mut vm = fixture(BxValue::new_null(), 2.0);
     let left = BxValue::new_ptr(vm.heap.alloc(GcObject::Array(vec![BxValue::new_int(3)])));
-    let expected = format!("{}2", vm.to_string(left));
     vm.fibers[0].stack[1] = left;
-    let result = run(&mut vm);
-    assert_eq!(vm.to_string(result), expected);
+    assert!(run_err(&mut vm).contains("to a Number"), "an array is not a number");
     assert_eq!(hits(&vm), 0);
 }
 
@@ -176,13 +182,13 @@ fn changed_closure_and_component_constants_still_capture_fresh() {
         let mut captured = function(Chunk::default());
         captured.kind = kind;
         vm.fibers[0].frames[0].chunk.borrow_mut().constants_mut()[0] = Constant::CompiledFunction(captured);
-        let result = run(&mut vm);
-        assert!(result.is_ptr()); // Existing generic concatenation, not numeric9.
-        assert_eq!(hits(&vm), 0);
         let first = vm.read_constant(0, 0).unwrap();
         let second = vm.read_constant(0, 0).unwrap();
         assert_ne!(first, second);
         assert!(matches!(vm.heap.get(first.as_gc_id().unwrap()), GcObject::CompiledFunction(_)));
+        // A function is not a number, so the generic add refuses it instead of fusing to numeric 9.
+        assert!(run_err(&mut vm).contains("to a Number"));
+        assert_eq!(hits(&vm), 0);
     }
 }
 

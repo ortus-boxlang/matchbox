@@ -6193,7 +6193,7 @@ impl VM {
                 }
 
                 // --- Global / Scope Opcodes ---
-                op::GET_GLOBAL => {
+                op::GET_GLOBAL | op::GET_GLOBAL_CHECKED => {
                     let idx = op0;
                     // Inside a loop over a query an unscoped name may be one of its columns.
                     #[cfg(not(target_arch = "wasm32"))]
@@ -6226,6 +6226,15 @@ impl VM {
                             let frame = self.fibers[fiber_idx].frames.last().unwrap();
                             let mut chunk = frame.chunk.borrow_mut();
                             chunk.cache_set(ip_at_start, IcEntry::Global { index: global_idx, namespace: self.global_namespace });
+                        } else if opcode == op::GET_GLOBAL_CHECKED {
+                            let name = self.interner.resolve(name_id).to_string();
+                            flush_ip!();
+                            self.throw_error(
+                                fiber_idx,
+                                &format!("The requested key [{}] was not located in any scope or it's undefined", name),
+                            )?;
+                            frame_changed = true;
+                            continue 'quantum;
                         } else {
                             self.fibers[fiber_idx].stack.push(BxValue::new_null());
                         }
@@ -6322,7 +6331,7 @@ impl VM {
                         Err(error) => vm_throw!("{}", error),
                     }
                 }
-                op::GET_PRIVATE => {
+                op::GET_PRIVATE | op::GET_PRIVATE_SAFE => {
                     let idx = op0;
                     let name_id = self.read_intern_id(fiber_idx, idx as usize)?;
                     let name = self.interner.resolve(name_id).to_string().to_lowercase();
@@ -6336,6 +6345,8 @@ impl VM {
 
                     if let Some(v) = val {
                         self.fibers[fiber_idx].stack.push(v);
+                    } else if opcode == op::GET_PRIVATE_SAFE {
+                        self.fibers[fiber_idx].stack.push(BxValue::new_null());
                     } else {
                         flush_ip!();
                         self.throw_error(
@@ -7070,6 +7081,13 @@ impl VM {
                                             Err(error) => self.throw_error(fiber_idx, &error.to_string())?,
                                         }
                                         frame_changed = true; continue 'quantum;
+                                    } else if opcode == op::VIVIFY_MEMBER {
+                                        // `variables.a.b = 1`: the scope has no `a` yet, so it gets an empty struct.
+                                        let child = BxValue::new_ptr(self.struct_new());
+                                        if let Err(error) = self.set_instance_variable(base_val, &name, child) {
+                                            vm_throw!("{}", error);
+                                        }
+                                        self.fibers[fiber_idx].stack.push(child);
                                     } else {
                                         self.fibers[fiber_idx].stack.push(BxValue::new_null());
                                     }
@@ -7123,6 +7141,14 @@ impl VM {
                                     BxValue::new_null()
                                 } else {
                                     obj.borrow().get_property(&name)
+                                };
+                                // `variables.a.b = 1`: a scope without `a` gets an empty struct there.
+                                let val = if opcode == op::VIVIFY_MEMBER && val.is_null() && !is_query && !is_meta {
+                                    let child = BxValue::new_ptr(self.struct_new());
+                                    obj.borrow_mut().set_property(&name, child);
+                                    child
+                                } else {
+                                    val
                                 };
                                 self.fibers[fiber_idx].stack.push(val);
                             }

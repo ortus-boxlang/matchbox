@@ -52,9 +52,13 @@ The build tells you what it did:
 mapping. The packed templates are a virtual disk behind that order, so they never change it.
 
 - A template is stored under a key: the mapping name plus the rest of the path (`/app/x.bxm` for a file under the
-  `/app` mapping), or `/` plus the path under the entry folder (`/views/page.bxm`). Keys are matched without regard to
-  case, like mapping names, and keep their spelling. The key was worked out with the mappings of the build, so
-  `include "/app/x.bxm"` finds the template wherever the binary runs.
+  `/app` mapping), or `/` plus the path under the root mapping (`/app/views/page.bxm`). The root mapping is what `/`
+  means when you run the script from source: the `/` mapping, or else the working folder of the build, as in
+  `boxlang script.bxs`. It is not the entry script's folder. A file under no root is keyed by its absolute path, so a
+  relative include still finds it. Keys are matched without regard to case, like mapping names, and keep their
+  spelling. At run time `include "/app/x.bxm"` is looked up under the program's root mapping (its `/` mapping, or the
+  working folder it is started in), so source and native agree: build `app/main.bxs` from the folder that holds `app/`
+  and `/app/views/page.bxm` resolves the same way in both, and the binary finds it from any working folder.
 - A packed template is named by its key, not by the folder it was built in. A relative include inside it starts from
   its key, so the binary runs from any folder, on any machine, and the folders it was built from do not have to exist.
 - A file that is not a template (`.txt`, `.html`) is read from disk and written to the output.

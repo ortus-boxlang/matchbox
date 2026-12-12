@@ -1,0 +1,30 @@
+// An undefined variable: reading it is an error, but the first name of a ?: / isNull() / ?. chain may be undefined.
+function t( label, fn ){ try { println( label & " => " & fn() ); } catch( any e ){ println( label & " => THREW " & e.type & " | " & e.message ); } }
+try { x = nope4 + 1; println( "script read ok" ); } catch( any e ){ println( "script-level undefined read => " & e.type & " | " & e.message ); }
+try { println( nope5 ); println( "println ok" ); } catch( any e ){ println( "script-level undefined println => " & e.type & " | " & e.message ); }
+try { y = nope6; println( "assign ok" ); } catch( any e ){ println( "script-level undefined assign => " & e.type & " | " & e.message ); }
+// 2. safe forms with an undefined root
+t( "elvis plain undefined", ()=>nope7 ?: "d" );
+t( "elvis chain undefined root", ()=>nope8.bar ?: "d" );
+t( "isNull undefined", ()=>isNull( nope9 ) );
+t( "isNull chain undefined root", ()=>isNull( nope10.a.b ) );
+t( "safe nav undefined root", ()=>isNull( nope11?.bar ) );
+t( "this in plain function", ()=>this.name ?: "none" );
+t( "structKeyExists undefined", ()=>structKeyExists( variables, "nope12" ) );
+script1 = nope13 ?: "script default";
+println( "script elvis => " & script1 );
+println( "script isNull => " & isNull( nope14 ) );
+println( "script chain => " & ( nope15.bar ?: "chain default" ) );
+
+// variables.a.b = 1 creates the missing struct in the variables scope, at the top of a script and in a function.
+try { variables.q1.x = 1; println( "q1.x = " & variables.q1.x ); } catch( any e ){ println( "q1 THREW " & e.message ); }
+function viv(){ try { variables.q2.x = 2; return "q2.x = " & variables.q2.x; } catch( any e ){ return "q2 THREW " & e.message; } }
+println( viv() );
+function viv2(){ try { local.a.b = 5; return "local viv " & local.a.b; } catch( any e ){ return "local THREW " & e.message; } }
+println( viv2() );
+// ?. guards only its own base: a missing key further up the chain still raises.
+st = { a: 1 };
+t( "s.nope?.x", ()=>st.nope?.x );
+t( "s?.nope.x", ()=>st?.nope.x );
+t( "s?.nope", ()=>isNull( st?.nope ) );
+t( "undefined?.x?.y", ()=>isNull( nopeq?.x?.y ) );

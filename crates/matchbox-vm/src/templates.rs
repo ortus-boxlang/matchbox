@@ -7,8 +7,9 @@
 //! there. Packed templates never change the resolver's order.
 //!
 //! A template is stored under its **key**: the mapping name plus the rest of the path (`/app/x.bxm`), or `/` plus
-//! the path under the entry folder (`/views/page.bxm`). Keys match case-insensitively, as mapping names do, and
-//! keep their spelling. A packed chunk carries its key as its file name, so a relative include inside it resolves
+//! the path under the root mapping (`/app/views/page.bxm`). The root mapping is the folder `/` stands for in a
+//! program run from source: the `/` mapping, or else the working folder. A file under none of the roots is keyed by
+//! its absolute path. Keys match case-insensitively, as mapping names do, and keep their spelling. A packed chunk carries its key as its file name, so a relative include inside it resolves
 //! from the key and never from the machine that built the program.
 
 use crate::paths::PathMapping;
@@ -21,7 +22,7 @@ use std::sync::{Arc, RwLock};
 /// A folder the build packed templates from and the name its templates are keyed under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateRoot {
-    /// Always starts and ends with `/`: `/` for the entry folder, a mapping's name for a mapping.
+    /// Always starts and ends with `/`: `/` for the root mapping's folder, a mapping's name for a mapping.
     pub name: String,
     /// The folder on the machine that built the program.
     pub folder: PathBuf,
@@ -37,12 +38,13 @@ pub struct Templates {
 }
 
 impl Templates {
-    /// The roots a build packs from: the entry folder as `/`, then every non-root mapping.
+    /// The roots templates are keyed under: `root_folder` (what `/` stands for, see [`root_folder`]) as `/`, then
+    /// every non-root mapping.
     #[must_use]
-    pub fn roots_for(entry_folder: &Path, mappings: &[PathMapping]) -> Vec<TemplateRoot> {
-        let entry = TemplateRoot { name: "/".into(), folder: entry_folder.to_path_buf() };
+    pub fn roots_for(root_folder: &Path, mappings: &[PathMapping]) -> Vec<TemplateRoot> {
+        let root = TemplateRoot { name: "/".into(), folder: root_folder.to_path_buf() };
         let mapped = mappings.iter().filter(|m| m.name != "/").map(|m| TemplateRoot { name: m.name.clone(), folder: m.path.clone() });
-        std::iter::once(entry).chain(mapped).collect()
+        std::iter::once(root).chain(mapped).collect()
     }
 }
 
@@ -60,10 +62,11 @@ fn keys_for<'a>(roots: &'a [TemplateRoot], path: &'a Path) -> impl Iterator<Item
     found.into_iter().map(|(_, key)| key)
 }
 
-/// The key a build stores the template at `path` under, or `None` when no root holds it.
+/// The key a build stores the template at `path` under: the deepest root's, or else the absolute path with `/`
+/// separators, which is also how [`include_bif`] looks up a file that no root holds.
 #[must_use]
-pub fn key_for(roots: &[TemplateRoot], path: &Path) -> Option<String> {
-    keys_for(roots, path).next()
+pub fn key_for(roots: &[TemplateRoot], path: &Path) -> String {
+    keys_for(roots, path).next().unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"))
 }
 
 /// What `include` searches: the chunks by lower case key, and the roots to turn a resolved path into a key.
@@ -95,8 +98,12 @@ fn packed() -> Option<Arc<Packed>> {
     STORE.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The folder `/` stands for in the running program: its root mapping, or the working folder.
-fn run_root(mappings: &[PathMapping]) -> PathBuf {
+/// The folder `/` stands for in a program: its `/` mapping, or else the working folder (BoxLang's `${user-dir}`).
+///
+/// A build keys its templates from this folder and a running program looks them up from it, so a program run from
+/// source and the same program built to a native binary read `include "/x.bxm"` the same way.
+#[must_use]
+pub fn root_folder(mappings: &[PathMapping]) -> PathBuf {
     mappings.iter().find(|m| m.name == "/").map_or_else(|| std::env::current_dir().unwrap_or_default(), |m| m.path.clone())
 }
 
@@ -110,7 +117,7 @@ fn run_root(mappings: &[PathMapping]) -> PathBuf {
 /// `Include file not found: <path>` when nothing is there, or a message saying the template was not packed.
 pub fn include_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let path = args.first().map(|v| vm.to_string(*v)).ok_or("include() expects 1 argument")?;
-    let root = run_root(&vm.path_mappings());
+    let root = root_folder(&vm.path_mappings());
     let store = packed();
     let in_store = |candidate: &Path| store.as_ref().is_some_and(|s| s.find(candidate, &root).is_some());
     let target = crate::paths::resolve_include_for_vm(vm, &path, true, &in_store)?;
@@ -138,15 +145,15 @@ mod tests {
     #[test]
     fn keys_are_the_root_name_and_the_rest_of_the_path() {
         let roots = roots();
-        assert_eq!(key_for(&roots, Path::new("/build/app/views/page.bxm")).as_deref(), Some("/views/page.bxm"));
-        assert_eq!(key_for(&roots, Path::new("/elsewhere/lib/x.bxm")).as_deref(), Some("/lib/x.bxm"));
-        assert_eq!(key_for(&roots, Path::new("/nowhere/x.bxm")), None);
+        assert_eq!(key_for(&roots, Path::new("/build/app/views/page.bxm")), "/views/page.bxm");
+        assert_eq!(key_for(&roots, Path::new("/elsewhere/lib/x.bxm")), "/lib/x.bxm");
+        assert_eq!(key_for(&roots, Path::new("/nowhere/x.bxm")), "/nowhere/x.bxm", "outside every root: the absolute path");
     }
 
     #[test]
     fn the_deepest_folder_names_the_key() {
         let roots = Templates::roots_for(Path::new("/build/app"), &[PathMapping::new("/lib", "/build/app/lib", true)]);
-        assert_eq!(key_for(&roots, Path::new("/build/app/lib/x.bxm")).as_deref(), Some("/lib/x.bxm"));
+        assert_eq!(key_for(&roots, Path::new("/build/app/lib/x.bxm")), "/lib/x.bxm");
     }
 
     #[test]
