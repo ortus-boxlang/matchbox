@@ -16,7 +16,7 @@ use std::{
 };
 
 pub const TARGET: &str = env!("MATCHBOX_TARGET");
-pub const MAGIC: &[u8; 8] = b"MBMODS\0\x0E"; // \x0E: module resources and modules home; \x0D: resources; \x0C: classes and interfaces are stored once (types::shared)
+pub const MAGIC: &[u8; 8] = b"MBMODS\0\x0F"; // \x0F: precompiled templates; \x0E: module resources and modules home; \x0D: resources; \x0C: classes and interfaces are stored once (types::shared)
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SharedLibrary {
@@ -277,6 +277,8 @@ pub struct Application {
     /// tasks or configured schedulers to run, or when the tasks file is watched. `None` for a program run
     /// from source, whose host compiles the code itself.
     pub scheduler: Option<Chunk>,
+    /// The templates compiled at build time, served to `include` by the runner (see [`crate::templates`]).
+    pub templates: crate::templates::Templates,
 }
 impl Application {
     pub fn from_executable(bytes: &[u8]) -> Result<Self> {
@@ -306,6 +308,9 @@ impl Application {
             crate::resources::use_packed(std::mem::take(&mut self.resources));
         }
         vm.set_path_mappings(std::mem::take(&mut self.mappings));
+        if !self.templates.chunks.is_empty() {
+            crate::templates::use_packed(std::mem::take(&mut self.templates));
+        }
         // Module interceptors register while the modules load, so the lifecycle events must be known first.
         crate::services::register_events(vm);
         let mut modules = self.modules;

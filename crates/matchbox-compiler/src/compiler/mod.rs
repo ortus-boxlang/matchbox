@@ -3538,6 +3538,13 @@ impl Compiler {
         }
     }
 
+    /// The file being compiled, as it is on disk. A chunk named by a virtual key (a template packed into a native
+    /// program, see [`crate::templates`]) is still compiled from the folder `source_dir` names.
+    fn template_on_disk(&self) -> PathBuf {
+        let name = Path::new(&self.chunk.filename).file_name().unwrap_or_default();
+        self.source_dir.as_deref().map_or_else(|| PathBuf::from(&self.chunk.filename), |dir| dir.join(name))
+    }
+
     /// Compiles a literal `include` into this chunk, resolved at build time by the one resolver
     /// ([`matchbox_vm::paths::resolve_include`]) with the mappings the program runs with.
     ///
@@ -3552,9 +3559,9 @@ impl Compiler {
             .map(|m| matchbox_vm::paths::PathMapping::new(&m.name, m.path.clone(), m.external))
             .collect();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let template = PathBuf::from(&self.chunk.filename);
+        let template = self.template_on_disk();
         // A file the build cannot see (an `onMissingMapping` interceptor may know it) is the run time's to find.
-        let Ok(target) = matchbox_vm::paths::resolve_include(&mappings, &cwd, Some(&template), include_path, &mut |_| None) else {
+        let Ok(target) = matchbox_vm::paths::resolve_include(&mappings, &cwd, Some(&template), include_path, &|_| false, &mut |_| None) else {
             return Ok(false);
         };
         if !target.is_template {

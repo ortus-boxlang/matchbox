@@ -96,6 +96,10 @@ const TEMPLATE_EXTENSIONS: [&str; 5] = ["bxm", "bxs", "bx", "cfm", "cfs"];
 /// with `forceRelative` (see [`expand_path`]). `template` is the file holding the `include`; `mappings` are the ones
 /// the program runs with. An extension-less path that names no file also tries `.bxs` and `.bx`.
 ///
+/// `virtual_files` says whether a path exists on a virtual disk that sits behind the real one, such as the
+/// templates packed into a native program (see `crate::templates`). It never changes the order above, it only
+/// answers "is there a file here" after the disk has said no.
+///
 /// # Errors
 /// `Include file not found: <resolved path>` when nothing is there.
 pub fn resolve_include(
@@ -103,30 +107,32 @@ pub fn resolve_include(
     cwd: &Path,
     template: Option<&Path>,
     path: &str,
+    virtual_files: &dyn Fn(&Path) -> bool,
     on_missing: &mut dyn FnMut(&str) -> Option<PathBuf>,
 ) -> Result<IncludeTarget, String> {
     let options = ExpandOptions { template, force_relative: true, ..ExpandOptions::default() };
-    locate(expand_path(mappings, cwd, path.trim(), &options, on_missing))
+    locate(expand_path(mappings, cwd, path.trim(), &options, on_missing), virtual_files)
 }
 
 /// [`resolve_include`] for the code running in `vm`: its calling file, mappings and `onMissingMapping` interceptors.
 ///
 /// # Errors
 /// As [`resolve_include`].
-pub fn resolve_include_for_vm(vm: &mut dyn BxVM, path: &str) -> Result<IncludeTarget, String> {
+pub fn resolve_include_for_vm(vm: &mut dyn BxVM, path: &str, virtual_files: &dyn Fn(&Path) -> bool) -> Result<IncludeTarget, String> {
     let resolved = expand_for_vm_with(vm, path.trim(), true)?;
-    locate(PathBuf::from(resolved))
+    locate(PathBuf::from(resolved), virtual_files)
 }
 
 /// Finds the file an expanded include path stands for and classifies it.
-fn locate(resolved: PathBuf) -> Result<IncludeTarget, String> {
-    let path = if resolved.exists() {
+fn locate(resolved: PathBuf, virtual_files: &dyn Fn(&Path) -> bool) -> Result<IncludeTarget, String> {
+    let exists = |path: &Path| path.exists() || virtual_files(path);
+    let path = if exists(&resolved) {
         resolved
     } else if resolved.extension().is_none() {
         ["bxs", "bx"]
             .iter()
             .map(|ext| resolved.with_extension(ext))
-            .find(|candidate| candidate.exists())
+            .find(|candidate| exists(candidate))
             .ok_or_else(|| format!("Include file not found: {}", resolved.display()))?
     } else {
         return Err(format!("Include file not found: {}", resolved.display()));
@@ -378,9 +384,9 @@ mod tests {
 
     #[test]
     fn include_resolution_forces_relative_and_reports_the_resolved_path() {
-        let error = resolve_include(&mappings(), Path::new("/work"), None, "  //nothing/here.bxs ", &mut none).unwrap_err();
+        let error = resolve_include(&mappings(), Path::new("/work"), None, "  //nothing/here.bxs ", &|_| false, &mut none).unwrap_err();
         assert_eq!(error, format!("Include file not found: {}", Path::new("/work/nothing/here.bxs").display()));
-        let mapped = resolve_include(&mappings(), Path::new("/work"), None, "\\MYTEST\\x.bxs", &mut none).unwrap_err();
+        let mapped = resolve_include(&mappings(), Path::new("/work"), None, "\\MYTEST\\x.bxs", &|_| false, &mut none).unwrap_err();
         assert_eq!(mapped, format!("Include file not found: {}", Path::new("/data/io/x.bxs").display()));
     }
 
@@ -391,7 +397,7 @@ mod tests {
         for name in ["a.BXM", "b.txt", "c.bxs"] {
             std::fs::write(dir.join(name), "").unwrap();
         }
-        let target = |path: &str| resolve_include(&[], &dir, None, path, &mut none).unwrap();
+        let target = |path: &str| resolve_include(&[], &dir, None, path, &|_| false, &mut none).unwrap();
         assert!(target("a.BXM").is_template);
         assert!(!target("b.txt").is_template);
         assert_eq!(target("c").path, dir.join("c.bxs"));

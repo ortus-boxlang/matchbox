@@ -270,7 +270,9 @@ fn main() {}
 /// (`createObject("rust", "tui.App")` and the widgets), like `matchbox script.bxs` built with `bif-tui`.
 #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "bif-tui"))]
 fn new_vm() -> VM {
-    let mut vm = VM::new_with_bifs(matchbox_tui::register_bifs(), matchbox_tui::register_classes());
+    let mut bifs = matchbox_tui::register_bifs();
+    bifs.extend(external_bifs());
+    let mut vm = VM::new_with_bifs(bifs, matchbox_tui::register_classes());
     vm.set_cli_args(std_env::args().collect());
     vm
 }
@@ -278,7 +280,18 @@ fn new_vm() -> VM {
 /// The VM for a native program (no terminal UI classes without the `bif-tui` feature).
 #[cfg(all(not(all(target_arch = "wasm32", target_os = "unknown")), not(feature = "bif-tui")))]
 fn new_vm() -> VM {
-    VM::new_with_args(std_env::args().collect())
+    let mut vm = VM::new_with_bifs(external_bifs(), std::collections::HashMap::new());
+    vm.set_cli_args(std_env::args().collect());
+    vm
+}
+
+/// The functions a native program has beyond the VM's own: `include` serves the templates compiled in at build
+/// time. There is no parser or compiler in the runner.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn external_bifs() -> std::collections::HashMap<String, matchbox_vm::types::BxNativeFunction> {
+    let mut bifs = std::collections::HashMap::new();
+    bifs.insert("include".to_string(), matchbox_vm::templates::include_bif as matchbox_vm::types::BxNativeFunction);
+    bifs
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
