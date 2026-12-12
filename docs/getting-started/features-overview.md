@@ -25,6 +25,8 @@ function example() {
 }
 ```
 
+Most keywords are ordinary names where a name goes, as in BoxLang. `var include = 1;`, `function f( class, default )`, `default = 2;`, `s.include`, `{ if : 1 }` and `catch ( any catch )` all work, and `include "x.bxs";` is still the include statement. Only `true`, `false`, `null`, `new`, `return` and the operator words (`not`, `and`, `or`, `eq`, `is`, `contains`, `instanceof` and the like) stay reserved.
+
 ---
 
 ## Operators

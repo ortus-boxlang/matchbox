@@ -34,7 +34,7 @@ impl VM {
         start: usize,
         function: &BxCompiledFunction,
     ) {
-        let scope = self.struct_new();
+        let scope = self.scope_new(crate::types::ScopeKind::Arguments);
         let count = self.fibers[fiber].stack.len() - start;
         for index in 0..count {
             let value = self.fibers[fiber].stack[start + index];
@@ -94,7 +94,7 @@ impl VM {
             return args;
         }
         if names.is_none() && function.bif.is_none() {
-            let scope = self.struct_new();
+            let scope = self.scope_new(crate::types::ScopeKind::Arguments);
             for (index, &value) in args.iter().enumerate() {
                 if let Some(name) = function.params.get(index) {
                     self.struct_set(scope, name, value);
@@ -108,7 +108,7 @@ impl VM {
             return values;
         }
         let mut values = vec![BxValue::new_null(); function.params.len() + 1];
-        let scope = self.struct_new();
+        let scope = self.scope_new(crate::types::ScopeKind::Arguments);
         // Explicit arguments override the collection regardless of their textual order.
         let expanded = names.and_then(|names| names.iter().position(|name| name.eq_ignore_ascii_case("argumentCollection")))
             .filter(|&index| args.get(index).is_some_and(|&source| self.bind_argument_collection(source, &function.params, &mut values, scope)));

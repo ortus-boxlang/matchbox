@@ -139,6 +139,8 @@ Supported scopes in MatchBox:
 | `local` / `var` | Function-local variable scope |
 | arguments | Function argument scope |
 
+The `variables` scope is a struct, as in BoxLang: `variables.keyExists( "a" )`, `variables.count()`, `variables.each( fn )`, `variables[ "a" ]` and every other struct member function work on it, in a class and in a script. `this` is not a struct, in BoxLang or here, so `this.keyExists()` is an error. Difference: the script-level `variables` scope is backed by the VM's globals, so listing it (`keyArray()`, `count()`) also shows the prelude functions (built-ins written in BoxLang) that the program uses; the native built-ins and the `server` and `request` scopes are left out.
+
 ---
 
 ## Type System

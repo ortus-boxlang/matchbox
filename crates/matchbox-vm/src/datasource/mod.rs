@@ -268,6 +268,16 @@ impl BxNativeObject for BxQuery {
         match name.to_lowercase().as_str() {
             // The same operations under the names of BoxLang's `Query` class.
             "getcolumndata" | "getcolumndataasarray" => self.call_method(vm, _id, "columndata", args),
+            // BoxLang answers a `QueryColumn`, which scripts use as an array of the column's values
+            // (`isArray`, `arrayLen`, `col[ n ]`, `arrayMap`, `jsonSerialize`). Here it is that array, a copy
+            // taken now: it does not follow rows added later and writing to it does not change the query.
+            "getcolumn" => {
+                let column = args.first().map(|name| vm.to_string(*name)).unwrap_or_default();
+                if self.col_index(&column).is_none() {
+                    return Err(format!("Column '{column}' does not exist in query"));
+                }
+                self.call_method(vm, _id, "columndata", args)
+            }
             "getcolumnarray" => self.call_method(vm, _id, "columnarray", args),
             // 1-based, like BoxLang. A row past the end has a message of its own there, and one before the
             // start names the 0-based index.
