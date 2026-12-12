@@ -14,3 +14,7 @@ script chain => chain default
 q1.x = 1
 q2.x = 2
 local viv 5
+s.nope?.x => THREW Application | The key [nope] was not found in the struct. Valid keys are ([a])
+s?.nope.x => THREW Application | Cannot dereference key [x] on a null object
+s?.nope => true
+undefined?.x?.y => true
