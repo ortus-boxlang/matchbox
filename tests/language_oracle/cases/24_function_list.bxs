@@ -1,0 +1,23 @@
+// getFunctionList(): an ordered struct keyed by function name. MatchBox and BoxLang list different functions
+// (MatchBox has only the ones it implements), so the case compares the shape of entries both have.
+list = getFunctionList();
+println( "is struct: " & isStruct( list ) );
+println( "ordered: " & list.isOrdered() );
+println( "has entries: " & ( list.count() > 100 ) );
+println( "count matches: " & ( list.count() == list.keyArray().len() ) );
+println( "unknown name: " & list.keyExists( "noSuchFunction" ) );
+println( "case insensitive: " & ( list.keyExists( "ABS" ) && list.keyExists( "abs" ) ) );
+
+function describe( name ) {
+    var entry = list[ name ];
+    var line = name & ": " & entry.keyList() & " | module=" & entry.module & " namespace=" & entry.namespace & " isGlobal=" & entry.isGlobal;
+    for ( var argumentName in entry.arguments.keyList().listToArray() ) {
+        var argument = entry.arguments[ argumentName ];
+        line &= " | " & argumentName.lcase() & ":" & argument.keyList() & ":required=" & argument.required;
+    }
+    println( line );
+}
+describe( "abs" );
+describe( "len" );
+println( "len default: " & isNull( list.len.arguments.value.defaultValue ) );
+println( "arguments struct: " & isStruct( list.abs.arguments ) );
