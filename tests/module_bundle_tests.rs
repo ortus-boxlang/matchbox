@@ -311,13 +311,13 @@ fn resources_are_per_module_and_can_be_left_out() {
         println( resourceRead( "templates/hello.txt@alpha" ) );
         println( resourceExists( "templates/hello.txt@beta" ) );
         println( resourceExists( "templates/hello.txt" ) );
-        println( resourceList( "@alpha" ).toList() );
+        println( resourceList( "templates@alpha" ).toList() );
     "#;
     let app = build_app(dir.path(), script, &home, &[]);
     let output = run_app(dir.path(), &app);
     success(&output);
     let lines: Vec<_> = text(&output.stdout).lines().map(str::to_owned).collect();
-    assert_eq!(lines, ["alpha file", "false", "false", "templates/hello.txt"]);
+    assert_eq!(lines, ["alpha file", "false", "false", "templates/hello.txt@alpha"]);
 }
 
 #[test]
