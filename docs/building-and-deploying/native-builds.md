@@ -17,6 +17,38 @@ This means no intermediate files, no installers, and no external loaders — jus
 
 ---
 
+## Templates
+
+A native binary has no parser or compiler, so it cannot compile a template when `include` asks for one. The build
+does it instead. `matchbox --target native app/main.bxs` compiles every `.bxm`, `.bxs` and `.bx` file under the
+entry script's folder (hidden folders, `node_modules` and `target` are skipped), plus every template under the
+folders of the program's mappings (`boxlang.json`, `Application.bx`), and packs the compiled chunks into the binary.
+There is no flag: it always does this, as it does for classes. A file that does not compile is reported as a warning
+and left out, and an `include` of it fails when the program runs.
+
+`include` resolves its path in the same order as a program run from source (see
+[path resolution](../design/path-resolution.md)): a mapping, then the folder of the including template, then the root
+mapping. The packed templates are a virtual disk behind that order, so they never change it.
+
+- A template is stored under a key: the mapping name plus the rest of the path (`/app/x.bxm` for a file under the
+  `/app` mapping), or `/` plus the path under the entry folder (`/views/page.bxm`). Keys are matched without regard to
+  case, like mapping names, and keep their spelling. The key was worked out with the mappings of the build, so
+  `include "/app/x.bxm"` finds the template wherever the binary runs.
+- A packed template is named by its key, not by the folder it was built in. A relative include inside it starts from
+  its key, so the binary runs from any folder, on any machine, and the folders it was built from do not have to exist.
+- A file that is not a template (`.txt`, `.html`) is read from disk and written to the output.
+- A template that was not packed (it is outside the entry folder and the mappings, or it did not compile) fails with an
+  error that says so. `Include file not found: <path>` is the error for a path that resolves to nothing.
+- The `bx:` tags of a packed template (`<bx:card>`, `<bx:use>`) call the components of the modules that are loaded,
+  whether they were built into the program, installed as `.bxb` bundles in the modules home (see `--modules-home`), or
+  loaded from source with `--module` when you run a script.
+- `include name;` with a path that is only known while the program runs works when the template is one of the packed
+  ones. A template the program writes or downloads while it runs is not: the runner has no parser or compiler, so
+  ship it in the entry script's folder (or a mapping) and include it from there.
+- Not yet: the WebAssembly runner and Rust-fusion builds do not serve packed templates.
+
+---
+
 ## Building a Native Binary
 
 ```bash

@@ -356,14 +356,27 @@ const RUNTIME_TEMPLATE_APP: &str = r#"
     directoryDelete( expandPath( "/" & folder ), true );
 "#;
 
+/// An app that includes a template by a path that is only known while it runs, then does more work after the
+/// include returns. The template is packed into a native program at build time.
+const PACKED_TEMPLATE_APP: &str = r#"
+    name = "/views/" & "page.bxm";
+    include name;
+    println( "" );
+    println( "after=" & uCase( "still running" ) );
+"#;
+
 #[test]
-fn a_native_app_includes_a_template_that_uses_module_tags_from_a_bundle() {
+fn a_native_app_includes_a_packed_template_that_uses_module_tags_from_a_bundle() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
     let module = write_tag_module(&dir.path().join("src"), "tags");
     success(&build_module(dir.path(), &module, &home.join("tags.bxb"), &[]));
-    let app = build_app(dir.path(), RUNTIME_TEMPLATE_APP, &home, &[]);
+    fs::create_dir_all(dir.path().join("views")).unwrap();
+    fs::write(dir.path().join("views/page.bxm"), r#"<bx:shout text="one"/>-<bx:shout text="two"/>"#).unwrap();
+    let app = build_app(dir.path(), PACKED_TEMPLATE_APP, &home, &[]);
+    // the template folder is gone: the binary serves the template itself
+    fs::remove_dir_all(dir.path().join("views")).unwrap();
     let output = run_app(dir.path(), &app);
     success(&output);
     let out = text(&output.stdout);
@@ -380,28 +393,6 @@ fn run_from_source_and_native_include_the_same_template_the_same_way() {
     success(&output);
     let out = text(&output.stdout);
     assert!(out.contains("<ONE>-<TWO>") && out.contains("after=STILL RUNNING"), "{out}");
-}
-
-#[test]
-fn a_native_app_includes_a_template_from_its_packed_resources() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    fs::create_dir_all(&home).unwrap();
-    let module = write_tag_module(&dir.path().join("src"), "tags");
-    success(&build_module(dir.path(), &module, &home.join("tags.bxb"), &[]));
-    fs::create_dir_all(dir.path().join("resources/views")).unwrap();
-    fs::write(dir.path().join("resources/views/main.bxm"), r#"<bx:shout text="packed"/>"#).unwrap();
-    let script = r#"
-        name = "views/main.bxm";
-        include name;
-        println( "" );
-    "#;
-    let app = build_app(dir.path(), script, &home, &["--resources", dir.path().join("resources").to_str().unwrap()]);
-    // the resources folder is gone: the binary serves the template itself
-    fs::remove_dir_all(dir.path().join("resources")).unwrap();
-    let output = run_app(dir.path(), &app);
-    success(&output);
-    assert!(text(&output.stdout).contains("<PACKED>"), "{}", text(&output.stdout));
 }
 
 #[test]

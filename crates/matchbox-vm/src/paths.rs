@@ -97,8 +97,8 @@ const TEMPLATE_EXTENSIONS: [&str; 5] = ["bxm", "bxs", "bx", "cfm", "cfs"];
 /// the program runs with. An extension-less path that names no file also tries `.bxs` and `.bx`.
 ///
 /// `virtual_files` says whether a path exists on a virtual disk that sits behind the real one, such as the program's
-/// packed `resources/`. It never changes the order above, it only answers "is there a file here" after the disk has
-/// said no.
+/// packed `resources/` or the templates packed into a native program (see `crate::templates`). It never changes the
+/// order above, it only answers "is there a file here" after the disk has said no.
 ///
 /// # Errors
 /// `Include file not found: <resolved path>` when nothing is there.

@@ -15,6 +15,7 @@ pub mod vm;
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 pub mod plugins;
 pub mod resources;
+pub mod templates;
 pub mod scheduler;
 pub mod services;
 #[cfg(not(target_os = "espidf"))]
