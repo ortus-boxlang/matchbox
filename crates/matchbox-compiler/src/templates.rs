@@ -4,6 +4,11 @@
 //! the entry script's folder and under the program's non-root mappings, and packs the chunks
 //! ([`matchbox_vm::templates::Templates`]). `include` finds them through the one path resolver
 //! (`matchbox_vm::paths`); see `matchbox_vm::templates` for how a template is keyed.
+//!
+//! What is packed is only what the build compiled: raw files are never packed (a file a program reads at run time
+//! goes in `--resources`). The build cannot tell which templates a program includes (`include name;` names them while
+//! it runs), so it packs every one it finds and says so in a [`TemplateReport`]. A folder's `box.json` can leave
+//! paths out with its `ignore` list, see [`IgnoreRules`].
 
 use crate::compiler::{self, Compiler, DependencyTracker};
 use crate::mappings::Mapping;
@@ -11,7 +16,8 @@ use crate::parser;
 use anyhow::{Context, Result};
 use matchbox_vm::paths::PathMapping;
 use matchbox_vm::templates::{key_for, TemplateRoot, Templates};
-use std::collections::BTreeSet;
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -22,29 +28,144 @@ pub struct CompiledTemplates {
     /// The prelude functions the templates (and the classes they load) use. The program's own code does not
     /// mention them, so without these the tree shaker would remove them.
     pub keep_symbols: Vec<String>,
+    /// What the build found, for the build's own report.
+    pub report: TemplateReport,
 }
 
-/// Folders a build never looks into for templates.
+/// What a build found while it compiled templates: the caller prints it (see `--verbose`).
+#[derive(Debug, Default)]
+pub struct TemplateReport {
+    /// The folders searched, in the order they were walked, with how many templates each gave.
+    pub roots: Vec<RootReport>,
+    /// Class files found next to the templates. They are compiled into the program once, as classes, and are not
+    /// packed as templates.
+    pub classes: usize,
+    /// Templates that did not compile: they are not in the program and their `include` fails when it runs.
+    pub failed: Vec<FailedTemplate>,
+    /// Folders and files the `ignore` list of a `box.json` left out.
+    pub ignored: Vec<PathBuf>,
+}
+
+/// A folder a build searched for templates.
+#[derive(Debug)]
+pub struct RootReport {
+    /// The folder on the machine that builds.
+    pub folder: PathBuf,
+    /// `entry folder`, or the name of the mapping (`/lib/`).
+    pub label: String,
+    /// The templates packed from it.
+    pub templates: usize,
+}
+
+/// A template that did not compile.
+#[derive(Debug)]
+pub struct FailedTemplate {
+    /// The file.
+    pub path: PathBuf,
+    /// The parser's or compiler's message.
+    pub error: String,
+}
+
+/// The paths a `box.json` leaves out of a build, from its `ignore` list (the CommandBox packaging convention).
+///
+/// Each entry is a gitignore-style glob matched against the path relative to the folder holding the `box.json`: a
+/// name with no `/` matches at any depth (`views`, `*.draft.bxm`), a leading `/` anchors it to that folder
+/// (`/views`), a trailing `/` matches folders only (`views/`), and `**` crosses folders. A match on a folder leaves
+/// out everything in it. Negated entries (`!x`) are not supported and are an error, so no entry silently does
+/// something else than it says.
+#[derive(Debug)]
+pub struct IgnoreRules {
+    /// The folder the entries are relative to.
+    base: PathBuf,
+    /// Entries that match files and folders.
+    any: GlobSet,
+    /// Entries with a trailing `/`: they match folders only.
+    dirs: GlobSet,
+}
+
+impl IgnoreRules {
+    /// The rules of `folder/box.json`; no rules when it has no file or no `ignore` list.
+    ///
+    /// # Errors
+    /// Fails when `box.json` is not JSON, `ignore` is not a list of strings, or an entry is negated or not a glob.
+    pub fn read(folder: &Path) -> Result<Self> {
+        let none = Self { base: folder.to_path_buf(), any: GlobSet::empty(), dirs: GlobSet::empty() };
+        let file = folder.join("box.json");
+        let Ok(text) = fs::read_to_string(&file) else { return Ok(none) };
+        let json: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("Cannot read {}", file.display()))?;
+        let Some(entries) = json.get("ignore") else { return Ok(none) };
+        let entries = entries
+            .as_array()
+            .and_then(|list| list.iter().map(|entry| entry.as_str()).collect::<Option<Vec<_>>>())
+            .with_context(|| format!("`ignore` in {} must be a list of strings", file.display()))?;
+        Self::from_entries(folder, &entries).with_context(|| format!("Bad `ignore` in {}", file.display()))
+    }
+
+    /// The rules for `entries`, relative to `base`.
+    ///
+    /// # Errors
+    /// Fails when an entry is negated (`!x`) or is not a valid glob.
+    pub fn from_entries(base: &Path, entries: &[&str]) -> Result<Self> {
+        let (mut any, mut dirs) = (GlobSetBuilder::new(), GlobSetBuilder::new());
+        for entry in entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty() && !e.starts_with('#')) {
+            if entry.starts_with('!') {
+                anyhow::bail!("`{entry}`: negated entries are not supported");
+            }
+            let (entry, dirs_only) = entry.strip_suffix('/').map_or((entry, false), |e| (e, true));
+            let glob = match entry.strip_prefix('/') {
+                Some(anchored) => anchored.to_string(),
+                None if entry.contains('/') => entry.to_string(),
+                None => format!("**/{entry}"),
+            };
+            let glob = GlobBuilder::new(&glob).literal_separator(true).build().with_context(|| format!("`{entry}` is not a glob"))?;
+            if dirs_only { dirs.add(glob) } else { any.add(glob) };
+        }
+        Ok(Self { base: base.to_path_buf(), any: any.build()?, dirs: dirs.build()? })
+    }
+
+    /// Whether `path` (a file, or a folder when `is_dir`) is left out. A path outside the base is never left out.
+    #[must_use]
+    pub fn leaves_out(&self, path: &Path, is_dir: bool) -> bool {
+        let Ok(rel) = path.strip_prefix(&self.base) else { return false };
+        let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        self.any.is_match(&rel) || (is_dir && self.dirs.is_match(&rel))
+    }
+}
+
+/// Folders a build never looks into for templates (hidden folders are skipped too).
 const SKIPPED_FOLDERS: [&str; 2] = ["node_modules", "target"];
 
 /// Compiles the templates for a native build of `entry_script`.
 ///
-/// A file that does not parse or compile is reported on stderr and left out: an `include` of it fails when the
-/// program runs, as an include of a missing file does.
+/// A file that does not parse or compile is left out and listed in the report's `failed`: an `include` of it fails
+/// when the program runs, as an include of a missing file does. Nothing is printed here; the caller reports.
 ///
 /// # Errors
-/// Fails when a folder or file cannot be read.
+/// Fails when a folder or file cannot be read, or a `box.json` `ignore` list is bad.
 pub fn compile_dir(entry_script: &Path, mappings: &[Mapping], runtime_module_classes: bool) -> Result<CompiledTemplates> {
     let entry_script = matchbox_vm::paths::normalize(entry_script);
     let entry_folder = entry_script.parent().unwrap_or_else(|| Path::new("."));
     let vm_mappings: Vec<PathMapping> = mappings.iter().map(|m| PathMapping::new(&m.name, m.path.clone(), m.external)).collect();
     let roots = Templates::roots_for(entry_folder, &vm_mappings);
 
+    let mut report = TemplateReport::default();
+    // The first folder to find a file owns it, so a mapping inside the entry folder does not count it twice.
     let mut files = BTreeSet::new();
-    for root in &roots {
-        if root.folder.is_dir() {
-            walk(&root.folder, &mut files)?;
+    let mut origin: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    let search = roots.iter().map(|r| (r.folder.as_path(), if r.name == "/" { "entry folder".to_string() } else { r.name.clone() }));
+    for (folder, label) in search {
+        if !folder.is_dir() {
+            continue;
         }
+        let mut found = BTreeSet::new();
+        walk(folder, &IgnoreRules::read(folder)?, &mut found, &mut report.ignored)?;
+        let index = report.roots.len();
+        for file in found {
+            if files.insert(file.clone()) {
+                origin.insert(file, index);
+            }
+        }
+        report.roots.push(RootReport { folder: folder.to_path_buf(), label, templates: 0 });
     }
     files.remove(&entry_script);
 
@@ -60,17 +181,22 @@ pub fn compile_dir(entry_script: &Path, mappings: &[Mapping], runtime_module_cla
                 // A class is not a template: it is never an `include` target, and the program already
                 // carries one shared copy of each class it uses. Packing it too would store it again,
                 // together with a copy of every class it mentions.
-                if !declares_class(&ast) {
+                if declares_class(&ast) {
+                    report.classes += 1;
+                } else {
                     out.chunks.insert(key, chunk);
+                    if let Some(root) = origin.get(&path).and_then(|i| report.roots.get_mut(*i)) {
+                        root.templates += 1;
+                    }
                 }
             }
-            Err(error) => eprintln!("warning: template {} is not compiled into the program: {error}", path.display()),
+            Err(error) => report.failed.push(FailedTemplate { path, error: error.to_string() }),
         }
     }
     for loaded in compiler::take_loaded_sources() {
         tracker.track_statements(&loaded);
     }
-    Ok(CompiledTemplates { templates: out, keep_symbols: tracker.used_symbols.into_iter().collect() })
+    Ok(CompiledTemplates { templates: out, keep_symbols: tracker.used_symbols.into_iter().collect(), report })
 }
 
 /// Compiles the template at `path`. The chunk is named by `key`, so a relative include inside it resolves from the
@@ -98,18 +224,57 @@ fn declares_class(ast: &[crate::ast::Statement]) -> bool {
     ast.iter().any(|stmt| matches!(stmt.kind, crate::ast::StatementKind::ClassDecl { .. } | crate::ast::StatementKind::InterfaceDecl { .. }))
 }
 
-/// Adds the template files under `dir` to `files`.
-fn walk(dir: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
+/// Adds the template files under `dir` to `files`, and what `rules` left out to `ignored`.
+fn walk(dir: &Path, rules: &IgnoreRules, files: &mut BTreeSet<PathBuf>, ignored: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("Cannot list {}", dir.display()))? {
         let path = entry?.path();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if path.is_dir() {
-            if !name.starts_with('.') && !SKIPPED_FOLDERS.contains(&name.as_str()) {
-                walk(&path, files)?;
-            }
+        let is_dir = path.is_dir();
+        if is_dir && (name.starts_with('.') || SKIPPED_FOLDERS.contains(&name.as_str())) {
+            continue;
+        }
+        if rules.leaves_out(&path, is_dir) {
+            ignored.push(path);
+        } else if is_dir {
+            walk(&path, rules, files, ignored)?;
         } else if path.extension().is_some_and(|e| ["bxm", "bxs", "bx"].iter().any(|t| e.eq_ignore_ascii_case(t))) {
             files.insert(matchbox_vm::paths::normalize(&path));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(entries: &[&str]) -> IgnoreRules {
+        IgnoreRules::from_entries(Path::new("/app"), entries).unwrap()
+    }
+
+    #[test]
+    fn a_name_matches_at_any_depth_and_a_leading_slash_anchors_it() {
+        let r = rules(&["views", "/docs", "*.draft.bxm"]);
+        assert!(r.leaves_out(Path::new("/app/views"), true));
+        assert!(r.leaves_out(Path::new("/app/x/views"), true));
+        assert!(r.leaves_out(Path::new("/app/docs"), true));
+        assert!(!r.leaves_out(Path::new("/app/x/docs"), true));
+        assert!(r.leaves_out(Path::new("/app/x/a.draft.bxm"), false));
+        assert!(!r.leaves_out(Path::new("/app/x/a.bxm"), false));
+        assert!(!r.leaves_out(Path::new("/elsewhere/views"), true));
+    }
+
+    #[test]
+    fn a_trailing_slash_matches_folders_and_an_inner_slash_anchors() {
+        let r = rules(&["views/", "src/**/old.bxm"]);
+        assert!(r.leaves_out(Path::new("/app/views"), true));
+        assert!(!r.leaves_out(Path::new("/app/views"), false));
+        assert!(r.leaves_out(Path::new("/app/src/a/b/old.bxm"), false));
+        assert!(!r.leaves_out(Path::new("/app/other/src/a/old.bxm"), false));
+    }
+
+    #[test]
+    fn a_negated_entry_is_an_error() {
+        assert!(IgnoreRules::from_entries(Path::new("/app"), &["!views"]).unwrap_err().to_string().contains("negated"));
+    }
 }

@@ -2123,6 +2123,7 @@ name = "matchbox_compiler"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "globset",
  "matchbox_parser",
  "matchbox_vm",
  "serde",
