@@ -74,7 +74,7 @@ fn calling_something_that_is_not_in_variables_is_still_an_error() {
 }
 
 /// What BoxLang 1.20 prints for [`HOLDER`]'s `run()`; record it with the `boxlang` runner on the same two files.
-const HOLDER_EXPECTED: &str = "keyExists=true|keyExistsCase=true|keyExistsMissing=false|get=1|count=true|isEmpty=false|keyList=true|insert=3|delete=false|append=4|each=alpha,beta|filter=1|index=1|indexSet=5|isStruct=true";
+const HOLDER_EXPECTED: &str = "keyExists=true|keyExistsCase=true|keyExistsMissing=false|get=1|count=true|isEmpty=false|keyList=true|insert=3|delete=false|append=4|each=alpha,beta|filter=1|index=1|indexSet=5|isStruct=true|this=threw";
 
 /// A class that uses the struct member functions on its own `variables` scope.
 const HOLDER: &str = r#"class Holder {
@@ -107,6 +107,8 @@ const HOLDER: &str = r#"class Holder {
         variables[ "eps" ] = 5;
         out.append( "indexSet=" & variables.eps );
         out.append( "isStruct=" & isStruct( variables ) );
+        this.p = 1;
+        try { this.keyExists( "p" ); out.append( "this=answered" ); } catch ( any e ) { out.append( "this=threw" ); }
         return out.toList( "|" );
     }
 }

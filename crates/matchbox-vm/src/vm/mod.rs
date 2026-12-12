@@ -15,7 +15,7 @@ pub(crate) mod components;
 mod component_runtime;
 mod request_scope;
 mod struct_scope;
-mod variables_scope;
+mod scope;
 mod bx_meta;
 mod abort;
 pub use abort::AbortSignal;
@@ -898,7 +898,7 @@ impl BxVM for VM {
             GcObject::String(s) => s.len(),
             GcObject::Bytes(bytes) => bytes.len(),
             GcObject::DateTime(_) => 26,
-            GcObject::NativeObject(_) => self.variables_scope_of(id).map_or(0, |store| self.variables_scope_keys(&store).len()),
+            GcObject::NativeObject(_) => self.scope_store_of(id).map_or(0, |store| self.scope_keys(&store).len()),
             _ => 0,
         }
     }
@@ -915,7 +915,7 @@ impl BxVM for VM {
 
     fn is_struct_value(&self, val: BxValue) -> bool {
         val.as_gc_id()
-            .map(|id| matches!(self.heap.get(id), GcObject::Struct(_)) || self.variables_scope_of(id).is_some())
+            .map(|id| matches!(self.heap.get(id), GcObject::Struct(_)) || self.scope_store_of(id).is_some())
             .unwrap_or(false)
     }
 
@@ -1460,8 +1460,8 @@ impl BxVM for VM {
     }
 
     fn struct_len(&self, id: usize) -> usize {
-        if let Some(store) = self.variables_scope_of(id) {
-            return self.variables_scope_keys(&store).len();
+        if let Some(store) = self.scope_store_of(id) {
+            return self.scope_keys(&store).len();
         }
         if let GcObject::Struct(s) = self.heap.get(id) {
             s.properties.len()
@@ -1488,6 +1488,7 @@ impl BxVM for VM {
 
     fn struct_new(&mut self) -> usize {
         self.heap.alloc(GcObject::Struct(BxStruct {
+            scope: None,
             final_keys: None,
             shape_id: self.shapes.get_root(),
             properties: Vec::new(),
@@ -1526,8 +1527,8 @@ impl BxVM for VM {
     }
 
     fn struct_set(&mut self, id: usize, key: &str, val: BxValue) {
-        if let Some(store) = self.variables_scope_of(id) {
-            self.variables_scope_put(id, &store, key, val);
+        if let Some(store) = self.scope_store_of(id) {
+            self.scope_put(id, &store, key, val);
             return;
         }
         if self.struct_key_is_final(id, key) { return; }
@@ -1537,8 +1538,8 @@ impl BxVM for VM {
     fn struct_assign(&mut self, id: usize, key: &str, value: BxValue) -> Result<(), String> { self.assign_struct(id, key, value) }
 
     fn struct_get(&self, id: usize, key: &str) -> BxValue {
-        if let Some((variables, script)) = self.variables_scope_of(id) {
-            return self.variables_scope_get(&variables, script, key);
+        if let Some((variables, script)) = self.scope_store_of(id) {
+            return self.scope_get(&variables, script, key);
         }
         let key_id = self.struct_key_lookup_id(id, key).unwrap_or(u32::MAX);
         if let GcObject::Struct(s) = self.heap.get(id) {
@@ -1549,13 +1550,26 @@ impl BxVM for VM {
         BxValue::new_null()
     }
 
+    fn struct_scope_name(&self, id: usize) -> &'static str {
+        match self.heap.get_opt(id) {
+            Some(GcObject::Struct(BxStruct { scope: Some(kind), .. })) => kind.name(),
+            _ => crate::types::ScopeKind::Static.name(),
+        }
+    }
+
+    fn struct_set_scope(&mut self, id: usize, name: &str) {
+        if let (Some(kind), GcObject::Struct(structure)) = (crate::types::ScopeKind::from_name(name), self.heap.get_mut(id)) {
+            structure.scope = Some(kind);
+        }
+    }
+
     fn struct_key_is_final(&self, id: usize, key: &str) -> bool {
         matches!(self.heap.get_opt(id), Some(GcObject::Struct(s)) if s.final_keys.as_ref().is_some_and(|keys| self.struct_key_lookup_id(id, key).is_some_and(|id| keys.contains(&id))))
     }
 
     fn struct_delete(&mut self, id: usize, key: &str) -> bool {
-        if let Some(store) = self.variables_scope_of(id) {
-            return self.variables_scope_remove(id, &store, key);
+        if let Some(store) = self.scope_store_of(id) {
+            return self.scope_remove(id, &store, key);
         }
         if self.struct_key_is_final(id, key) { return false; }
         let key_id = self.struct_key_lookup_id(id, key).unwrap_or(u32::MAX);
@@ -1609,8 +1623,8 @@ impl BxVM for VM {
     }
 
     fn struct_key_exists(&self, id: usize, key: &str) -> bool {
-        if let Some((variables, script)) = self.variables_scope_of(id) {
-            return !self.variables_scope_get(&variables, script, key).is_null();
+        if let Some((variables, script)) = self.scope_store_of(id) {
+            return !self.scope_get(&variables, script, key).is_null();
         }
         let key_id = self.struct_key_lookup_id(id, key).unwrap_or(u32::MAX);
         if let GcObject::Struct(s) = self.heap.get(id) {
@@ -1620,8 +1634,8 @@ impl BxVM for VM {
     }
 
     fn struct_key_array(&self, id: usize) -> Vec<String> {
-        if let Some(store) = self.variables_scope_of(id) {
-            return self.variables_scope_keys(&store);
+        if let Some(store) = self.scope_store_of(id) {
+            return self.scope_keys(&store);
         }
         if let GcObject::Struct(s) = self.heap.get(id) {
             let keys = self.shape_key_names(s.shape_id);
@@ -1631,9 +1645,9 @@ impl BxVM for VM {
     }
 
     fn struct_clear(&mut self, id: usize) {
-        if let Some(store) = self.variables_scope_of(id) {
-            for key in self.variables_scope_keys(&store) {
-                self.variables_scope_remove(id, &store, &key);
+        if let Some(store) = self.scope_store_of(id) {
+            for key in self.scope_keys(&store) {
+                self.scope_remove(id, &store, &key);
             }
             return;
         }
@@ -2204,7 +2218,7 @@ impl BxVM for VM {
 impl VM {
     /// The store behind a `variables` scope value: a class instance's variables map, or (script = true) the script
     /// scope, whose real store is the VM globals. `None` when the value is not a `variables` scope.
-    fn variables_scope_of(&self, id: usize) -> Option<variables_scope::ScopeStore> {
+    fn scope_store_of(&self, id: usize) -> Option<scope::ScopeStore> {
         if let GcObject::NativeObject(object) = self.heap.get(id) {
             let pointer = object.borrow().native_data("matchbox.variables_scope")?;
             let proxy = unsafe { &*(pointer as *const VariablesScopeProxy) };
@@ -2214,7 +2228,7 @@ impl VM {
     }
 
     /// One key of a `variables` scope (null when absent), so the struct built-ins treat the scope like a struct.
-    fn variables_scope_get(&self, variables: &Rc<RefCell<HashMap<String, BxValue>>>, script: bool, key: &str) -> BxValue {
+    fn scope_get(&self, variables: &Rc<RefCell<HashMap<String, BxValue>>>, script: bool, key: &str) -> BxValue {
         let key = key.to_lowercase();
         if script {
             return self.script_variable(&key).unwrap_or_else(BxValue::new_null);
@@ -2737,6 +2751,7 @@ impl VM {
             properties.push(value);
         }
         BxValue::new_ptr(self.heap.alloc(GcObject::Struct(BxStruct {
+            scope: None,
             final_keys: None, shape_id, properties, case_sensitive: false, ordered: false,
             empty_missing: false,
         })))
@@ -3227,6 +3242,7 @@ impl VM {
         use crate::types::BxStruct;
 
         let mut os_struct = BxStruct {
+            scope: None,
             final_keys: None,
             shape_id: self.shapes.get_root(),
             properties: Vec::new(),
@@ -3279,6 +3295,7 @@ impl VM {
         let os_ptr = self.heap.alloc(GcObject::Struct(os_struct));
 
         let mut server_struct = BxStruct {
+            scope: Some(crate::types::ScopeKind::Server),
             final_keys: None,
             shape_id: self.shapes.get_root(),
             properties: Vec::new(),
@@ -3309,6 +3326,7 @@ impl VM {
 
     pub fn insert_empty_struct_global(&mut self, name: &str) -> BxValue {
         let id = self.struct_new();
+        BxVM::struct_set_scope(self, id, name);
         let value = BxValue::new_ptr(id);
         self.insert_global(name.to_string(), value);
         value
@@ -3464,75 +3482,6 @@ impl VM {
         )
         .map_err(anyhow::Error::msg)?;
         Ok(Some((false, Some(row), Some(BxValue::new_number(cursor as f64 + 1.0)))))
-    }
-
-    /// The struct built-in behind a struct member call such as `keyExists`, `count` or `each`; `name` is lower case.
-    /// A `variables` scope answers the same members, because BoxLang treats it as a struct.
-    fn struct_member_bif(name: &str) -> Option<String> {
-        match name {
-                    "len" | "count" => Some("len".to_string()),
-                     "tostring" => Some("tostring".to_string()),
-                    "exists" | "keyexists" => Some("structkeyexists".to_string()),
-                     "find" => Some("structfind".to_string()),
-                     "append" => Some("structappend".to_string()),
-                     "isempty" => Some("structisempty".to_string()),
-                     "each" => Some("structeach".to_string()),
-                     "tojson" => Some("serializejson".to_string()),
-                     "tomodifiable" => Some("tomodifiable".to_string()),
-                     "tounmodifiable" => Some("tounmodifiable".to_string()),
-                     "duplicate" => Some("duplicate".to_string()),
-                    "iscasesensitive" => Some("structiscasesensitive".to_string()),
-                    "isordered" => Some("structisordered".to_string()),
-                    "equals" => Some("structequals".to_string()),
-                    "getmetadata" => Some("structgetmetadata".to_string()),
-                    "toquerystring" => Some("structtoquerystring".to_string()),
-                    "tosorted" => Some("structtosorted".to_string()),
-                    "keytranslate" => Some("structkeytranslate".to_string()),
-                     "findkey" => Some("structfindkey".to_string()),
-                     "keyset" => Some("structkeyset".to_string()),
-                     "valueset" => Some("structvalueset".to_string()),
-                    "clear" => Some("structclear".to_string()),
-                    "copy" => Some("structcopy".to_string()),
-                    "delete" => Some("structdelete".to_string()),
-                    "every" => Some("structevery".to_string()),
-                    "filter" => Some("structfilter".to_string()),
-                    "findvalue" => Some("structfindvalue".to_string()),
-                    "hash" => Some("hash".to_string()),
-                    "insert" => Some("structinsert".to_string()),
-                    "keyarray" => Some("structkeyarray".to_string()),
-                    "keylist" => Some("structkeylist".to_string()),
-                    "map" => Some("structmap".to_string()),
-                    "none" => Some("structnone".to_string()),
-                    "reduce" => Some("structreduce".to_string()),
-                    "some" => Some("structsome".to_string()),
-                    "sort" => Some("structsort".to_string()),
-                    "update" => Some("structupdate".to_string()),
-                    "valuearray" => Some("structvaluearray".to_string()),
-                    // The methods of BoxLang's Struct class.
-                    "get" | "getraw" => Some("__bxstructget".to_string()),
-                    "getordefault" => Some("__bxstructgetordefault".to_string()),
-                    "put" => Some("__bxstructput".to_string()),
-                    "putifabsent" => Some("__bxstructputifabsent".to_string()),
-                    "tryputifabsent" => Some("__bxstructtryputifabsent".to_string()),
-                    "putall" | "addall" => Some("__bxstructputall".to_string()),
-                    "remove" => Some("__bxstructremove".to_string()),
-                    "containskey" => Some("structkeyexists".to_string()),
-                    "containsvalue" => Some("__bxstructcontainsvalue".to_string()),
-                    "size" => Some("structcount".to_string()),
-                    "values" => Some("structvaluearray".to_string()),
-                    "getkeys" | "getkeysasstrings" => Some("structkeyarray".to_string()),
-                    "gettype" => Some("__bxstructgettype".to_string()),
-                    "getboxtypename" => Some("__bxstructtypename".to_string()),
-                    "issoftreferenced" => Some("__bxstructissoftreferenced".to_string()),
-                    "getasstring" => Some("__bxstructgetasstring".to_string()),
-                    "getasnumber" => Some("__bxstructgetasnumber".to_string()),
-                    "getasboolean" => Some("__bxstructgetasboolean".to_string()),
-                    "getasarray" => Some("__bxstructgetasarray".to_string()),
-                    "getasstruct" => Some("__bxstructgetasstruct".to_string()),
-                    "getasquery" => Some("__bxstructgetasquery".to_string()),
-                    "getasdatetime" => Some("__bxstructgetasdatetime".to_string()),
-                    _ => None,
-                }
     }
 
     fn resolve_member_method(&self, receiver: &BxValue, method_name: &str) -> Option<String> {
@@ -3877,9 +3826,9 @@ impl VM {
                      "duplicate" => Some("duplicate".to_string()),
                     _ => None,
                 },
-                GcObject::Struct(_) => Self::struct_member_bif(&name),
+                GcObject::Struct(_) => Self::scope_member_bif(&name),
                 // The `variables` scope is a struct in BoxLang, so it takes every struct member.
-                GcObject::NativeObject(_) if self.variables_scope_of(id).is_some() => Self::struct_member_bif(&name),
+                GcObject::NativeObject(_) if self.scope_store_of(id).is_some() => Self::scope_member_bif(&name),
                 GcObject::Future(_) => match name.as_str() {
                     "onerror" => Some("futureonerror".to_string()),
                     "get" => Some("futureget".to_string()),
@@ -6339,6 +6288,7 @@ impl VM {
                     if let Err(error) = self.assign_struct(id, &key, value) { vm_throw!("{}", error); }
                     if let GcObject::Struct(scope) = self.heap.get_mut(id) {
                         scope.final_keys.get_or_insert_with(Default::default).insert(key_id);
+                        scope.scope = Some(crate::types::ScopeKind::Static);
                     }
                 }
                 op::GET_STATIC_SCOPE => {
@@ -6575,6 +6525,7 @@ impl VM {
                         props.push(value);
                     }
                     let id = self.heap.alloc(GcObject::Struct(BxStruct {
+            scope: None,
                         final_keys: None,
                         shape_id,
                         properties: props,
@@ -10755,6 +10706,7 @@ impl VM {
             }
             serde_json::Value::Object(obj) => {
                 let mut bx_struct = BxStruct {
+            scope: None,
                     final_keys: None,
                     shape_id: self.shapes.get_root(),
                     properties: Vec::new(),
