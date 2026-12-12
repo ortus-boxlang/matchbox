@@ -206,6 +206,9 @@ pub struct Compiler {
     /// Distinguishes static methods and static initializer bodies from instance code.
     static_function_kind: Option<FunctionKind>,
     is_function: bool,
+    /// True while the root name of a safe chain (`?:`, `isNull()`, `?.`) is compiled: an undefined variable
+    /// reads as null there instead of raising an error.
+    safe_read: bool,
     /// Set once the function declarations of the body being compiled were compiled up front, so the
     /// statement that declares one compiles to nothing where it stands.
     hoisted_scope: bool,
@@ -247,6 +250,7 @@ impl Compiler {
             class_has_init_map: HashMap::new(),
             static_function_kind: None,
             is_function: false,
+            safe_read: false,
             hoisted_scope: false,
             is_component_body: false,
         }
@@ -1022,7 +1026,8 @@ impl Compiler {
                 for part in &parts[1..] {
                     lookup = Expression::new(ExpressionKind::SafeMemberAccess { base: Box::new(lookup), member: (*part).to_owned() }, line);
                 }
-                self.compile_expression(&lookup)?;
+                // The variable may not exist yet; that is what `param` is for.
+                self.compile_safe_chain(&lookup)?;
                 let jn_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP_IF_NULL, 0, stmt.line as u32);
                 // Variable exists — pop and skip to end
@@ -2588,7 +2593,7 @@ impl Compiler {
                     let idx = self
                         .chunk
                         .add_constant(Constant::String(BoxString::new("this")));
-                    self.chunk.emit1(op::GET_PRIVATE, idx as u32, expr.line);
+                    self.chunk.emit1(if self.safe_read { op::GET_PRIVATE_SAFE } else { op::GET_PRIVATE }, idx as u32, expr.line);
                 } else if lower_name == "variables" {
                     let idx = self
                         .chunk
@@ -2603,12 +2608,13 @@ impl Compiler {
                     let idx = self
                         .chunk
                         .add_constant(Constant::String(BoxString::new(name.as_str())));
-                    self.chunk.emit1(op::GET_PRIVATE, idx as u32, expr.line);
+                    self.chunk.emit1(if self.safe_read { op::GET_PRIVATE_SAFE } else { op::GET_PRIVATE }, idx as u32, expr.line);
                 } else {
                     let idx = self
                         .chunk
                         .add_constant(Constant::String(BoxString::new(name.as_str())));
-                    self.chunk.emit1(op::GET_GLOBAL, idx as u32, expr.line);
+                    // At the top of a script an undefined variable is an error, unless the read is in a safe chain.
+                    self.chunk.emit1(if self.safe_read { op::GET_GLOBAL } else { op::GET_GLOBAL_CHECKED }, idx as u32, expr.line);
                 }
                 Ok(())
             }
@@ -2915,7 +2921,13 @@ impl Compiler {
                 Ok(())
             }
             ExpressionKind::SafeMemberAccess { base, member } => {
-                self.compile_expression(base)?;
+                // `?.` guards its own base only: a bare undefined name is tolerated, but `s.nope?.x` and
+                // `s?.nope.x` still raise the missing key error, as in BoxLang.
+                if matches!(base.kind, ExpressionKind::Identifier(_)) {
+                    self.compile_safe_chain(base)?;
+                } else {
+                    self.compile_expression(base)?;
+                }
                 let jmp_null_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP_IF_NULL, 0, expr.line); // if null, leave null on stack and jump over member access
                 let name_idx = self
@@ -3147,6 +3159,12 @@ impl Compiler {
                 let end = self.chunk.code.len();
                 self.chunk.code[jump_if_null] = op::JUMP_IF_NULL as u32 | (((end - jump_if_null - 1) as u32) << 8);
                 Ok(())
+            }
+            ExpressionKind::Identifier(_) => {
+                self.safe_read = true;
+                let result = self.compile_expression(expr);
+                self.safe_read = false;
+                result
             }
             _ => self.compile_expression(expr),
         }
@@ -3380,7 +3398,7 @@ impl Compiler {
 
     /// Leaves the parent of a missing param on the stack, creating only missing structs.
     fn compile_param_parent(&mut self, root: Expression, parts: &[&str], line: u32) -> Result<()> {
-        self.compile_expression(&root)?;
+        self.compile_safe_chain(&root)?;
         for (index, part) in parts.iter().enumerate() {
             let key = self.chunk.add_constant(Constant::String(BoxString::new(part)));
             if index == 0 && matches!(part.to_ascii_lowercase().as_str(), "variables" | "this" | "static" | "arguments" | "local") { continue; }
