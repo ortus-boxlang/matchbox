@@ -1,0 +1,43 @@
+// Members of BoxLang's Query class: getRowAsStruct and getRowAsStructRaw (0-based), rowData (1-based), swapRow,
+// add, insertQueryAt, contains, containsAll, getColumns, cloneColumns and getMetaData.
+function show( v ){ if( isNull( v ) ){ return "null"; } if( isArray( v ) ){ return "array(" & v.toList( "," ) & ")"; } if( isStruct( v ) ){ return "struct(" & v.keyList() & ")"; } if( isQuery( v ) ){ return "query(rows=" & v.recordCount & " ids=" & queryColumnData( v, "id" ).toList() & ")"; } if( isSimpleValue( v ) ){ return v; } return "complex"; }
+function t( label, fn ){ try { println( label & " => " & show( fn() ) ); } catch( any e ){ println( label & " => THREW " & e.type & " | " & e.message ); } }
+mk = ()=>queryNew( "id,name", "integer,varchar", [ [ 3, "c" ], [ 1, "a" ], [ 2, "b" ] ] );
+t( "getRowAsStruct 0", ()=>mk().getRowAsStruct( 0 ) );
+t( "getRowAsStruct 1 id", ()=>mk().getRowAsStruct( 1 ).id );
+t( "getRowAsStruct 3", ()=>mk().getRowAsStruct( 3 ) );
+t( "getRowAsStruct -1", ()=>mk().getRowAsStruct( -1 ) );
+t( "getRowAsStructRaw 0", ()=>mk().getRowAsStructRaw( 0 ) );
+t( "getRowAsStructRaw 1 id", ()=>mk().getRowAsStructRaw( 1 ).id );
+t( "getRowAsStructRaw 3", ()=>mk().getRowAsStructRaw( 3 ) );
+t( "rowData 0", ()=>mk().rowData( 0 ) );
+t( "rowData 1 id", ()=>mk().rowData( 1 ).id );
+t( "rowData 3 id", ()=>mk().rowData( 3 ).id );
+t( "rowData 4", ()=>mk().rowData( 4 ) );
+t( "swapRow 0 2", ()=>{ q = mk(); r = q.swapRow( 0, 2 ); return show( r ) & " " & show( q ); } );
+t( "swapRow 1 2", ()=>{ q = mk(); r = q.swapRow( 1, 2 ); return show( r ) & " " & show( q ); } );
+t( "swapRow 1 1", ()=>{ q = mk(); r = q.swapRow( 1, 1 ); return show( q ); } );
+t( "swapRow -1 0", ()=>mk().swapRow( -1, 0 ) );
+t( "swapRow 0 3", ()=>mk().swapRow( 0, 3 ) );
+t( "swapRow 5 0", ()=>mk().swapRow( 5, 0 ) );
+t( "add struct", ()=>{ q = mk(); r = q.add( { id: 7, name: "x" } ); return show( r ) & " " & show( q ); } );
+t( "add partial struct", ()=>{ q = mk(); q.add( { id: 9 } ); return q.getRowAsStruct( 3 ).id & "|" & q.getRowAsStruct( 3 ).name & "|"; } );
+t( "insertQueryAt 0", ()=>{ q = mk(); r = q.insertQueryAt( 0, mk() ); return show( r ) & " " & show( q ); } );
+t( "insertQueryAt 1", ()=>{ q = mk(); r = q.insertQueryAt( 1, mk() ); return show( r ) & " " & show( q ); } );
+t( "insertQueryAt 3", ()=>{ q = mk(); r = q.insertQueryAt( 3, mk() ); return show( r ) & " " & show( q ); } );
+t( "contains value", ()=>mk().contains( 1 ) );
+t( "contains struct", ()=>mk().contains( { id: 3, name: "c" } ) );
+t( "containsAll rows", ()=>mk().containsAll( [ { id: 3, name: "c" } ] ) );
+t( "containsAll empty", ()=>mk().containsAll( [] ) );
+t( "getColumns keys", ()=>mk().getColumns().keyList() );
+t( "getColumns cell", ()=>mk().getColumns().name );
+t( "cloneColumns keys", ()=>mk().cloneColumns().keyList() );
+t( "getMetaData keys", ()=>mk().getMetaData().keyArray().toList() );
+t( "getMetaData recordCount", ()=>mk().getMetaData().recordCount );
+t( "getMetaData columnList", ()=>mk().getMetaData().columnList );
+t( "getMetaData type", ()=>mk().getMetaData().type );
+t( "getMetaData cached", ()=>mk().getMetaData().cached );
+t( "getMetaData columnMetadata keys", ()=>mk().getMetaData().columnMetadata.keyList() );
+t( "getMetaData column name", ()=>mk().getMetaData().columnMetadata.name.name );
+t( "getMetaData column type", ()=>mk().getMetaData().columnMetadata.id.type );
+t( "getMetaData column index", ()=>mk().getMetaData().columnMetadata.name.index );
