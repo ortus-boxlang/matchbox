@@ -1020,9 +1020,11 @@ impl Compiler {
                 Ok(())
             }
             StatementKind::Include(expr) => {
-                if let Some(include_path) = self.literal_include_path(expr) {
-                    self.compile_include_file(&include_path)?;
-                } else {
+                let inlined = match self.literal_include_path(expr) {
+                    Some(include_path) => self.compile_include_file(&include_path)?,
+                    None => false,
+                };
+                if !inlined {
                     let include_idx = self
                         .chunk
                         .add_constant(Constant::String(BoxString::new("include")));
@@ -3536,37 +3538,29 @@ impl Compiler {
         }
     }
 
-    fn compile_include_file(&mut self, include_path: &str) -> Result<()> {
+    /// Compiles a literal `include` into this chunk, resolved at build time by the one resolver
+    /// ([`matchbox_vm::paths::resolve_include`]) with the mappings the program runs with.
+    ///
+    /// Returns `false` when the file is not a template (the JVM writes such a file to the output) or the build finds
+    /// no file: the caller then emits the run time `include` call, which resolves the same path the same way and
+    /// reports `Include file not found` when it still finds nothing.
+    fn compile_include_file(&mut self, include_path: &str) -> Result<bool> {
         self.source_dependencies.store(true, Ordering::Relaxed);
-        let base_dir = self
-            .source_dir
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let raw_path = Path::new(include_path);
-        let resolved = if raw_path.is_absolute() {
-            raw_path.to_path_buf()
-        } else {
-            base_dir.join(raw_path)
+        let mappings: Vec<matchbox_vm::paths::PathMapping> = self
+            .mappings
+            .iter()
+            .map(|m| matchbox_vm::paths::PathMapping::new(&m.name, m.path.clone(), m.external))
+            .collect();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let template = PathBuf::from(&self.chunk.filename);
+        // A file the build cannot see (an `onMissingMapping` interceptor may know it) is the run time's to find.
+        let Ok(target) = matchbox_vm::paths::resolve_include(&mappings, &cwd, Some(&template), include_path, &mut |_| None) else {
+            return Ok(false);
         };
-
-        let file_path = if resolved.exists() {
-            resolved
-        } else if resolved.extension().is_none() {
-            let with_bxs = resolved.with_extension("bxs");
-            if with_bxs.exists() {
-                with_bxs
-            } else {
-                let with_bx = resolved.with_extension("bx");
-                if with_bx.exists() {
-                    with_bx
-                } else {
-                    bail!("Include file not found: {}", resolved.display());
-                }
-            }
-        } else {
-            bail!("Include file not found: {}", resolved.display());
-        };
+        if !target.is_template {
+            return Ok(false);
+        }
+        let file_path = target.path;
 
         let source = fs::read_to_string(&file_path)?;
         let source_path = file_path.to_string_lossy().to_string();
@@ -3593,7 +3587,7 @@ impl Compiler {
         self.source_dir = prev_source_dir;
         self.chunk.filename = prev_filename;
         self.current_line = prev_line;
-        result
+        result.map(|()| true)
     }
 
     fn compile_range(

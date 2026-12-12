@@ -125,6 +125,12 @@ The embedded HTTP transport for `listen()` and heavier server features is not im
     bail!(message)
 }
 
+/// `include path;` at run time: resolves the path with [`matchbox_vm::paths::resolve_include_for_vm`] (the same
+/// resolver the compiler uses for a literal include), then runs a template in the calling task or writes any other
+/// file to the output.
+///
+/// # Errors
+/// Fails when nothing is found, or when the file cannot be read, parsed or compiled.
 pub fn include_bif(
     vm: &mut dyn types::BxVM,
     args: &[types::BxValue],
@@ -134,49 +140,14 @@ pub fn include_bif(
     }
 
     let include_path = vm.to_string(args[0]);
-    let current_file = vm
-        .current_chunk()
-        .and_then(|chunk| {
-            let chunk = chunk.borrow();
-            if chunk.filename.is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(&chunk.filename))
-            }
-        })
-        .unwrap_or_else(|| std_env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-
-    let base_dir = current_file
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let raw_path = Path::new(&include_path);
-    let resolved = if raw_path.is_absolute() {
-        raw_path.to_path_buf()
-    } else {
-        base_dir.join(raw_path)
-    };
-
-    let file_path = if resolved.exists() {
-        resolved
-    } else if resolved.extension().is_none() {
-        let with_bxs = resolved.with_extension("bxs");
-        if with_bxs.exists() {
-            with_bxs
-        } else {
-            let with_bx = resolved.with_extension("bx");
-            if with_bx.exists() {
-                with_bx
-            } else {
-                return Err(format!("Include file not found: {}", resolved.display()));
-            }
-        }
-    } else {
-        return Err(format!("Include file not found: {}", resolved.display()));
-    };
-
+    let target = matchbox_vm::paths::resolve_include_for_vm(vm, &include_path)?;
+    let file_path = target.path;
     let source = fs::read_to_string(&file_path)
         .map_err(|e| format!("Failed to read include file {}: {}", file_path.display(), e))?;
+    if !target.is_template {
+        vm.write_output(&source);
+        return Ok(types::BxValue::new_null());
+    }
     let source_path = file_path.to_str().unwrap_or("<include>");
     let ast = if file_path.extension().and_then(|s| s.to_str()) == Some("bxm") {
         parser::parse_bxm(&source, Some(source_path))
