@@ -7081,6 +7081,13 @@ impl VM {
                                             Err(error) => self.throw_error(fiber_idx, &error.to_string())?,
                                         }
                                         frame_changed = true; continue 'quantum;
+                                    } else if opcode == op::VIVIFY_MEMBER {
+                                        // `variables.a.b = 1`: the scope has no `a` yet, so it gets an empty struct.
+                                        let child = BxValue::new_ptr(self.struct_new());
+                                        if let Err(error) = self.set_instance_variable(base_val, &name, child) {
+                                            vm_throw!("{}", error);
+                                        }
+                                        self.fibers[fiber_idx].stack.push(child);
                                     } else {
                                         self.fibers[fiber_idx].stack.push(BxValue::new_null());
                                     }
@@ -7134,6 +7141,14 @@ impl VM {
                                     BxValue::new_null()
                                 } else {
                                     obj.borrow().get_property(&name)
+                                };
+                                // `variables.a.b = 1`: a scope without `a` gets an empty struct there.
+                                let val = if opcode == op::VIVIFY_MEMBER && val.is_null() && !is_query && !is_meta {
+                                    let child = BxValue::new_ptr(self.struct_new());
+                                    obj.borrow_mut().set_property(&name, child);
+                                    child
+                                } else {
+                                    val
                                 };
                                 self.fibers[fiber_idx].stack.push(val);
                             }

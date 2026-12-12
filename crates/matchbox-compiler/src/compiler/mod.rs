@@ -206,6 +206,9 @@ pub struct Compiler {
     /// Distinguishes static methods and static initializer bodies from instance code.
     static_function_kind: Option<FunctionKind>,
     is_function: bool,
+    /// True while the root name of a safe chain (`?:`, `isNull()`, `?.`) is compiled: an undefined variable
+    /// reads as null there instead of raising an error.
+    safe_read: bool,
     is_component_body: bool,
 }
 
@@ -244,6 +247,7 @@ impl Compiler {
             class_has_init_map: HashMap::new(),
             static_function_kind: None,
             is_function: false,
+            safe_read: false,
             is_component_body: false,
         }
     }
@@ -2560,7 +2564,7 @@ impl Compiler {
                     let idx = self
                         .chunk
                         .add_constant(Constant::String(BoxString::new("this")));
-                    self.chunk.emit1(op::GET_PRIVATE, idx as u32, expr.line);
+                    self.chunk.emit1(if self.safe_read { op::GET_PRIVATE_SAFE } else { op::GET_PRIVATE }, idx as u32, expr.line);
                 } else if lower_name == "variables" {
                     let idx = self
                         .chunk
@@ -2575,12 +2579,13 @@ impl Compiler {
                     let idx = self
                         .chunk
                         .add_constant(Constant::String(BoxString::new(name.as_str())));
-                    self.chunk.emit1(op::GET_PRIVATE, idx as u32, expr.line);
+                    self.chunk.emit1(if self.safe_read { op::GET_PRIVATE_SAFE } else { op::GET_PRIVATE }, idx as u32, expr.line);
                 } else {
                     let idx = self
                         .chunk
                         .add_constant(Constant::String(BoxString::new(name.as_str())));
-                    self.chunk.emit1(op::GET_GLOBAL, idx as u32, expr.line);
+                    // At the top of a script an undefined variable is an error, unless the read is in a safe chain.
+                    self.chunk.emit1(if self.safe_read { op::GET_GLOBAL } else { op::GET_GLOBAL_CHECKED }, idx as u32, expr.line);
                 }
                 Ok(())
             }
@@ -2887,7 +2892,7 @@ impl Compiler {
                 Ok(())
             }
             ExpressionKind::SafeMemberAccess { base, member } => {
-                self.compile_expression(base)?;
+                self.compile_safe_chain(base)?;
                 let jmp_null_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP_IF_NULL, 0, expr.line); // if null, leave null on stack and jump over member access
                 let name_idx = self
@@ -3119,6 +3124,12 @@ impl Compiler {
                 let end = self.chunk.code.len();
                 self.chunk.code[jump_if_null] = op::JUMP_IF_NULL as u32 | (((end - jump_if_null - 1) as u32) << 8);
                 Ok(())
+            }
+            ExpressionKind::Identifier(_) => {
+                self.safe_read = true;
+                let result = self.compile_expression(expr);
+                self.safe_read = false;
+                result
             }
             _ => self.compile_expression(expr),
         }
