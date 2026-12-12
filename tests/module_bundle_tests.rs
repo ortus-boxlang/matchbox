@@ -328,3 +328,88 @@ fn modules_home_needs_a_native_target() {
     assert!(!output.status.success());
     assert!(text(&output.stderr).contains("--modules-home"), "{}", text(&output.stderr));
 }
+
+/// A module with one tag component, `<bx:shout text="..."/>`, that writes its text in capitals.
+fn write_tag_module(root: &Path, name: &str) -> PathBuf {
+    let module = root.join(name);
+    fs::create_dir_all(module.join("components")).unwrap();
+    fs::write(module.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
+    fs::write(
+        module.join("components/Shout.bx"),
+        "@AllowsBody(true)\nclass { function invoke( context, attributes, body, executionState ) { writeOutput( '<' & uCase( attributes.text ) & '>' ); } }",
+    )
+    .unwrap();
+    module
+}
+
+/// An app that writes a `.bxm` template at run time (the way a view renderer does) and includes it by a
+/// path that is only known then, then does more work after the include returns.
+const RUNTIME_TEMPLATE_APP: &str = r#"
+    folder = getTempDirectory() & "matchbox-include-" & createUUID();
+    directoryCreate( folder );
+    fileWrite( folder & "/page.bxm", '<bx:shout text="one"/>-<bx:shout text="two"/>' );
+    target = folder & "/page.bxm";
+    include target;
+    println( "" );
+    println( "after=" & uCase( "still running" ) );
+    directoryDelete( folder, true );
+"#;
+
+#[test]
+fn a_native_app_includes_a_template_that_uses_module_tags_from_a_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let module = write_tag_module(&dir.path().join("src"), "tags");
+    success(&build_module(dir.path(), &module, &home.join("tags.bxb"), &[]));
+    let app = build_app(dir.path(), RUNTIME_TEMPLATE_APP, &home, &[]);
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    let out = text(&output.stdout);
+    assert!(out.contains("<ONE>-<TWO>"), "{out}");
+    assert!(out.contains("after=STILL RUNNING"), "{out}");
+}
+
+#[test]
+fn run_from_source_and_native_include_the_same_template_the_same_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = write_tag_module(&dir.path().join("src"), "tags");
+    fs::write(dir.path().join("app.bxs"), RUNTIME_TEMPLATE_APP).unwrap();
+    let output = matchbox(dir.path(), &["--module", module.to_str().unwrap(), "app.bxs"]);
+    success(&output);
+    let out = text(&output.stdout);
+    assert!(out.contains("<ONE>-<TWO>") && out.contains("after=STILL RUNNING"), "{out}");
+}
+
+#[test]
+fn a_native_app_includes_a_template_from_its_packed_resources() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let module = write_tag_module(&dir.path().join("src"), "tags");
+    success(&build_module(dir.path(), &module, &home.join("tags.bxb"), &[]));
+    fs::create_dir_all(dir.path().join("resources/views")).unwrap();
+    fs::write(dir.path().join("resources/views/main.bxm"), r#"<bx:shout text="packed"/>"#).unwrap();
+    let script = r#"
+        name = "views/main.bxm";
+        include name;
+        println( "" );
+    "#;
+    let app = build_app(dir.path(), script, &home, &["--resources", dir.path().join("resources").to_str().unwrap()]);
+    // the resources folder is gone: the binary serves the template itself
+    fs::remove_dir_all(dir.path().join("resources")).unwrap();
+    let output = run_app(dir.path(), &app);
+    success(&output);
+    assert!(text(&output.stdout).contains("<PACKED>"), "{}", text(&output.stdout));
+}
+
+#[test]
+fn a_native_app_reports_an_include_that_cannot_be_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let app = build_app(dir.path(), "name = 'nowhere/missing.bxm'; include name;", &home, &[]);
+    let output = run_app(dir.path(), &app);
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("Include file not found"), "{}", text(&output.stderr));
+}
