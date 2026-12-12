@@ -109,6 +109,31 @@ pub trait Service {
     fn on_shutdown(&mut self, _vm: &mut dyn BxVM, _force: bool) -> Result<(), String> {
         Ok(())
     }
+
+    /// Whether the service shuts down before the others, which then shut down in the reverse of their
+    /// start order. BoxLang ends its applications first.
+    fn shuts_down_first(&self) -> bool {
+        false
+    }
+}
+
+/// The application service: ends the applications that are still running when the runtime goes down,
+/// as BoxLang's `ApplicationService.onShutdown` does, so their `onApplicationEnd` side (their caches)
+/// runs even when the program did not end them.
+struct ApplicationService;
+
+impl Service for ApplicationService {
+    fn name(&self) -> &'static str {
+        "application"
+    }
+
+    fn on_shutdown(&mut self, vm: &mut dyn BxVM, _force: bool) -> Result<(), String> {
+        crate::bifs::cache::end_running_applications(vm)
+    }
+
+    fn shuts_down_first(&self) -> bool {
+        true
+    }
 }
 
 /// The cache service: reads the `caches` setting, and announces its end when the runtime ends.
@@ -165,6 +190,75 @@ fn load_scheduler_code(vm: &mut dyn BxVM) -> Option<Result<(), String>> {
     Some(vm.interpret_chunk(chunk).map(|_| ()))
 }
 
+/// The script functions the services call. A host compiles (or a native binary carries) the prelude code
+/// these need, and nothing else of the prelude.
+pub const SCRIPT_ROOTS: [&str; 3] = ["__bxSchedulerBoot", "__bxSchedulerShutdownAll", "__bxClusterProbe"];
+
+thread_local! {
+    /// Whether the services' script code is loaded into this thread's VM.
+    static CODE_LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Loads the services' script code once. `None` when the host cannot provide it.
+fn ensure_script_code(vm: &mut dyn BxVM) -> Option<Result<(), String>> {
+    if CODE_LOADED.with(|c| c.get()) {
+        return Some(Ok(()));
+    }
+    let loaded = load_scheduler_code(vm)?;
+    if loaded.is_ok() {
+        CODE_LOADED.with(|c| c.set(true));
+    }
+    Some(loaded)
+}
+
+/// Registers what runs when the program ends while task fibers still run (the VM would wait for them
+/// forever): the cluster node leaves and the schedulers the service started shut down.
+fn register_end_hook(vm: &mut dyn BxVM) {
+    vm.set_main_end_hook(|vm| {
+        crate::bifs::scheduler::set_cluster_service_up(false);
+        let _ = shutdown_booted_schedulers(vm, false);
+    });
+}
+
+/// The cluster service: with `cluster.enabled` it proves the coordination cache at startup, failing loudly
+/// as BoxLang's does, and keeps the node in the cluster from startup to shutdown. The node record is
+/// published while the service is up and withdrawn when it ends.
+struct ClusterService;
+
+impl Service for ClusterService {
+    fn name(&self) -> &'static str {
+        "cluster"
+    }
+
+    fn on_startup(&mut self, vm: &mut dyn BxVM) -> Result<(), String> {
+        let Some((node, name, cache, mode, key)) = crate::bifs::scheduler::cluster_service_info() else {
+            return Ok(());
+        };
+        crate::bifs::scheduler::log_line(
+            "information",
+            &format!("+ Cluster service [cluster] starting as node [{node}] in cluster [{name}], cache [{cache}], mode [{mode}]"),
+        );
+        match ensure_script_code(vm) {
+            Some(loaded) => loaded?,
+            None => return Ok(()),
+        }
+        // Fail at startup, not on the first claim: the cache has to exist and work.
+        let function = vm.get_global_value("__bxClusterProbe").ok_or("__bxClusterProbe is not loaded")?;
+        let chunk = vm.current_chunk().unwrap_or_default();
+        let args = vec![BxValue::new_ptr(vm.string_new(cache)), BxValue::new_ptr(vm.string_new(key))];
+        vm.call_function_by_value(&function, args, chunk)?;
+        crate::bifs::scheduler::set_cluster_service_up(true);
+        register_end_hook(vm);
+        Ok(())
+    }
+
+    fn on_shutdown(&mut self, _vm: &mut dyn BxVM, _force: bool) -> Result<(), String> {
+        // The node loop withdraws the record when it sees the service is down.
+        crate::bifs::scheduler::set_cluster_service_up(false);
+        Ok(())
+    }
+}
+
 /// The scheduler service: reads the `scheduler`, `cluster` and `security` settings, starts the
 /// scheduler classes of `scheduler.schedulers` and the persisted tasks when the runtime starts, and
 /// shuts the schedulers down when it ends.
@@ -202,15 +296,13 @@ impl Service for SchedulerService {
         if !crate::bifs::scheduler::has_startup_work_or_watch() {
             return Ok(());
         }
-        match load_scheduler_code(vm) {
+        match ensure_script_code(vm) {
             Some(loaded) => loaded?,
             None => return Ok(()),
         }
         crate::bifs::scheduler::set_ended(false);
         BOOTED.with(|b| b.set(true));
-        vm.set_main_end_hook(|vm| {
-            let _ = shutdown_booted_schedulers(vm, false);
-        });
+        register_end_hook(vm);
         call_global(vm, "__bxSchedulerBoot", Vec::new())
     }
 
@@ -243,9 +335,13 @@ impl Default for Runtime {
 }
 
 impl Runtime {
-    /// A runtime with the core services: cache, then scheduler.
+    /// A runtime with the core services, in BoxLang's start order: application, cache, cluster, scheduler.
     pub fn new() -> Self {
-        Self { services: vec![Box::new(CacheService), Box::new(SchedulerService)], started: false, config: None }
+        Self {
+            services: vec![Box::new(ApplicationService), Box::new(CacheService), Box::new(ClusterService), Box::new(SchedulerService)],
+            started: false,
+            config: None,
+        }
     }
 
     /// The names of the services, in start order.
@@ -300,7 +396,13 @@ impl Runtime {
         }
         self.started = false;
         let mut first = None;
-        for service in self.services.iter_mut().rev() {
+        // The services that shut down first (applications), then the others in the reverse of their start order.
+        let order: Vec<usize> = (0..self.services.len())
+            .filter(|&i| self.services[i].shuts_down_first())
+            .chain((0..self.services.len()).rev().filter(|&i| !self.services[i].shuts_down_first()))
+            .collect();
+        for index in order {
+            let service = &mut self.services[index];
             if let Err(e) = service.on_shutdown(vm, force) {
                 first.get_or_insert(format!("{} service: {e}", service.name()));
             }
@@ -383,10 +485,10 @@ mod tests {
         }
     }
 
-    /// The core services are the cache, then the scheduler.
+    /// The core services start in BoxLang's order: application, cache, cluster, scheduler.
     #[test]
     fn the_core_services_start_in_boxlangs_order() {
-        assert_eq!(Runtime::new().service_names(), vec!["cache", "scheduler"]);
+        assert_eq!(Runtime::new().service_names(), vec!["application", "cache", "cluster", "scheduler"]);
     }
 
     /// Services configure and start in order, and shut down in the reverse order, every one even when one fails.

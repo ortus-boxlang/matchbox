@@ -331,6 +331,7 @@ script_test!(vm_null_concat, "vm_null_concat.bxs");
 script_test!(vm_scheduler_object_task, "vm_scheduler_object_task.bxs");
 script_test!(vm_scheduler_class, "vm_scheduler_class.bxs");
 script_test!(vm_scheduler_drain, "vm_scheduler_drain.bxs");
+script_test!(vm_scheduler_interrupt, "vm_scheduler_interrupt.bxs");
 #[cfg(feature = "qoq")]
 script_test!(vm_qoq_query_execute, "vm_qoq_query_execute.bxs");
 #[cfg(feature = "qoq")]
@@ -425,6 +426,60 @@ fn tui_canvas() {
         false,
     ) {
         panic!("Script test 'tui_canvas.bxs' failed: {}", e);
+    }
+}
+#[test]
+#[cfg(feature = "bif-tui")]
+fn tui_image_decode() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("scripts")
+        .join("tui_image_decode.bxs");
+
+    if let Err(e) = process_file(
+        &path,
+        false,
+        None,
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        &[],
+        false,
+        None,
+        false,
+        false,
+        false,
+    ) {
+        panic!("Script test 'tui_image_decode.bxs' failed: {}", e);
+    }
+}
+#[test]
+#[cfg(feature = "bif-tui")]
+fn tui_raw() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("scripts")
+        .join("tui_raw.bxs");
+
+    if let Err(e) = process_file(
+        &path,
+        false,
+        None,
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        &[],
+        false,
+        None,
+        false,
+        false,
+        false,
+    ) {
+        panic!("Script test 'tui_raw.bxs' failed: {}", e);
     }
 }
 #[test]
@@ -1115,6 +1170,8 @@ fn test_native_fusion_compilation_ignores_outer_cargo_target_dir() {
         .env("MATCHBOX_FUSION_CHILD", "1")
         .env("MATCHBOX_FUSION_OUTPUT_PATH", &output_path)
         .env("CARGO_TARGET_DIR", &cargo_target_dir)
+        // This test is about the build's own folder, not the shared one CI sets.
+        .env_remove("MATCHBOX_FUSION_TARGET_DIR")
         .status()
         .unwrap();
 

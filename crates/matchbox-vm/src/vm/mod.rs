@@ -474,6 +474,11 @@ pub struct BxFiber {
     pub finished: bool,
     pub priority: u8,
     pub root_stack: Vec<BxValue>,
+    /// An interruption waiting for the fiber: the message of the exception it raises when it next resumes
+    /// from a wait, as a Java thread's `interrupt()` raises `InterruptedException` in a sleep.
+    pub interrupt: Option<String>,
+    /// Whether the fiber waits (or is about to) with an interruption pending, so it raises it when it resumes.
+    pub interrupt_armed: bool,
 }
 
 #[cfg(feature = "debugger")]
@@ -845,10 +850,31 @@ impl BxVM for VM {
 
     fn sleep(&mut self, ms: u64) {
         if let Some(idx) = self.current_fiber_idx {
-            let until = Instant::now() + Duration::from_millis(ms);
-            self.fibers[idx].wait_until = Some(until);
+            if self.fibers[idx].interrupt.is_some() {
+                // Interrupted before it slept: it does not wait, and raises the interruption when it resumes.
+                self.fibers[idx].interrupt_armed = true;
+                self.fibers[idx].wait_until = Some(Instant::now());
+            } else {
+                let until = Instant::now() + Duration::from_millis(ms);
+                self.fibers[idx].wait_until = Some(until);
+            }
             self.fibers[idx].yield_requested = true;
         }
+    }
+
+    fn current_fiber_handle(&self) -> Option<usize> {
+        self.current_fiber_idx.map(|idx| self.fibers[idx].future_id)
+    }
+
+    fn interrupt_fiber(&mut self, handle: usize, message: &str) -> bool {
+        let Some(fiber) = self.fibers.iter_mut().find(|f| f.future_id == handle && !f.finished) else { return false };
+        fiber.interrupt = Some(message.to_string());
+        // A fiber that waits now wakes and raises it; one that is running raises it at its next wait.
+        if fiber.wait_until.is_some() {
+            fiber.wait_until = Some(Instant::now());
+            fiber.interrupt_armed = true;
+        }
+        true
     }
 
     fn get_root_shape(&self) -> u32 {
@@ -1469,6 +1495,7 @@ impl BxVM for VM {
             properties: Vec::new(),
             case_sensitive: false,
             ordered: false,
+            empty_missing: false,
         }))
     }
 
@@ -1488,6 +1515,12 @@ impl BxVM for VM {
 
     fn struct_is_case_sensitive(&self, id: usize) -> bool {
         matches!(self.heap.get_opt(id), Some(GcObject::Struct(structure)) if structure.case_sensitive)
+    }
+
+    fn struct_set_empty_missing(&mut self, id: usize) {
+        if let GcObject::Struct(structure) = self.heap.get_mut(id) {
+            structure.empty_missing = true;
+        }
     }
 
     fn struct_is_ordered(&self, id: usize) -> bool {
@@ -2518,6 +2551,8 @@ impl VM {
             finished: false,
             priority,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.fibers.push(fiber);
@@ -2649,6 +2684,16 @@ impl VM {
         }
     }
 
+    /// BoxLang's error for reading a key a struct does not have: the key and the first twenty keys it does have, in
+    /// the order the struct lists them, with a count of the rest.
+    fn missing_key_message(&self, id: usize, key: &str) -> String {
+        const LIMIT: usize = 20;
+        let keys = BxVM::struct_key_array(self, id);
+        let shown = keys.iter().take(LIMIT).cloned().collect::<Vec<_>>().join(", ");
+        let rest = if keys.len() > LIMIT { format!(" ... +{} more", keys.len() - LIMIT) } else { String::new() };
+        format!("The key [{}] was not found in the struct. Valid keys are ([{}]{})", key, shown, rest)
+    }
+
     /// `keys` (in insertion order) in the order BoxLang lists the keys of a struct that is not `ordered`; see
     /// [`crate::struct_order`].
     fn listed_like_boxlang(keys: Vec<String>) -> Vec<String> {
@@ -2682,7 +2727,29 @@ impl VM {
         }
         BxValue::new_ptr(self.heap.alloc(GcObject::Struct(BxStruct {
             final_keys: None, shape_id, properties, case_sensitive: false, ordered: false,
+            empty_missing: false,
         })))
+    }
+
+    /// The number an arithmetic operator reads from `val`: a number, text that is a number, or null as 0, as in BoxLang.
+    fn arithmetic_value(&self, val: BxValue) -> Option<f64> {
+        Self::arithmetic_value_in(&self.heap, val)
+    }
+
+    /// [`Self::arithmetic_value`] on a heap alone, for the places that hold a borrow of the fiber.
+    fn arithmetic_value_in(heap: &Heap, val: BxValue) -> Option<f64> {
+        if val.is_null() {
+            Some(0.0)
+        } else {
+            Self::numeric_value_in(heap, val)
+        }
+    }
+
+    /// The error for an arithmetic operator given something that is not a number: `Can't cast [abc] to a Number.`,
+    /// naming the first operand that is not one.
+    fn operand_cast_error(&self, a: BxValue, b: BxValue) -> String {
+        let culprit = if self.arithmetic_value(a).is_none() { a } else { b };
+        format!("Can't cast [{}] to a Number.", self.to_string(culprit))
     }
 
     fn numeric_value(&self, val: BxValue) -> Option<f64> {
@@ -3154,6 +3221,7 @@ impl VM {
             properties: Vec::new(),
             case_sensitive: false,
             ordered: false,
+            empty_missing: false,
         };
 
         let os_name = if cfg!(target_os = "espidf") {
@@ -3205,6 +3273,7 @@ impl VM {
             properties: Vec::new(),
             case_sensitive: false,
             ordered: false,
+            empty_missing: false,
         };
         let os_key_idx = self.interner.intern("os");
         server_struct.shape_id = self.shapes.transition(server_struct.shape_id, os_key_idx);
@@ -3620,20 +3689,49 @@ impl VM {
                     "stringsort" => Some("stringsort".to_string()),
                      _ => None,
                  },
+                 GcObject::Array(_) if crate::bifs::set::is_set(id) && matches!(name.as_str(), "add" | "remove" | "addall" | "removeall" | "retainall") => match name.as_str() {
+                     // A set shares the array's storage but keeps its own operations.
+                     "add" => Some("arrayappend".to_string()),
+                     "remove" => Some("boxsetremove".to_string()),
+                     "addall" => Some("boxsetaddall".to_string()),
+                     "removeall" => Some("boxsetremoveall".to_string()),
+                     _ => Some("boxsetretainall".to_string()),
+                 },
                  GcObject::Array(_) => match name.as_str() {
                      "len" | "length" | "count" | "size" => Some("len".to_string()),
+                     // The methods of BoxLang's Array class that are not BIFs.
+                     "getboxtypename" => Some("__bxarraytypename".to_string()),
+                     "get" => Some("__bxarrayget".to_string()),
+                     "getat" => Some("__bxarraygetat".to_string()),
+                     "indexof" => Some("__bxarrayindexof".to_string()),
+                     "lastindexof" => Some("__bxarraylastindexof".to_string()),
+                     "getfirst" => Some("arrayfirst".to_string()),
+                     "getlast" => Some("arraylast".to_string()),
+                     "addfirst" => Some("__bxarrayaddfirst".to_string()),
+                     "addlast" => Some("__bxarrayaddlast".to_string()),
+                     "findindex" => Some("arrayfind".to_string()),
+                     "containsall" => Some("__bxarraycontainsall".to_string()),
                      "append" => Some("arrayappendmember".to_string()),
-                     "add" => Some("arrayappend".to_string()),
+                     "add" => Some("__bxarrayadd".to_string()),
+ "removeat" => Some("__bxarrayremoveat".to_string()),
+ "removefirst" => Some("__bxarrayremovefirst".to_string()),
+ "removelast" => Some("__bxarrayremovelast".to_string()),
+ "removeduplicates" => Some("__bxarrayremoveduplicates".to_string()),
+ "reversed" => Some("__bxarrayreversed".to_string()),
+ "removeif" => Some("__bxarrayremoveif".to_string()),
+ "sublist" => Some("__bxarraysublist".to_string()),
+ "setat" => Some("__bxarraysetat".to_string()),
                      "xmlgetnodetype" | "getnodetype" => Some("xmlgetnodetype".to_string()),
                      "avg" => Some("arrayavg".to_string()),
                      "chunk" => Some("arraychunk".to_string()),
                        "contains" => Some("arraycontains".to_string()),
                        "has" => Some("boxsetcontains".to_string()),
-                       "remove" | "delete" => Some("boxsetremove".to_string()),
+                       "remove" => Some("__bxarrayremove".to_string()),
+ "delete" => Some("boxsetremove".to_string()),
                        "clear" => Some("boxsetclear".to_string()),
-                       "addall" => Some("boxsetaddall".to_string()),
-                       "removeall" => Some("boxsetremoveall".to_string()),
-                       "retainall" => Some("boxsetretainall".to_string()),
+                       "addall" => Some("__bxarrayaddall".to_string()),
+                       "removeall" => Some("__bxarrayremoveall".to_string()),
+                       "retainall" => Some("__bxarrayretainall".to_string()),
                        "isempty" => Some("boxsetisempty".to_string()),
                       "containsnocase" => Some("arraycontainsnocase".to_string()),
                       "deletenocase" => Some("arraydeletenocase".to_string()),
@@ -3738,6 +3836,29 @@ impl VM {
                     "sort" => Some("structsort".to_string()),
                     "update" => Some("structupdate".to_string()),
                     "valuearray" => Some("structvaluearray".to_string()),
+                    // The methods of BoxLang's Struct class.
+                    "get" | "getraw" => Some("__bxstructget".to_string()),
+                    "getordefault" => Some("__bxstructgetordefault".to_string()),
+                    "put" => Some("__bxstructput".to_string()),
+                    "putifabsent" => Some("__bxstructputifabsent".to_string()),
+                    "tryputifabsent" => Some("__bxstructtryputifabsent".to_string()),
+                    "putall" | "addall" => Some("__bxstructputall".to_string()),
+                    "remove" => Some("__bxstructremove".to_string()),
+                    "containskey" => Some("structkeyexists".to_string()),
+                    "containsvalue" => Some("__bxstructcontainsvalue".to_string()),
+                    "size" => Some("structcount".to_string()),
+                    "values" => Some("structvaluearray".to_string()),
+                    "getkeys" | "getkeysasstrings" => Some("structkeyarray".to_string()),
+                    "gettype" => Some("__bxstructgettype".to_string()),
+                    "getboxtypename" => Some("__bxstructtypename".to_string()),
+                    "issoftreferenced" => Some("__bxstructissoftreferenced".to_string()),
+                    "getasstring" => Some("__bxstructgetasstring".to_string()),
+                    "getasnumber" => Some("__bxstructgetasnumber".to_string()),
+                    "getasboolean" => Some("__bxstructgetasboolean".to_string()),
+                    "getasarray" => Some("__bxstructgetasarray".to_string()),
+                    "getasstruct" => Some("__bxstructgetasstruct".to_string()),
+                    "getasquery" => Some("__bxstructgetasquery".to_string()),
+                    "getasdatetime" => Some("__bxstructgetasdatetime".to_string()),
                     _ => None,
                 },
                 GcObject::Future(_) => match name.as_str() {
@@ -3945,6 +4066,8 @@ impl VM {
             finished: false,
             priority: 0,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.main_future = Some(future_id);
@@ -4010,6 +4133,8 @@ impl VM {
             finished: false,
             priority: 0,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.fibers.push(fiber);
@@ -4177,6 +4302,8 @@ impl VM {
             finished: false,
             priority: 0,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.fibers.push(fiber);
@@ -4417,6 +4544,8 @@ impl VM {
             finished: false,
             priority,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
 
         self.fibers.push(fiber);
@@ -4712,6 +4841,14 @@ impl VM {
         fiber_idx: usize,
         timeslice_end: Option<Instant>,
     ) -> Result<Option<BxValue>> {
+        // An interrupted fiber raises its interruption where it waited, so its `catch` and `finally` run.
+        if self.fibers[fiber_idx].interrupt_armed {
+            self.fibers[fiber_idx].interrupt_armed = false;
+            if let Some(message) = self.fibers[fiber_idx].interrupt.take() {
+                self.fibers[fiber_idx].wait_until = None;
+                self.throw_error(fiber_idx, &message)?;
+            }
+        }
         // Host-driven synchronous callbacks must honor sleep just like the main scheduler.
         if let Some(until) = self.fibers[fiber_idx].wait_until.take() {
             wait_until_instant(until);
@@ -4968,9 +5105,12 @@ impl VM {
                         fiber.set_local_value(slot as usize, BxValue::new_number(val.as_number() + 1.0), &mut self.heap, &mut self.shapes, &mut self.interner);
                     } else if val.is_int() {
                         fiber.set_local_value(slot as usize, BxValue::new_integer(i64::from(val.as_int()) + 1), &mut self.heap, &mut self.shapes, &mut self.interner);
+                    } else if let Some(number) = Self::numeric_value_in(&self.heap, val) {
+                        fiber.set_local_value(slot as usize, BxValue::new_number(number + 1.0), &mut self.heap, &mut self.shapes, &mut self.interner);
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Increment operand must be a number")?;
+                        let message = self.operand_cast_error(val, val);
+                        self.throw_error(fiber_idx, &message)?;
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5535,14 +5675,15 @@ impl VM {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                     } else if let (Some(na), Some(nb)) =
-                        (Self::numeric_value_in(&self.heap, a), Self::numeric_value_in(&self.heap, b))
+                        (Self::arithmetic_value_in(&self.heap, a), Self::arithmetic_value_in(&self.heap, b))
                     {
                         fiber.stack.push(BxValue::new_number(na + nb));
                     } else {
-                        let a_s = self.to_box_string(a);
-                        let b_s = self.to_box_string(b);
-                        let res_id = self.heap.alloc(GcObject::String(a_s.concat(&b_s)));
-                        self.fibers[fiber_idx].stack.push(BxValue::new_ptr(res_id));
+                        flush_ip!();
+                        let message = self.operand_cast_error(a, b);
+                        self.throw_error(fiber_idx, &message)?;
+                        frame_changed = true;
+                        continue 'quantum;
                     }
                 }
                 op::SUBTRACT => {
@@ -5571,14 +5712,14 @@ impl VM {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                     } else if let (Some(na), Some(nb)) =
-                        (self.numeric_value(a), self.numeric_value(b))
+                        (self.arithmetic_value(a), self.arithmetic_value(b))
                     {
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_number(na - nb));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5621,13 +5762,13 @@ impl VM {
                     if let Some(values) = array_intersection {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
-                    } else if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    } else if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_number(na * nb));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5648,7 +5789,7 @@ impl VM {
                 op::DIVIDE => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(b_n)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(b_n)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         if b_n == 0.0 {
                             flush_ip!();
                             self.throw_error(fiber_idx, "You cannot divide by zero.")?;
@@ -5661,7 +5802,7 @@ impl VM {
                         }
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5669,15 +5810,15 @@ impl VM {
                 op::DIV_FLOAT => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    let Some(na) = self.numeric_value(a) else {
+                    let Some(na) = self.arithmetic_value(a) else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     };
-                    let Some(nb) = self.numeric_value(b) else {
+                    let Some(nb) = self.arithmetic_value(b) else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     };
@@ -5695,7 +5836,7 @@ impl VM {
                 op::INTEGER_DIVIDE => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let left = na.floor();
                         let right = nb.floor();
                         if right == 0.0 {
@@ -5709,7 +5850,7 @@ impl VM {
                             .push(BxValue::new_number((left / right).trunc()));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5717,7 +5858,7 @@ impl VM {
                 op::MODULO => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(b_n)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(b_n)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         if b_n == 0.0 {
                             flush_ip!();
                             self.throw_error(fiber_idx, "You cannot divide by zero.")?;
@@ -5730,7 +5871,7 @@ impl VM {
                         }
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers for modulo.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -5738,7 +5879,7 @@ impl VM {
                 op::BIT_OR => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let result = (na as i32) | (nb as i32);
                         self.fibers[fiber_idx]
                             .stack
@@ -5756,7 +5897,7 @@ impl VM {
                 op::BIT_AND => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let result = (na as i32) & (nb as i32);
                         self.fibers[fiber_idx]
                             .stack
@@ -5774,7 +5915,7 @@ impl VM {
                 op::BIT_XOR => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let result = (na as i32) ^ (nb as i32);
                         self.fibers[fiber_idx]
                             .stack
@@ -5806,7 +5947,7 @@ impl VM {
                 op::BIT_SHL => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let shift = (nb as i32 as u32) & 31;
                         let result = (na as i32 as u32).wrapping_shl(shift) as i32;
                         self.fibers[fiber_idx]
@@ -5825,7 +5966,7 @@ impl VM {
                 op::BIT_SHR => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let shift = (nb as i32 as u32) & 31;
                         let result = (na as i32) >> shift;
                         self.fibers[fiber_idx]
@@ -5844,7 +5985,7 @@ impl VM {
                 op::BIT_USHR => {
                     let b = self.fibers[fiber_idx].stack.pop().unwrap();
                     let a = self.fibers[fiber_idx].stack.pop().unwrap();
-                    if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
                         let shift = (nb as i32 as u32) & 31;
                         let result = (na as i32 as u32) >> shift;
                         self.fibers[fiber_idx]
@@ -5893,13 +6034,20 @@ impl VM {
                     if let Some(values) = array_symmetric_difference {
                         let id = self.heap.alloc(GcObject::Array(values));
                         self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
-                    } else if let (Some(na), Some(nb)) = (self.numeric_value(a), self.numeric_value(b)) {
+                    } else if let (Some(na), Some(nb)) = (self.arithmetic_value(a), self.arithmetic_value(b)) {
+                        // Zero to a negative power divides by zero, which BoxLang reports instead of returning infinity.
+                        if na == 0.0 && nb < 0.0 {
+                            flush_ip!();
+                            self.throw_error(fiber_idx, "Division by zero")?;
+                            frame_changed = true;
+                            continue 'quantum;
+                        }
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_number(na.powf(nb)));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Operands must be two numbers for power.")?;
+                        { let message = self.operand_cast_error(a, b); self.throw_error(fiber_idx, &message)?; }
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -6293,9 +6441,12 @@ impl VM {
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_integer(i64::from(val.as_int()) + 1));
+                    } else if let Some(number) = self.numeric_value(val) {
+                        self.fibers[fiber_idx].stack.push(BxValue::new_number(number + 1.0));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Increment operand must be a number")?;
+                        let message = self.operand_cast_error(val, val);
+                        self.throw_error(fiber_idx, &message)?;
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -6310,9 +6461,12 @@ impl VM {
                         self.fibers[fiber_idx]
                             .stack
                             .push(BxValue::new_integer(i64::from(val.as_int()) - 1));
+                    } else if let Some(number) = self.numeric_value(val) {
+                        self.fibers[fiber_idx].stack.push(BxValue::new_number(number - 1.0));
                     } else {
                         flush_ip!();
-                        self.throw_error(fiber_idx, "Decrement operand must be a number")?;
+                        let message = self.operand_cast_error(val, val);
+                        self.throw_error(fiber_idx, &message)?;
                         frame_changed = true;
                         continue 'quantum;
                     }
@@ -6348,6 +6502,13 @@ impl VM {
                     }
                     let id = self.heap.alloc(GcObject::Array(result));
                     self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
+                }
+                op::MARK_ORDERED => {
+                    if let Some(id) = self.fibers[fiber_idx].stack.last().and_then(|value| value.as_gc_id()) {
+                        if let GcObject::Struct(structure) = self.heap.get_mut(id) {
+                            structure.ordered = true;
+                        }
+                    }
                 }
                 op::STRUCT_SPREAD => {
                     let count = op0;
@@ -6389,6 +6550,7 @@ impl VM {
                         properties: props,
                         case_sensitive: false,
                         ordered: false,
+            empty_missing: false,
                     }));
                     self.fibers[fiber_idx].stack.push(BxValue::new_ptr(id));
                 }
@@ -6406,7 +6568,7 @@ impl VM {
                     let value = self.literal_struct(&kv_pairs);
                     self.fibers[fiber_idx].stack.push(value);
                 }
-                op::INDEX | op::SAFE_INDEX | op::INDEX_REF | op::INDEX_COLUMN => {
+                op::INDEX | op::SAFE_INDEX | op::INDEX_REF | op::INDEX_COLUMN | op::VIVIFY_INDEX => {
                     let index_val = self.fibers[fiber_idx].stack.pop().unwrap();
                     let base_val = self.fibers[fiber_idx].stack.pop().unwrap();
                     if self.class_reference_target(base_val).is_some() {
@@ -6491,6 +6653,19 @@ impl VM {
                                 let mut value = self.struct_get(id, &key_str);
                                 if value.is_null() && VM::is_bx_meta_name(&key_str) {
                                     value = self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null);
+                                } else if value.is_null() && matches!(self.heap.get(id), GcObject::Struct(record) if record.empty_missing) && !self.struct_key_exists(id, &key_str) {
+                                    value = BxValue::new_ptr(self.heap.alloc(GcObject::String(BoxString::new(""))));
+                                } else if value.is_null() && opcode == op::VIVIFY_INDEX {
+                                    let child = self.struct_new();
+                                    self.struct_set(id, &key_str, BxValue::new_ptr(child));
+                                    value = BxValue::new_ptr(child);
+                                } else if value.is_null() && opcode != op::SAFE_INDEX && !self.struct_key_exists(id, &key_str) {
+                                    // As in BoxLang, reading a key the struct does not have is an error.
+                                    let message = self.missing_key_message(id, &key_str);
+                                    flush_ip!();
+                                    self.throw_error(fiber_idx, &message)?;
+                                    frame_changed = true;
+                                    continue 'quantum;
                                 }
                                 self.fibers[fiber_idx].stack.push(value);
                             }
@@ -6507,7 +6682,7 @@ impl VM {
                                 // `q[ "col" ]`: the current row's cell, or the column for `q[ "col" ][ n ]`.
                                 let name = self.to_string(index_val);
                                 match self.query_column_value(id, &name, match opcode {
-                                    op::INDEX_REF => ColumnRead::Reference,
+                                    op::INDEX_REF | op::VIVIFY_INDEX => ColumnRead::Reference,
                                     op::INDEX_COLUMN => ColumnRead::Array,
                                     _ => ColumnRead::Cell,
                                 }) {
@@ -6577,8 +6752,11 @@ impl VM {
                             }
                             frame_changed = true; continue 'quantum;
                         }
-                        let key_id = if !index_val.is_number() && !index_val.is_int() {
-                            Some(self.struct_key_id(id, index_string.as_deref().expect("Indexed property requires a name")))
+                        // A number is a key too when the target is a struct (`a.b[ 1 ] = 1` on a struct), as in BoxLang.
+                        let numeric_key_ok = matches!(self.heap.get(id), GcObject::Struct(_) | GcObject::Instance(_));
+                        let index_text = index_string.clone().unwrap_or_else(|| self.to_string(index_val));
+                        let key_id = if (!index_val.is_number() && !index_val.is_int()) || numeric_key_ok {
+                            Some(self.struct_key_id(id, &index_text))
                         } else {
                             None
                         };
@@ -6654,7 +6832,7 @@ impl VM {
                                     let spelling = if s.case_sensitive {
                                         key_id
                                     } else {
-                                        self.interner.intern_case_sensitive(index_string.as_deref().expect("Indexed property requires a name"))
+                                        self.interner.intern_case_sensitive(&index_text)
                                     };
                                     s.shape_id = self.shapes.transition_named(s.shape_id, key_id, spelling);
                                     s.properties.push(val);
@@ -6708,8 +6886,8 @@ impl VM {
                         continue 'quantum;
                     }
                 }
-                op::MEMBER | op::MEMBER_REF => {
-                    let want_ref = opcode == op::MEMBER_REF;
+                op::MEMBER | op::MEMBER_REF | op::MEMBER_SAFE | op::VIVIFY_MEMBER => {
+                    let want_ref = opcode == op::MEMBER_REF || opcode == op::VIVIFY_MEMBER;
                     let idx = op0;
                     let base = *self.fibers[fiber_idx].stack.last().unwrap();
                     if let Some(value) = self.cached_member_value(fiber_idx, ip_at_start, base) {
@@ -6829,8 +7007,23 @@ impl VM {
                                 } else if VM::is_bx_meta_name(self.interner.resolve(name_id)) {
                                     let meta = self.bx_meta_object(base_val).unwrap_or_else(BxValue::new_null);
                                     self.fibers[fiber_idx].stack.push(meta);
-                                } else {
+                                } else if opcode == op::MEMBER_SAFE {
                                     self.fibers[fiber_idx].stack.push(BxValue::new_null());
+                                } else if matches!(self.heap.get(id), GcObject::Struct(record) if record.empty_missing) {
+                                    let empty = self.heap.alloc(GcObject::String(BoxString::new("")));
+                                    self.fibers[fiber_idx].stack.push(BxValue::new_ptr(empty));
+                                } else if opcode == op::VIVIFY_MEMBER {
+                                    let name = self.interner.resolve(name_id).to_string();
+                                    let child = self.struct_new();
+                                    self.struct_set(id, &name, BxValue::new_ptr(child));
+                                    self.fibers[fiber_idx].stack.push(BxValue::new_ptr(child));
+                                } else {
+                                    // As in BoxLang, reading a key the struct does not have is an error.
+                                    let message = self.missing_key_message(id, self.interner.resolve(name_id));
+                                    flush_ip!();
+                                    self.throw_error(fiber_idx, &message)?;
+                                    frame_changed = true;
+                                    continue 'quantum;
                                 }
                             }
                             GcObject::Array(_) => {
@@ -7371,11 +7564,9 @@ impl VM {
                                     }
                                 } else {
                                     let name = self.interner.resolve(name_id).to_string();
+                                    let message = self.missing_key_message(id, &name);
                                     flush_ip!();
-                                    self.throw_error(
-                                        fiber_idx,
-                                        &format!("Member {} not found", name),
-                                    )?;
+                                    self.throw_error(fiber_idx, &message)?;
                                     frame_changed = true;
                                     continue 'quantum;
                                 }
@@ -7444,11 +7635,9 @@ impl VM {
                                     }
                                 } else {
                                     let name = self.interner.resolve(name_id).to_string();
+                                    let message = self.missing_key_message(id, &name);
                                     flush_ip!();
-                                    self.throw_error(
-                                        fiber_idx,
-                                        &format!("Member {} not found", name),
-                                    )?;
+                                    self.throw_error(fiber_idx, &message)?;
                                     frame_changed = true;
                                     continue 'quantum;
                                 }
@@ -8824,6 +9013,8 @@ impl VM {
             finished: false,
                         priority: 0,
                         root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
                     };
                     self.fibers.push(fiber);
                     let fiber_idx = self.fibers.len() - 1;
@@ -8958,6 +9149,8 @@ impl VM {
             finished: false,
             priority: 0,
             root_stack: Vec::new(),
+            interrupt: None,
+            interrupt_armed: false,
         };
         self.fibers.push(fiber);
         let fiber_idx = self.fibers.len() - 1;
@@ -10500,6 +10693,7 @@ impl VM {
                     properties: Vec::new(),
                     case_sensitive: false,
                     ordered: false,
+            empty_missing: false,
                 };
                 for (name, val) in obj {
                     let bx_val = self.json_to_bx(val);

@@ -27,6 +27,30 @@ pub struct BxQuery {
 }
 
 impl BxQuery {
+    /// Adds `count` rows whose cells are all null.
+    fn push_empty_rows(&mut self, count: usize) {
+        for column in &mut self.data {
+            column.resize(column.len() + count, SqlValue::Null);
+        }
+        self.record_count += count;
+    }
+
+    /// Adds one row whose cells are the values of the struct `struct_id` by column name; a column the struct lacks is null.
+    fn push_row_from_struct(&mut self, vm: &mut dyn BxVM, struct_id: usize) {
+        for (column_index, column) in self.columns.iter().enumerate() {
+            let value = if vm.struct_key_exists(struct_id, &column.name) {
+                let found = vm.struct_get(struct_id, &column.name);
+                bx_to_sql(vm, found)
+            } else {
+                SqlValue::Null
+            };
+            if column_index < self.data.len() {
+                self.data[column_index].push(value);
+            }
+        }
+        self.record_count += 1;
+    }
+
     pub fn new(columns: Vec<QueryColumn>) -> Self {
         let num_cols = columns.len();
         BxQuery {
@@ -213,6 +237,37 @@ impl BxNativeObject for BxQuery {
         args: &[BxValue],
     ) -> Result<BxValue, String> {
         match name.to_lowercase().as_str() {
+            // The same operations under the names of BoxLang's `Query` class.
+            "getcolumndata" | "getcolumndataasarray" => self.call_method(vm, _id, "columndata", args),
+            "getcolumnarray" => self.call_method(vm, _id, "columnarray", args),
+            "rowdata" => self.call_method(vm, _id, "getrow", args),
+            "addemptyrow" | "addrows" | "adddata" => self.call_method(vm, _id, "addrow", args),
+            "hascolumn" => self.call_method(vm, _id, "columnexists", args),
+            "hascolumns" => Ok(BxValue::new_bool(!self.columns.is_empty())),
+            "getboxtypename" => Ok(BxValue::new_ptr(vm.string_new("Query".to_string()))),
+            // `getColumnIndex` counts from 0 and answers -1 for an unknown column, `findColumn` counts
+            // from 1 and answers 0, like BoxLang's Query.
+            "getcolumnindex" | "findcolumn" => {
+                let column = args.first().map(|name| vm.to_string(*name)).unwrap_or_default();
+                let find = name.eq_ignore_ascii_case("findcolumn");
+                Ok(BxValue::new_integer(match self.col_index(&column) {
+                    Some(index) => index as i64 + i64::from(find),
+                    None => if find { 0 } else { -1 },
+                }))
+            }
+            // A copy: changing it leaves this query as it was.
+            "duplicate" | "tomodifiable" | "tounmodifiable" => {
+                let copy = BxQuery { columns: self.columns.clone(), data: self.data.clone(), record_count: self.record_count, current_row: 1 };
+                Ok(BxValue::new_ptr(vm.native_object_new(std::rc::Rc::new(std::cell::RefCell::new(copy)))))
+            }
+            // Renames the columns, in order, to the names in the array.
+            "setcolumnnames" => {
+                let names_id = args.first().and_then(|names| names.as_gc_id()).filter(|_| args.first().is_some_and(|names| vm.is_array_value(*names))).ok_or_else(|| "setColumnNames() requires an array of names".to_string())?;
+                for index in 0..self.columns.len().min(vm.array_len(names_id)) {
+                    self.columns[index].name = vm.to_string(vm.array_get(names_id, index));
+                }
+                Ok(BxValue::new_ptr(_id))
+            }
             "len" | "length" | "size" => Ok(BxValue::new_number(self.record_count as f64)),
             "toset" => {
                 let set_id = vm.array_new();
@@ -341,30 +396,35 @@ impl BxNativeObject for BxQuery {
                 Ok(BxValue::new_ptr(struct_id))
             }
             "addrow" => {
-                // args[0]: struct of {colName: value, ...}, or a number of empty rows to add
-                if args.is_empty() {
-                    return Err("addRow() requires a struct argument".to_string());
-                }
-                if args[0].is_number() || args[0].is_int() {
-                    let count = args[0].as_number().max(0.0) as usize;
-                    for column in &mut self.data {
-                        column.resize(column.len() + count, SqlValue::Null);
+                // As in BoxLang: no argument adds one empty row, a number adds that many empty rows, a struct adds a row of
+                // its values by column name, an array of values adds a row by position and an array of structs adds a row
+                // for each. The result is the number of rows the query has afterwards.
+                let rows_before = self.record_count;
+                match args.first().copied() {
+                    None => self.push_empty_rows(1),
+                    Some(value) if value.is_number() || value.is_int() => self.push_empty_rows(value.as_number().max(0.0) as usize),
+                    Some(value) => {
+                        let id = value.as_gc_id().ok_or_else(|| "addRow() argument must be a struct, an array or a number".to_string())?;
+                        if vm.is_array_value(value) {
+                            let items: Vec<BxValue> = (0..vm.array_len(id)).map(|index| vm.array_get(id, index)).collect();
+                            if !items.is_empty() && items.iter().all(|item| vm.is_struct_value(*item)) {
+                                for item in items {
+                                    self.push_row_from_struct(vm, item.as_gc_id().unwrap());
+                                }
+                            } else {
+                                let values: Vec<SqlValue> = items.into_iter().map(|item| bx_to_sql(vm, item)).collect();
+                                for (column_index, column) in self.data.iter_mut().enumerate() {
+                                    column.push(values.get(column_index).cloned().unwrap_or(SqlValue::Null));
+                                }
+                                self.record_count += 1;
+                            }
+                        } else {
+                            self.push_row_from_struct(vm, id);
+                        }
                     }
-                    self.record_count += count;
-                    return Ok(BxValue::new_bool(true));
                 }
-                let struct_id = args[0]
-                    .as_gc_id()
-                    .ok_or_else(|| "addRow() argument must be a struct".to_string())?;
-                for (col_idx, col) in self.columns.iter().enumerate() {
-                    let bx_val = vm.struct_get(struct_id, &col.name);
-                    let sql_val = bx_to_sql(vm, bx_val);
-                    if col_idx < self.data.len() {
-                        self.data[col_idx].push(sql_val);
-                    }
-                }
-                self.record_count += 1;
-                Ok(BxValue::new_bool(true))
+                debug_assert!(self.record_count >= rows_before);
+                Ok(BxValue::new_integer(self.record_count as i64))
             }
             "clear" => {
                 for col_data in &mut self.data {
@@ -547,9 +607,19 @@ impl BxNativeObject for BxQuery {
                 Ok(BxValue::new_ptr(_id))
             }
             "addcolumn" => {
-                if args.len() < 2 {
-                    return Err("addColumn() requires at least 2 arguments: (columnName, datatype [, arrayData])".to_string());
+                if args.is_empty() {
+                    return Err("addColumn() requires a column name: (columnName [, datatype] [, arrayData])".to_string());
                 }
+                // `addColumn( name, data )` and `addColumn( name, type, data )`: a second argument that is an array is the data.
+                let (type_arg, data_arg) = match args.get(1).copied() {
+                    Some(second) if vm.is_array_value(second) => (None, Some(second)),
+                    other => (other, args.get(2).copied()),
+                };
+                let args: Vec<BxValue> = vec![
+                    args[0],
+                    type_arg.unwrap_or_else(|| BxValue::new_ptr(vm.string_new("object".to_string()))),
+                    data_arg.unwrap_or_else(BxValue::new_null),
+                ];
                 let col_name = vm.to_string(args[0]);
                 let col_type_str = vm.to_string(args[1]);
                 let col_type = parse_col_type(&col_type_str);
@@ -576,7 +646,8 @@ impl BxNativeObject for BxQuery {
                     self.record_count = default_data.len();
                 }
                 self.data.push(default_data);
-                Ok(BxValue::new_ptr(_id))
+                // As in BoxLang, the result is the position of the new column.
+                Ok(BxValue::new_integer(self.columns.len() as i64))
             }
             "append" => {
                 if args.is_empty() {

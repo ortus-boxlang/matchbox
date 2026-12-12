@@ -1,0 +1,206 @@
+name: Tests
+
+# The test suite on Linux, macOS and Windows, and the live database tests. Runs on every pull
+# request. The release workflow calls it twice: Linux, macOS and the live databases gate the
+# release; Windows runs alongside and gates nothing.
+#
+# Live databases: locally, set MATCHBOX_TEST_<ENGINE> (POSTGRESQL, MYSQL, MARIADB, MSSQL) to
+# host,port,database,user,password and run
+# cargo test -p matchbox_vm --features bif-datasource --lib live_
+
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_call:
+    inputs:
+      os:
+        description: Runners for the test suite, as a JSON array.
+        type: string
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      skip_live:
+        description: Skip the live database tests.
+        type: boolean
+        default: false
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. A call from the release workflow runs
+# under the caller's event, so it gets a group of its own and is never cancelled from here; the
+# runner list is in the group so that the release workflow's two calls do not wait on each other.
+concurrency:
+  group: tests-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}-${{ inputs.os }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      # build.rs reads Git/date and writes generated files outside OUT_DIR.
+      KACHE_BUILD_SCRIPT_CACHE: "0"
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pull requests and manual runs get all three; inputs.os is empty for them.
+        os: ${{ fromJSON(inputs.os || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        id: rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown, wasm32-wasip1, wasm32-wasip2
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          key: test
+          cache-bin: false
+          # Cache only dependencies, not workspace or incremental artifacts.
+          # On the Linux pilot Kache owns compiler artifacts instead.
+          cache-targets: ${{ matrix.os != 'ubuntu-latest' }}
+      - name: Cache Kache Store
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kache
+          key: kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('**/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('**/Cargo.lock') }}-
+            kache-v1-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
+      - name: Set Up Kache (Linux Pilot)
+        if: matrix.os == 'ubuntu-latest'
+        uses: kunobi-ninja/kache-action@b3491d5f4893a6513cb0162a72c735357f066569 # v1
+        with:
+          version: v1.0.0
+          github-cache: false
+          cache-dir: ${{ runner.temp }}/kache
+          cache-executables: true
+          max-size: 2GiB
+          pr-comment: false
+      # Windows and macOS: sccache caches every rustc call, in the GitHub cache. That includes the
+      # release builds the Native Fusion and plugin tests start in their own folders, which keep
+      # RUSTC_WRAPPER; without it each of those builds all dependencies from scratch.
+      - name: Set Up sccache (Windows, macOS)
+        if: matrix.os != 'ubuntu-latest'
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      - name: Use sccache (Windows, macOS)
+        if: matrix.os != 'ubuntu-latest'
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+      - name: Install wasm-bindgen-cli
+        shell: bash
+        run: |
+          VERSION="0.2.114"
+          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
+            URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-unknown-linux-musl.tar.gz"
+            DIR="wasm-bindgen-$VERSION-x86_64-unknown-linux-musl"
+          elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
+            # Check architecture
+            ARCH=$(uname -m)
+            if [[ "$ARCH" == "arm64" ]]; then
+              URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-aarch64-apple-darwin.tar.gz"
+              DIR="wasm-bindgen-$VERSION-aarch64-apple-darwin"
+            else
+              URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-apple-darwin.tar.gz"
+              DIR="wasm-bindgen-$VERSION-x86_64-apple-darwin"
+            fi
+          elif [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            URL="https://github.com/rustwasm/wasm-bindgen/releases/download/$VERSION/wasm-bindgen-$VERSION-x86_64-pc-windows-msvc.tar.gz"
+            DIR="wasm-bindgen-$VERSION-x86_64-pc-windows-msvc"
+          fi
+          
+          echo "Downloading wasm-bindgen from $URL"
+          curl -L "$URL" | tar -xz
+          echo "$(pwd)/$DIR" >> $GITHUB_PATH
+      - name: Setup Firefox
+        if: matrix.os == 'ubuntu-latest'
+        uses: browser-actions/setup-firefox@v1
+      - name: Install Browser Dependencies (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          # Ensure basic browser dependencies are met
+          sudo apt-get install -y libdbus-glib-1-2
+          # Use Playwright to install all system dependencies for Firefox
+          npx playwright install-deps firefox
+      - name: Build Web Runner Stub (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          mkdir -p stubs
+          cargo build --manifest-path crates/matchbox-runner/Cargo.toml --release --target wasm32-unknown-unknown --features js
+          cp target/wasm32-unknown-unknown/release/matchbox_runner.wasm stubs/runner_stub_wasm32-unknown-unknown.wasm
+          test -s stubs/runner_stub_wasm32-unknown-unknown.wasm
+      - name: Run Tests
+        env:
+          # Line numbers in backtraces without full debug info: faster compiles and links.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          # The Native Fusion tests build a release runtime from scratch. They check that it
+          # builds and runs, not its size, so skip the slow size optimizations there.
+          # Shipped binaries are built in release.yml and keep the full release profile.
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+          # The Native Fusion and plugin tests each build a release runtime. Sharing one build
+          # folder means only the first of those builds compiles the dependencies.
+          MATCHBOX_FUSION_TARGET_DIR: ${{ runner.temp }}/fusion-target
+        run: cargo test
+      - name: sccache statistics
+        if: always() && matrix.os != 'ubuntu-latest'
+        shell: bash
+        run: sccache --show-stats
+
+  live:
+    name: Live databases
+    # inputs.skip_live is empty for pull requests and manual runs, so they run it.
+    if: ${{ !inputs.skip_live }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: mbpass
+          POSTGRES_DB: mbtest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: mbpass
+          MYSQL_DATABASE: mbtest
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pmbpass" --health-interval 5s --health-timeout 5s --health-retries 30
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: mbpass
+          MARIADB_DATABASE: mbtest
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 5s --health-retries 30
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "MbPass_12345"
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P MbPass_12345 -Q 'SELECT 1'" --health-interval 10s --health-timeout 5s --health-retries 30
+    env:
+      MATCHBOX_TEST_POSTGRESQL: 127.0.0.1,5432,mbtest,postgres,mbpass
+      MATCHBOX_TEST_MYSQL: 127.0.0.1,3306,mbtest,root,mbpass
+      MATCHBOX_TEST_MARIADB: 127.0.0.1,3307,mbtest,root,mbpass
+      MATCHBOX_TEST_MSSQL: 127.0.0.1,1433,master,sa,MbPass_12345
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Live driver and JDBCStore tests
+        run: cargo test -p matchbox_vm --features bif-datasource --lib live_ -- --test-threads=1

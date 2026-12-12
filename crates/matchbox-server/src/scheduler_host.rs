@@ -5,7 +5,8 @@
 //! thread of its own. It starts the persisted tasks and the schedulers of `scheduler.schedulers`, watches
 //! the tasks file when `scheduler.reloadOnChange` is on, and shuts them down when the server stops.
 //! Tasks there see what the processes share (the cache, datasources, files), not the variables of an
-//! application's VM.
+//! application's VM. A `bx:schedule` call made while serving a request is sent here as text and answered
+//! here (`__bxSchedulerServe`), so there is one scheduler for the whole server.
 
 use matchbox_compiler::{compile_with_treeshaking, parser};
 use matchbox_vm::{services, vm::VM};
@@ -13,7 +14,7 @@ use std::thread::JoinHandle;
 
 /// The program the scheduler thread runs: it waits until the server stops. While it waits the VM runs
 /// the task fibers; when it ends the services shut down.
-const HOST_PROGRAM: &str = "while ( !__bxSchedulerStopped() ) { sleep( 100 ); }\n";
+const HOST_PROGRAM: &str = "while ( !__bxSchedulerStopped() ) { __bxSchedulerServe(); sleep( 20 ); }\n__bxSchedulerShutdownAll( false );\n";
 
 /// The running scheduler thread of a server.
 pub(crate) struct SchedulerHost {
@@ -29,11 +30,14 @@ impl SchedulerHost {
     ///
     /// Fails when the thread cannot be spawned. A scheduler that cannot start is logged and does not stop the server.
     pub(crate) fn start() -> anyhow::Result<Self> {
+        // Open the way for `bx:schedule` calls now, before the thread has compiled and started anything: a request
+        // that comes early waits for the scheduler instead of running the tag in its own VM.
+        let inbox = matchbox_vm::bifs::scheduler::open_remote_calls();
         let thread = std::thread::Builder::new()
             .name("matchbox-scheduler-service".into())
             .stack_size(crate::VM_THREAD_STACK_SIZE)
-            .spawn(|| {
-                if let Err(error) = host_main() {
+            .spawn(move || {
+                if let Err(error) = host_main(inbox) {
                     eprintln!("[matchbox] scheduler service stopped: {error:#}");
                 }
             })?;
@@ -57,23 +61,23 @@ impl SchedulerHost {
 /// removes every cache, and the caches are shared by every worker VM of the server. So the thread
 /// never shuts them down on its own, not when it has no work and not when its VM fails; it waits for
 /// [`SchedulerHost::stop`] first.
-fn host_main() -> anyhow::Result<()> {
+fn host_main(inbox: matchbox_vm::bifs::scheduler::RemoteInbox) -> anyhow::Result<()> {
     let mut vm = VM::new();
     if let Some((raw, home)) = services::process_config() {
         services::configure(&services::ServiceConfig { raw: &raw, home: &home }).map_err(anyhow::Error::msg)?;
     }
     // The server has a compiler, but the service loads the same compiled chunk a native binary carries.
-    let keep = vec!["__bxSchedulerBoot".to_string(), "__bxSchedulerShutdownAll".to_string()];
+    let keep = services::SCRIPT_ROOTS.iter().map(|root| (*root).to_string()).collect();
     services::set_boot_chunk(compile_with_treeshaking("scheduler-boot", &[], "", keep, false, false, false, &[])?);
+    // Requests send their `bx:schedule` calls here, so this thread always runs its loop: a call can come at any time.
+    inbox.serve();
     services::start(&mut vm).map_err(anyhow::Error::msg)?;
-    // With nothing to run (no tasks, no schedulers, no watched file) the VM has no work to wait for.
-    let ran = if matchbox_vm::bifs::scheduler::has_startup_work_or_watch() {
-        let ast = parser::parse(HOST_PROGRAM, Some("scheduler-service"))?;
-        let chunk = compile_with_treeshaking("scheduler-service", &ast, HOST_PROGRAM, Vec::new(), false, false, false, &[])?;
-        vm.interpret(chunk).map(|_| ())
-    } else {
-        Ok(())
-    };
+    let ran = parser::parse(HOST_PROGRAM, Some("scheduler-service"))
+        .map_err(anyhow::Error::from)
+        .and_then(|ast| compile_with_treeshaking("scheduler-service", &ast, HOST_PROGRAM, Vec::new(), false, false, false, &[]))
+        .and_then(|chunk| vm.interpret(chunk).map(|_| ()));
+    // The loop ended (the server stops, or the VM failed): calls that come now are refused, not left waiting.
+    matchbox_vm::bifs::scheduler::stop_serving_remote_calls();
     while !matchbox_vm::bifs::scheduler::stop_requested() {
         std::thread::park();
     }

@@ -273,6 +273,9 @@ impl Compiler {
         // BoxLang declares the functions of a script before it runs, so a call can come before the
         // declaration. Imports go first because the function bodies resolve names through them.
         let len = ast.len();
+        // Hoisted functions compile before the script's classes, so record now which classes
+        // have a constructor: `new Name()` in a hoisted function must still call `init`.
+        self.predeclare_class_inits(ast);
         for hoisted in [
             |kind: &StatementKind| matches!(kind, StatementKind::Import { .. }),
             |kind: &StatementKind| matches!(kind, StatementKind::FunctionDecl { .. }),
@@ -2168,6 +2171,11 @@ impl Compiler {
                     }
                     Ok(())
                 }
+                Literal::OrderedStruct(members) => {
+                    self.compile_expression(&Expression::new(ExpressionKind::Literal(Literal::Struct(members.clone())), expr.line))?;
+                    self.chunk.emit0(op::MARK_ORDERED, expr.line);
+                    Ok(())
+                }
                 Literal::Struct(members) => {
                     let has_spread = members
                         .iter()
@@ -2474,7 +2482,7 @@ impl Compiler {
                 Ok(())
             }
             ExpressionKind::Elvis { left, right } => {
-                self.compile_expression(left)?;
+                self.compile_safe_chain(left)?;
                 // If null, skip unconditional jump to land at pop+right
                 let jmp_null_idx = self.chunk.code.len();
                 self.chunk.emit1(op::JUMP_IF_NULL, 0, expr.line);
@@ -2603,7 +2611,7 @@ impl Compiler {
                         }
                     }
                     crate::ast::AssignmentTarget::Member { base, member } => {
-                        self.compile_expression(base)?;
+                        self.compile_assignment_base(base)?;
                         self.compile_expression(value)?;
                         let name_idx = self
                             .chunk
@@ -2611,7 +2619,7 @@ impl Compiler {
                         self.chunk.emit1(op::SET_MEMBER, name_idx as u32, expr.line);
                     }
                     crate::ast::AssignmentTarget::Index { base, index } => {
-                        self.compile_index_base(base)?;
+                        self.compile_assignment_base(base)?;
                         self.compile_expression(index)?;
                         self.compile_expression(value)?;
                         self.chunk.emit0(op::SET_INDEX, expr.line);
@@ -2679,13 +2687,8 @@ impl Compiler {
                     }
                     if lower_name == "isnull" && args.len() == 1 && args[0].name.is_none() {
                         self.compile_expression(&base)?;
-                        if let ExpressionKind::ArrayAccess { base, index } = &args[0].value.kind {
-                            self.compile_expression(base)?;
-                            self.compile_expression(index)?;
-                            self.chunk.emit0(op::SAFE_INDEX, expr.line);
-                        } else {
-                            self.compile_expression(&args[0].value)?;
-                        }
+                        // `isNull( a.b.c )` and `isNull( a[ "k" ] )` are true when any key on the way is missing.
+                        self.compile_safe_chain(&args[0].value)?;
                         self.chunk.emit1(op::CALL, 1, expr.line);
                         return Ok(());
                     }
@@ -2888,7 +2891,8 @@ impl Compiler {
                 let name_idx = self
                     .chunk
                     .add_constant(Constant::String(BoxString::new(member.as_str())));
-                self.chunk.emit1(op::MEMBER, name_idx, expr.line);
+                // `s?.nope` is null when `s` has no key `nope`.
+                self.chunk.emit1(op::MEMBER_SAFE, name_idx, expr.line);
                 let end_target = self.chunk.code.len();
                 self.chunk.code[jmp_null_idx] =
                     op::JUMP_IF_NULL as u32 | (((end_target - jmp_null_idx - 1) as u32) << 8);
@@ -3001,6 +3005,26 @@ impl Compiler {
     /// the current row's cell. The base is therefore compiled with `MEMBER_REF` / `INDEX_REF`,
     /// which behave exactly like `MEMBER` / `INDEX` on everything that is not a query. Only a
     /// dotted member and a string literal key qualify, so `grid[ i ][ j ]` stays on the plain ops.
+    /// Compiles the base of a plain assignment (`a.b.c = 1`, `a["b"]["c"] = 1`). A key on the way that the struct does
+    /// not have is created as an empty struct, as BoxLang does; compound assignments (`a.b.c += 1`) do not use this.
+    fn compile_assignment_base(&mut self, base: &Expression) -> Result<()> {
+        match &base.kind {
+            ExpressionKind::MemberAccess { base: inner, member } => {
+                self.compile_assignment_base(inner)?;
+                let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(member.as_str())));
+                self.chunk.emit1(op::VIVIFY_MEMBER, name_idx, base.line);
+                Ok(())
+            }
+            ExpressionKind::ArrayAccess { base: inner, index } if matches!(&index.kind, ExpressionKind::Literal(Literal::String(_))) => {
+                self.compile_assignment_base(inner)?;
+                self.compile_expression(index)?;
+                self.chunk.emit0(op::VIVIFY_INDEX, base.line);
+                Ok(())
+            }
+            _ => self.compile_expression(base),
+        }
+    }
+
     fn compile_index_base(&mut self, base: &Expression) -> Result<()> {
         match &base.kind {
             ExpressionKind::MemberAccess { base: inner, member } => {
@@ -3066,6 +3090,35 @@ impl Compiler {
                 ExpressionKind::Literal(Literal::Boolean(flag)) => Some(flag.to_string()),
                 _ => None,
             })).collect(),
+        }
+    }
+
+    /// Compiles `expr` so that reading through struct keys is tolerant, as it is in BoxLang inside `?:` and `isNull()`:
+    /// a key the struct does not have, an index past the end and a null on the way all give null instead of an error.
+    /// Anything that is not a member or index access is compiled as usual.
+    fn compile_safe_chain(&mut self, expr: &Expression) -> Result<()> {
+        match &expr.kind {
+            ExpressionKind::MemberAccess { base, member } | ExpressionKind::SafeMemberAccess { base, member } => {
+                self.compile_safe_chain(base)?;
+                let jump_if_null = self.chunk.code.len();
+                self.chunk.emit1(op::JUMP_IF_NULL, 0, expr.line);
+                let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(member.as_str())));
+                self.chunk.emit1(op::MEMBER_SAFE, name_idx, expr.line);
+                let end = self.chunk.code.len();
+                self.chunk.code[jump_if_null] = op::JUMP_IF_NULL as u32 | (((end - jump_if_null - 1) as u32) << 8);
+                Ok(())
+            }
+            ExpressionKind::ArrayAccess { base, index } => {
+                self.compile_safe_chain(base)?;
+                let jump_if_null = self.chunk.code.len();
+                self.chunk.emit1(op::JUMP_IF_NULL, 0, expr.line);
+                self.compile_expression(index)?;
+                self.chunk.emit0(op::SAFE_INDEX, expr.line);
+                let end = self.chunk.code.len();
+                self.chunk.code[jump_if_null] = op::JUMP_IF_NULL as u32 | (((end - jump_if_null - 1) as u32) << 8);
+                Ok(())
+            }
+            _ => self.compile_expression(expr),
         }
     }
 
@@ -3302,7 +3355,7 @@ impl Compiler {
             if index == 0 && matches!(part.to_ascii_lowercase().as_str(), "variables" | "this" | "static" | "arguments" | "local") { continue; }
             if index > 0 {
                 self.chunk.emit0(op::DUP, line);
-                self.chunk.emit1(op::MEMBER, key, line);
+                self.chunk.emit1(op::MEMBER_SAFE, key, line);
             }
             let missing = self.chunk.code.len();
             self.chunk.emit1(op::JUMP_IF_NULL, 0, line);
@@ -3370,6 +3423,54 @@ impl Compiler {
     }
 
     /// Whether `class_name` or one of its ancestors defines `init()`, as far as the compiler can see.
+    /// Records in `class_has_init_map` the classes declared in `ast` that have an `init`
+    /// method, their own or inherited.
+    ///
+    /// Functions are hoisted and compiled before the class declarations of the same script, so
+    /// without this a `new Name()` inside a function would not know that `Name` has a
+    /// constructor and would skip it. A parent declared in the same script is looked up in
+    /// `ast`; any other parent is resolved with [`Self::class_chain_has_init`]. Classes without
+    /// an `init` are left out, so the map entry written when the class compiles still decides.
+    ///
+    /// # Arguments
+    /// * `self` - The compiler whose `class_has_init_map` is filled.
+    /// * `ast` - The statements of the script being compiled.
+    fn predeclare_class_inits(&mut self, ast: &[Statement]) {
+        let mut classes: HashMap<String, (bool, Option<String>)> = HashMap::new();
+        for stmt in ast {
+            if let StatementKind::ClassDecl { name, extends, members, .. } = &stmt.kind {
+                let own_init = members.iter().any(|member| {
+                    matches!(member, ClassMember::Statement(Statement { kind: StatementKind::FunctionDecl { name, .. }, .. })
+                        if name.eq_ignore_ascii_case("init"))
+                });
+                classes.insert(name.to_lowercase(), (own_init, extends.clone()));
+            }
+        }
+        let names: Vec<String> = classes.keys().cloned().collect();
+        for name in names {
+            let mut current = name.clone();
+            let mut has_init = false;
+            for _ in 0..32 {
+                let Some((own_init, extends)) = classes.get(&current.to_lowercase()).cloned() else {
+                    // A parent declared outside this script.
+                    has_init = self.class_chain_has_init(&current, 0);
+                    break;
+                };
+                if own_init {
+                    has_init = true;
+                    break;
+                }
+                match extends {
+                    Some(parent) => current = parent,
+                    None => break,
+                }
+            }
+            if has_init {
+                self.class_has_init_map.insert(name, true);
+            }
+        }
+    }
+
     fn class_chain_has_init(&mut self, class_name: &str, depth: usize) -> bool {
         if depth > 32 {
             return false;
@@ -3540,7 +3641,7 @@ impl Compiler {
                         }
                     }
                     crate::ast::AssignmentTarget::Member { base, member } => {
-                        self.compile_expression(base)?;
+                        self.compile_assignment_base(base)?;
                         self.compile_expression(value)?;
                         let name_idx = self
                             .chunk
@@ -3549,7 +3650,7 @@ impl Compiler {
                         self.chunk.emit0(op::POP, expr.line as u32);
                     }
                     crate::ast::AssignmentTarget::Index { base, index } => {
-                        self.compile_index_base(base)?;
+                        self.compile_assignment_base(base)?;
                         self.compile_expression(index)?;
                         self.compile_expression(value)?;
                         self.chunk.emit0(op::SET_INDEX, expr.line);
@@ -4178,6 +4279,42 @@ pub fn member_function_candidates(member: &str) -> Vec<String> {
     match member.as_str() {
         "join" => candidates.push("arraytolist".to_string()),
         "isdefined" => candidates.push("arrayindexexists".to_string()),
+        // Java-style member methods implemented as prelude helpers.
+        "get" | "getraw" => {
+            candidates.extend(["__bxstructget", "__bxarrayget"].map(String::from))
+        }
+        "getordefault" => candidates.push("__bxstructgetordefault".to_string()),
+        "put" => candidates.push("__bxstructput".to_string()),
+        "putifabsent" => candidates.push("__bxstructputifabsent".to_string()),
+        "tryputifabsent" => candidates.push("__bxstructtryputifabsent".to_string()),
+        "putall" => candidates.push("__bxstructputall".to_string()),
+        "remove" => candidates.extend(["__bxstructremove", "__bxarrayremove"].map(String::from)),
+        "containsvalue" => candidates.push("__bxstructcontainsvalue".to_string()),
+        "gettype" => candidates.push("__bxstructgettype".to_string()),
+        "getboxtypename" => {
+            candidates.extend(["__bxstructtypename", "__bxarraytypename"].map(String::from))
+        }
+        "issoftreferenced" => candidates.push("__bxstructissoftreferenced".to_string()),
+        "getasstring" | "getasnumber" | "getasboolean" | "getasarray" | "getasstruct"
+        | "getasquery" | "getasdatetime" => candidates.push(format!("__bxstruct{member}")),
+        "getfirst" => candidates.push("arrayfirst".to_string()),
+        "getlast" => candidates.push("arraylast".to_string()),
+        "findindex" => candidates.push("arrayfind".to_string()),
+        "values" => candidates.push("structvaluearray".to_string()),
+        "getkeys" | "getkeysasstrings" => candidates.push("structkeyarray".to_string()),
+        "containskey" => candidates.push("structkeyexists".to_string()),
+        "size" => candidates.push("structcount".to_string()),
+        "addall" => candidates.extend(["__bxstructputall", "__bxarrayaddall"].map(String::from)),
+        "add" | "removeat" | "removefirst" | "removelast" | "removeduplicates" | "reversed"
+        | "removeif" | "sublist" | "setat" | "removeall" | "retainall" => {
+            candidates.push(format!("__bxarray{member}"))
+        }
+        "getat" => candidates.push("__bxarraygetat".to_string()),
+        "indexof" => candidates.push("__bxarrayindexof".to_string()),
+        "lastindexof" => candidates.push("__bxarraylastindexof".to_string()),
+        "addfirst" => candidates.push("__bxarrayaddfirst".to_string()),
+        "addlast" => candidates.push("__bxarrayaddlast".to_string()),
+        "containsall" => candidates.push("__bxarraycontainsall".to_string()),
         _ => {}
     }
     candidates.push(member);
@@ -4395,7 +4532,7 @@ impl DependencyTracker {
                         self.track_expression(item);
                     }
                 }
-                Literal::Struct(members) => {
+                Literal::Struct(members) | Literal::OrderedStruct(members) => {
                     for (k, v) in members {
                         self.track_expression(k);
                         self.track_expression(v);

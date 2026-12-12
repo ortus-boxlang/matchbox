@@ -1,0 +1,36 @@
+'abc' + 1 => THREW BoxCastException: Can't cast [abc] to a Number.
+1 + 'abc' => THREW BoxCastException: Can't cast [abc] to a Number.
+'abc' + 'def' => THREW BoxCastException: Can't cast [abc] to a Number.
+'abc' - 1 => THREW BoxCastException: Can't cast [abc] to a Number.
+'abc' * 2 => THREW BoxCastException: Can't cast [abc] to a Number.
+'abc' / 2 => THREW BoxCastException: Can't cast [abc] to a Number.
+'abc' % 2 => THREW BoxCastException: Can't cast [abc] to a Number.
+'abc' \\ 2 => THREW BoxCastException: Can't cast [abc] to a Number.
+'abc' ^ 2 => THREW BoxCastException: Can't cast [abc] to a Number.
+-'abc' => THREW BoxCastException: Can't cast [abc] to a Number.
+'' + 1 => THREW BoxCastException: Can't cast [] to a Number.
+true + 1 => THREW BoxCastException: Can't cast [true] to a Number.
+[1] + 1 => THREW BoxCastException: Can't cast [[1]] to a Number.
+null + 1 => [1]
+1 + null => [1]
+null - 1 => [-1]
+null * 2 => [0]
+null / 2 => [0]
+null ^ 2 => [0]
+'5' + '6' => [11]
+'5.5' + 1 => [6.5]
+' 5' + 1 => [6]
+'1e2' + 1 => [101]
+'0x10' + 1 => THREW BoxCastException: Can't cast [0x10] to a Number.
+'abc' & 1 => [abc1]
+s++ on abc => THREW BoxCastException: Can't cast [abc] to a Number.
+s-- on abc => THREW BoxCastException: Can't cast [abc] to a Number.
+s++ on '5' => [6]
+s += 1 on abc => THREW BoxCastException: Can't cast [abc] to a Number.
+s -= 1 on abc => THREW BoxCastException: Can't cast [abc] to a Number.
+s *= 2 on abc => THREW BoxCastException: Can't cast [abc] to a Number.
+s &= on abc => [abcd]
+3 + 4 => [7]
+'3' * '4' => [12]
+10 mod 3 => [1]
+2 + 3 * 4 => [14]

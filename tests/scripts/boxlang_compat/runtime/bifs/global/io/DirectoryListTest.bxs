@@ -98,7 +98,7 @@ r = directoryList( path = l & "/top", recurse = true, listInfo = "name", followL
 assert r.toList() == "inside.txt,linked" : "testFollowLinks";
 fileCreateSymlink( l & "/rootlink", l & "/real" );
 r = directoryList( l & "/rootlink", false, "path" );
-assert r.toList() == l & "/rootlink/inside.txt" : "testRootLinkIsResolved";
+assert replace( r.toList(), chr( 92 ), "/", "all" ) == replace( l, chr( 92 ), "/", "all" ) & "/rootlink/inside.txt" : "testRootLinkIsResolved";
 r = directoryList( l & "/top", false, "name", "", "name", "dir" );
 assert r.toList() == "linked" : "testLinkToDirectoryIsDir";
 

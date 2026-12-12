@@ -2879,13 +2879,24 @@ fn get_system_setting(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, St
 
 // --- Array BIFs ---
 
+/// `arrayAppend( array, value [, merge ] )`: adds `value` to the end and returns the array, as in BoxLang. With
+/// `merge` true and an array as `value`, its items are added one by one.
 pub(crate) fn array_append(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() != 2 {
-        return Err("arrayAppend() expects exactly 2 arguments".to_string());
+    if args.len() != 2 && args.len() != 3 {
+        return Err("arrayAppend() expects 2 or 3 arguments".to_string());
     }
     if let Some(id) = args[0].as_gc_id() {
-        vm.array_push_checked(id, args[1])?;
-        Ok(BxValue::new_bool(true))
+        let merge = args.get(2).is_some_and(|flag| flag.is_bool() && flag.as_bool());
+        match args[1].as_gc_id().filter(|_| merge && vm.is_array_value(args[1])) {
+            Some(source) => {
+                for index in 0..vm.array_len(source) {
+                    let item = vm.array_get(source, index);
+                    vm.array_push_checked(id, item)?;
+                }
+            }
+            None => vm.array_push_checked(id, args[1])?,
+        }
+        Ok(args[0])
     } else {
         Err("arrayAppend() expects an array as the first argument".to_string())
     }
@@ -3007,7 +3018,9 @@ fn array_delete_at_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, S
         if idx == 0 {
             return Err("Array index must be 1-based".to_string());
         }
-        vm.array_delete_at_observed(id, idx - 1)
+        vm.array_delete_at_observed(id, idx - 1)?;
+        // As in BoxLang, the array comes back, not the removed item.
+        Ok(args[0])
     } else {
         Err("arrayDeleteAt() expects an array as the first argument".to_string())
     }
@@ -3035,7 +3048,7 @@ fn array_clear_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
     }
     if let Some(id) = args[0].as_gc_id() {
         vm.array_clear(id)?;
-        Ok(BxValue::new_bool(true))
+        Ok(args[0])
     } else {
         Err("arrayClear() expects an array".to_string())
     }
@@ -3255,7 +3268,9 @@ fn struct_delete_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     }
     if let Some(id) = args[0].as_gc_id() {
         let key = vm.to_string(args[1]);
-        Ok(BxValue::new_bool(vm.struct_remove(id, &key)?))
+        vm.struct_remove(id, &key)?;
+        // As in BoxLang, the struct comes back whether or not the key was there.
+        Ok(args[0])
     } else {
         Err("structDelete() expects a struct as the first argument".to_string())
     }
@@ -3308,7 +3323,7 @@ fn struct_clear_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     }
     if let Some(id) = args[0].as_gc_id() {
         vm.struct_clear(id);
-        Ok(BxValue::new_bool(true))
+        Ok(args[0])
     } else {
         Err("structClear() expects a struct".to_string())
     }
@@ -3325,7 +3340,7 @@ fn struct_find_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
             if args.len() >= 3 {
                 Ok(args[2])
             } else {
-                Err(format!("Key '{}' not found in struct", key))
+                Err(format!("The key [{}] could not be found in the struct", key))
             }
         } else {
             Ok(found)

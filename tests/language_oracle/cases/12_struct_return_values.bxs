@@ -1,0 +1,33 @@
+// What the struct functions return: structAppend, structDelete and structClear (and their member forms) give back the struct.
+function show( label, v ){ println( label & " => " & ( isNull( v ) ? "null" : ( isStruct( v ) ? "struct(" & v.keyList() & ")" : ( isSimpleValue( v ) ? v : "complex" ) ) ) ); }
+s = { a:1, b:2 };
+show( "structAppend", structAppend( s, { c:3 } ) );
+show( "s.append", s.append( { d:4 } ) );
+show( "structInsert", structInsert( s, "e", 5 ) );
+show( "s.insert", s.insert( "f", 6 ) );
+show( "structUpdate", structUpdate( s, "a", 10 ) );
+show( "s.update", s.update( "a", 11 ) );
+show( "structDelete", structDelete( s, "f" ) );
+show( "s.delete", s.delete( "e" ) );
+show( "structDelete missing", structDelete( s, "zzz", true ) );
+show( "structClear", structClear( { x:1 } ) );
+show( "s.clear", { x:1 }.clear() );
+show( "structInsert dup allowOverwrite", structInsert( s, "a", 1, true ) );
+show( "structEach", structEach( s, ( k, v )=>1 ) );
+show( "structKeyTranslate", structKeyTranslate( { "a.b":1 } ) );
+show( "structSet via []", ( function(){ t = {}; t[ "k" ] = 1; return t; } )() );
+show( "structCopy", structCopy( s ) );
+show( "structFilter", structFilter( s, ( k, v )=>true ) );
+show( "structMap", structMap( s, ( k, v )=>v ) );
+show( "structEvery", structEvery( s, ( k, v )=>true ) );
+show( "structSome", structSome( s, ( k, v )=>true ) );
+show( "structFind", structFind( s, "a" ) );
+show( "structGet", structGet( "s" ) );
+show( "structCount", structCount( s ) );
+show( "structIsEmpty", structIsEmpty( s ) );
+show( "structKeyExists", structKeyExists( s, "a" ) );
+show( "structReduce", structReduce( s, ( acc, k, v )=>acc & k, "" ) );
+show( "structSort", structSort( s ) );
+show( "structToSorted", structToSorted( s ) );
+show( "structValueArray", structValueArray( s ) );
+show( "structMerge?", ( function(){ return structAppend( {}, { q:1 }, true ); } )() );

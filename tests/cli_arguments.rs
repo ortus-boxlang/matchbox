@@ -128,15 +128,16 @@ fn server_cli_exposes_the_command_line_like_boxlang() {
     let file = dir.join("server_cli.bxs");
     fs::write(
         &file,
-        "println( serializeJSON( server.cli.args ) );\nprintln( serializeJSON( server.cli.parsed ) );\nprintln( server.cli.executionPath );\nprintln( server.cli.command );\nprintln( server.boxlang.cliMode );\n",
+        "println( serializeJSON( server.cli.args ) );\nprintln( serializeJSON( server.cli.parsed.positionals ) );\nprintln( serializeJSON( server.cli.parsed.options ) );\nprintln( server.cli.executionPath );\nprintln( server.cli.command );\nprintln( server.boxlang.cliMode );\n",
     )
     .unwrap();
     let (ok, out, _) = run(&[file.to_str().unwrap(), "hola", "luis=majano", "--test"]);
     assert!(ok);
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], r#"["hola","luis=majano","--test"]"#);
-    assert_eq!(lines[1], r#"{"options":{"test":true},"positionals":["hola","luis=majano"]}"#);
-    assert!(!lines[2].is_empty());
-    assert!(lines[3].ends_with("hola luis=majano --test"), "{}", lines[3]);
-    assert_eq!(lines[4], "true");
+    assert_eq!(lines[1], r#"["hola","luis=majano"]"#);
+    assert_eq!(lines[2], r#"{"test":true}"#);
+    assert!(!lines[3].is_empty());
+    assert!(lines[4].ends_with("hola luis=majano --test"), "{}", lines[4]);
+    assert_eq!(lines[5], "true");
 }

@@ -1,0 +1,4 @@
+# Oracle expected output is compared byte for byte with what MatchBox prints, which ends lines
+# with \n on every platform. Keep these files LF even where Git converts text to CRLF (Windows).
+tests/*_oracle/expected/** text eol=lf
+tests/*_oracle/*/expected/** text eol=lf

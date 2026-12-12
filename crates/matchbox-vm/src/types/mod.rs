@@ -230,6 +230,8 @@ pub trait BxVM {
     }
     fn struct_len(&self, id: usize) -> usize;
     fn struct_new(&mut self) -> usize;
+    /// Makes reading a key the struct does not have give an empty string, as BoxLang's `cgi` scope does.
+    fn struct_set_empty_missing(&mut self, _id: usize) {}
     /// A struct that lists its keys in insertion order, as BoxLang's linked structs do (`structNew( "ordered" )`, the
     /// result of `jsonDeserialize()`, the row of a query).
     fn struct_new_ordered(&mut self) -> usize {
@@ -375,6 +377,13 @@ pub trait BxVM {
     /// Registers a function to call once, when the program ends while other fibers (such as the tasks of a
     /// running scheduler) are still going, so a host can shut those down. Hosts without fibers ignore it.
     fn set_main_end_hook(&mut self, _hook: fn(&mut dyn BxVM)) {}
+    /// A handle for the fiber that is running, to [`interrupt`](BxVM::interrupt_fiber) it later from another
+    /// fiber. `None` where there are no fibers.
+    fn current_fiber_handle(&self) -> Option<usize> { None }
+    /// Interrupts the fiber with `handle`: when it waits (`sleep`) it wakes and raises an exception with
+    /// `message`, so its `catch` and `finally` run; a fiber that does not wait is not stopped, as a Java
+    /// thread that never blocks is not. Returns whether the fiber exists.
+    fn interrupt_fiber(&mut self, _handle: usize, _message: &str) -> bool { false }
 
     fn get_global_value(&self, _name: &str) -> Option<BxValue> {
         None
@@ -894,6 +903,9 @@ pub struct BxStruct {
     pub properties: Vec<BxValue>,
     pub case_sensitive: bool,
     pub ordered: bool,
+    /// A key the struct does not have reads as an empty string instead of failing, as in BoxLang's `cgi` scope.
+    #[serde(default)]
+    pub empty_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

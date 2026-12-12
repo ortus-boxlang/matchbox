@@ -1,0 +1,38 @@
+// Arithmetic on something that is not a number fails with BoxLang's cast error (+ no longer joins text); null counts as 0; numeric text is a number.
+function t( label, fn ){ try { r = fn(); println( label & " => [" & ( isNull( r ) ? "null" : r ) & "]" ); } catch( any e ){ println( label & " => THREW " & e.type & ": " & e.message ); } }
+t( "'abc' + 1", ()=>"abc" + 1 );
+t( "1 + 'abc'", ()=>1 + "abc" );
+t( "'abc' + 'def'", ()=>"abc" + "def" );
+t( "'abc' - 1", ()=>"abc" - 1 );
+t( "'abc' * 2", ()=>"abc" * 2 );
+t( "'abc' / 2", ()=>"abc" / 2 );
+t( "'abc' % 2", ()=>"abc" % 2 );
+t( "'abc' \\ 2", ()=>"abc" \ 2 );
+t( "'abc' ^ 2", ()=>"abc" ^ 2 );
+t( "-'abc'", ()=>-"abc" );
+t( "'' + 1", ()=>"" + 1 );
+t( "true + 1", ()=>true + 1 );
+t( "[1] + 1", ()=>[1] + 1 );
+t( "null + 1", ()=>javacast( "null", 0 ) + 1 );
+t( "1 + null", ()=>1 + javacast( "null", 0 ) );
+t( "null - 1", ()=>javacast( "null", 0 ) - 1 );
+t( "null * 2", ()=>javacast( "null", 0 ) * 2 );
+t( "null / 2", ()=>javacast( "null", 0 ) / 2 );
+t( "null ^ 2", ()=>javacast( "null", 0 ) ^ 2 );
+t( "'5' + '6'", ()=>"5" + "6" );
+t( "'5.5' + 1", ()=>"5.5" + 1 );
+t( "' 5' + 1", ()=>" 5" + 1 );
+t( "'1e2' + 1", ()=>"1e2" + 1 );
+t( "'0x10' + 1", ()=>"0x10" + 1 );
+t( "'abc' & 1", ()=>"abc" & 1 );
+t( "s++ on abc", ()=>{ s = "abc"; s++; return s; } );
+t( "s-- on abc", ()=>{ s = "abc"; s--; return s; } );
+t( "s++ on '5'", ()=>{ s = "5"; s++; return s; } );
+t( "s += 1 on abc", ()=>{ s = "abc"; s += 1; return s; } );
+t( "s -= 1 on abc", ()=>{ s = "abc"; s -= 1; return s; } );
+t( "s *= 2 on abc", ()=>{ s = "abc"; s *= 2; return s; } );
+t( "s &= on abc", ()=>{ s = "abc"; s &= "d"; return s; } );
+t( "3 + 4", ()=>3 + 4 );
+t( "'3' * '4'", ()=>"3" * "4" );
+t( "10 mod 3", ()=>10 mod 3 );
+t( "2 + 3 * 4", ()=>2 + 3 * 4 );

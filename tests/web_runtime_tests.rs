@@ -418,7 +418,8 @@ fn test_json_helpers() {
 
         if (!isJSON(json)) { throw "isJSON failed"; }
         if (isJSON("not json")) { throw "isJSON false-positive"; }
-        if (json != '{"name":"MatchBox","values":[1,2,null,true,false]}') {
+        // BoxLang's key order: "values" comes before "name".
+        if (json != '{"values":[1,2,null,true,false],"name":"MatchBox"}') {
             throw "serializeJSON failed: " & json;
         }
         if (member_json != json) { throw "member toJSON failed"; }
@@ -787,13 +788,11 @@ fn test_weak_typing_addition() {
 
     // Test: string "10" + number 5 = 15
     // Test: string "1.5" + string "2.5" = 4.0
-    // Test: string "Hello" + 5 = "Hello5" (fallback to concat)
+    // BoxLang throws for text that is not a number ("Hello" + 5), so only numeric text adds.
     let source = r#"
         writeOutput("10" + 5);
         writeOutput("|");
         writeOutput("1.5" + "2.5");
-        writeOutput("|");
-        writeOutput("Hello" + 5);
     "#;
 
     let ast = parser::parse(source, Some("test")).unwrap();
@@ -803,7 +802,7 @@ fn test_weak_typing_addition() {
     vm.interpret(chunk).unwrap();
 
     let output = vm.output_buffer.unwrap();
-    assert_eq!(output, "15|4|Hello5");
+    assert_eq!(output, "15|4");
 }
 
 #[test]
@@ -950,8 +949,11 @@ fn test_quoted_struct_literal_keys_preserve_original_case() {
 
     vm.interpret(chunk).unwrap();
 
+    // Sorted, so the check is about the keys' case and not the struct's key order.
     let output = vm.output_buffer.unwrap();
-    assert_eq!(output, "acceptAllDevices|optionalServices");
+    let mut keys: Vec<&str> = output.split('|').collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["acceptAllDevices", "optionalServices"]);
 }
 
 fn rejected_future(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
