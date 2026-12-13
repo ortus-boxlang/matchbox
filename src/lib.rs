@@ -2636,6 +2636,9 @@ fn lock_fusion_target_dir(dir: &Path) -> Result<fs::File> {
     Ok(lock)
 }
 
+/// Builds a Native Fusion program: a Cargo project made of the entry folder's `native/` Rust code and the compiled
+/// script. For `--target native` the script travels as the same packed `Application` a plain native binary carries
+/// (`templates` are its packed templates, served by `matchbox_vm::templates::include_bif`).
 fn produce_fusion_artifact(
     chunk: &Chunk,
     source_path: &Path,
