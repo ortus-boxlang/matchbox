@@ -6,10 +6,21 @@
 //! real `.wasm` and runs it with `node` when both the WASI stub and `node` exist.
 
 use matchbox_vm::{bundle::Application, templates::include_bif, types::BxNativeFunction, vm::VM};
-use std::{collections::HashMap, fs, path::Path, process::Command};
+use std::{collections::HashMap, fs, path::{Path, PathBuf}, process::Command};
+
+/// The real path of `path`, as a plain path on Windows: `canonicalize` gives a `\\?\` path there, which keeps `/` as a
+/// character and which node cannot resolve. On macOS the real path matters too: the temporary folder is a link, and the
+/// working folder the program sees is the real one.
+fn real_path(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).unwrap();
+    match real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => real,
+    }
+}
 
 /// A project folder with the given files, under a fresh temporary folder.
-fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("matchbox-wasi-{}-{}", std::process::id(), name));
     let _ = fs::remove_dir_all(&dir);
     for (file, body) in files {
@@ -17,8 +28,7 @@ fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
     }
-    // Not `canonicalize`d: on Windows that is a `\\?\` path, which node cannot resolve as a script or a folder.
-    dir
+    real_path(&dir)
 }
 
 const VIEWS: [(&str, &str); 2] = [
