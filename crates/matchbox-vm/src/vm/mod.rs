@@ -1554,6 +1554,13 @@ impl BxVM for VM {
         VM::scope_lock_name(self, id)
     }
 
+    fn named_scope(&mut self, name: &str) -> Option<usize> {
+        let kind = crate::types::ScopeKind::from_name(name)?;
+        let fiber = self.current_fiber_idx?;
+        let id = self.private_value(fiber, kind.name())?.as_gc_id()?;
+        VM::scope_lock_name(self, id).map(|_| id)
+    }
+
     fn struct_scope_name(&self, id: usize) -> &'static str {
         match self.heap.get_opt(id) {
             Some(GcObject::Struct(BxStruct { scope: Some(kind), .. })) => kind.name(),

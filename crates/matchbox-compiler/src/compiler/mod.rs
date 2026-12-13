@@ -828,12 +828,49 @@ impl Compiler {
                 }
                 Ok(())
             }
-            StatementKind::Component { name, body, .. } if name.eq_ignore_ascii_case("lock") => {
-                // The VM runs one thread, so a lock never contends: run the body in place.
+            StatementKind::Component { name, attributes, body } if name.eq_ignore_ascii_case("lock") => {
+                // `lock name="..." | scope="..." { body }` takes the named lock, runs the body when it holds it and
+                // always gives it back. A fiber that has to wait yields to the others between its tries (see
+                // `bifs::lock` in the VM for the rules):
+                //   var token = __bxLockBegin( attributes );
+                //   while ( !__bxLockTry( token ) ) { }
+                //   try { if ( __bxLockHeld( token ) ) { body } } finally { __bxLockEnd( token ); }
                 let Some(body) = body else { bail!("The lock component requires a body") };
+                let line = stmt.line;
+                static LOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                // One variable per lock statement, so a lock inside a lock keeps its own token.
+                let token = format!("__bxLockToken{}", LOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                let ident = |name: &str| Expression::new(ExpressionKind::Identifier(name.into()), line);
+                let call = |function: &str, arguments: Vec<Expression>| {
+                    Expression::new(
+                        ExpressionKind::FunctionCall {
+                            base: Box::new(ident(function)),
+                            args: arguments.into_iter().map(|value| crate::ast::Argument { name: None, value }).collect(),
+                        },
+                        line,
+                    )
+                };
+                let statement = |kind| Statement::new(kind, line);
+                let begin = statement(StatementKind::VariableDecl {
+                    name: token.clone(),
+                    value: call("__bxLockBegin", vec![Expression::new(ExpressionKind::Literal(Literal::Struct(attributes.to_vec())), line)]),
+                });
+                let wait = statement(StatementKind::WhileLoop {
+                    condition: Expression::new(ExpressionKind::UnaryNot(Box::new(call("__bxLockTry", vec![ident(&token)]))), line),
+                    body: Vec::new(),
+                });
+                let guarded = statement(StatementKind::TryCatch {
+                    try_branch: vec![statement(StatementKind::If {
+                        condition: call("__bxLockHeld", vec![ident(&token)]),
+                        then_branch: body.clone(),
+                        else_branch: None,
+                    })],
+                    catches: Vec::new(),
+                    finally_branch: Some(vec![statement(StatementKind::Expression(call("__bxLockEnd", vec![ident(&token)])))]),
+                });
                 self.begin_scope();
-                for inner in body {
-                    self.compile_statement(inner, false)?;
+                for part in [&begin, &wait, &guarded] {
+                    self.compile_statement(part, false)?;
                 }
                 self.end_scope();
                 Ok(())

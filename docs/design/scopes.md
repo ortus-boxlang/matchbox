@@ -18,7 +18,15 @@ BoxLang scopes are structs. In `ortus.boxlang.runtime.scopes`, `IScope extends I
 
 ## Lock names
 
-`BaseScope.getLockName()` is `scopeName + hash`, made on demand, so the same scope instance always names the same lock. `scope.getLockName()` does the same: `VM::scope_lock_name` gives the scope's name followed by the heap id of the scope's struct (`local12`), which is stable for the life of the scope. A `variables` scope reached through a proxy takes the address of the class's variables map; the script's one `variables` scope is `variables0`. A struct that is not a scope has no such member and fails with the BoxLang message `Error getting method [getLockName] for class [ortus.boxlang.runtime.types.Struct]`. `lock scope=...` is not tied to it: nothing in MatchBox locks on a scope object yet.
+`BaseScope.getLockName()` is `scopeName + hash`, made on demand, so the same scope instance always names the same lock. `scope.getLockName()` does the same: `VM::scope_lock_name` gives the scope's name followed by the heap id of the scope's struct (`local12`), which is stable for the life of the scope. A `variables` scope reached through a proxy takes the address of the class's variables map; the script's one `variables` scope is `variables0`. A struct that is not a scope has no such member and fails with the BoxLang message `Error getting method [getLockName] for class [ortus.boxlang.runtime.types.Struct]`. The `lock` component uses it: `lock scope="request"` takes the lock named `scope_lock_` followed by the request scope's lock name, as BoxLang's `Lock` does (`getScopeNearby( scope ).getLockName()`). See the next section.
+
+## The lock component
+
+`lock name="..." | scope="..." type="exclusive|readonly" timeout="seconds" throwOnTimeout="true|false" { body }` follows BoxLang's `Lock`: a table of read/write locks for the whole process, keyed by the lower-case `name`, or by `scope_lock_` plus the lock name of the scope (`VM::named_scope` finds the scope by name the way the running code would; the names are those of `ScopeKind`). Any number of `readonly` locks on a key, or one `exclusive`; a fiber or thread may take a key it holds again; a `readonly` holder cannot raise itself to `exclusive` (it waits, as `ReentrantReadWriteLock` does). `timeout="0"` waits without end. A timeout raises a `lock` exception, `Timeout of [N] seconds reached while waiting to acquire lock [key]`, or skips the body with `throwOnTimeout="false"`.
+
+The compiler writes the component as `__bxLockBegin( attributes )`, a `while ( !__bxLockTry( token ) )` loop, and a `try { if ( __bxLockHeld( token ) ) { body } } finally { __bxLockEnd( token ) }` (`bifs/lock.rs`). A fiber that has to wait yields to the other fibers on each failed try (a 1 ms sleep), so a holder that `sleep()`s lets the waiter run and be refused; `return`, `break`, `continue` and a thrown error in the body give the lock back. The table is shared by every VM of the process, so web requests on different threads exclude each other by name; a scope lock name holds the heap id of the scope, which differs from VM to VM, so `lock scope="application"` in two request VMs does not collide (use `name` for that).
+
+Differences: the `application` scope of the BoxLang CLI does not exist for `lock` (`The requested scope name [application] was not located in any context`); in MatchBox's web runtimes it does. `this` is not a scope that `lock scope="this"` finds.
 
 ## The `variables` scope stays a proxy
 
@@ -27,7 +35,6 @@ Every other scope is a heap struct with a `ScopeKind`. `variables` is not, and t
 ## Not ported
 
 - `getBoxMeta()` on a scope is the existing `$bx` support for structs and `variables`.
-- `lock scope=...` does not use the lock name.
 - The `application` scope of the BoxLang CLI is a plain struct, so it has no `getLockName()` there; the web scope has one, and the web test checks MatchBox's.
 - The script-level `variables` scope lists the prelude functions the program uses, as the VM keeps them with the script's functions.
 

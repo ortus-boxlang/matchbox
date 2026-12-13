@@ -1578,6 +1578,42 @@ mod tests {
         );
     }
 
+    /// A lock on a web scope runs its body and gives the lock back: the second lock on the same scope in one
+    /// request would wait forever if the first did not. The scope names are the ones `getScopeNearby` finds.
+    #[test]
+    fn lock_takes_the_application_session_and_request_scopes() {
+        let temp = tempfile::tempdir().unwrap();
+        let webroot = temp.path().canonicalize().unwrap();
+        std::fs::write(
+            webroot.join("Application.bx"),
+            "class {this.name='lock-scope-fixture';this.sessionManagement=true;}",
+        )
+        .unwrap();
+        std::fs::write(
+            webroot.join("locks.bxm"),
+            "<bx:lock scope=\"application\" type=\"exclusive\" timeout=\"2\">a</bx:lock><bx:lock scope=\"application\" type=\"exclusive\" timeout=\"2\">b</bx:lock><bx:lock scope=\"session\" timeout=\"2\">c</bx:lock><bx:lock scope=\"request\" type=\"readonly\">d</bx:lock><bx:lock scope=\"url\">e</bx:lock>",
+        )
+        .unwrap();
+
+        let engine =
+            WebrootEngine::new(FileSystemAssetStore::new(webroot), WebrootConfig::default());
+        let response = engine
+            .handle(WebrootRequest {
+                method: "GET".to_string(),
+                path: "/locks.bxm".to_string(),
+                form_arrays: Default::default(),
+                uploads: Default::default(),
+                query: Default::default(),
+                form: Default::default(),
+                headers: Default::default(),
+                body: Vec::new(),
+            })
+            .unwrap();
+
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(String::from_utf8(response.body).unwrap(), "abcde");
+    }
+
     #[test]
     fn session_scope_persists_for_subsequent_request_with_session_cookie() {
         let temp = tempfile::tempdir().unwrap();
