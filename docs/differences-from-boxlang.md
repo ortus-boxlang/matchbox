@@ -189,14 +189,18 @@ Code that follows these rules will run identically on both MatchBox and the JVM 
 
 ## `getFunctionList()`
 
-`getFunctionList()` returns the same shape as BoxLang's: an ordered struct keyed by function name, each value `{ module, className, namespace, arguments, isGlobal }` with `arguments` a struct of `{ validators, annotations, type, required, documentation, defaultValue }` per parameter. What differs:
+`getFunctionList()` returns the same shape as BoxLang's: an ordered struct keyed by function name, each value `{ module, className, namespace, arguments, isGlobal }` with `arguments` a struct of `{ validators, annotations, type, required, documentation, defaultValue }` per argument. It lists the functions this VM has, not BoxLang's 730: nothing is invented. The spelling of a function and of its arguments, the argument `type` and `required` come from a table of the BoxLang 1.20 functions (`crates/matchbox-vm/src/bifs/boxlang_functions.txt`, made by `boxlang_functions.bxs`) for the functions and arguments MatchBox has. What still differs:
 
-| | BoxLang | MatchBox |
-| :--- | :--- | :--- |
-| Which functions | every BIF of the JVM runtime (about 730 on 1.20) | the BIFs this VM has registered, including those modules and plugins add; nothing is invented. The prelude functions (BIFs written in BoxLang) are compiled into a program only when it uses them, so only those are not listed |
-| Key spelling | the Java class's name (`ArrayAppend`) | lower case (`arrayappend`); lookups are case-insensitive either way |
-| `className` | the Java class | an empty string |
-| Argument `type`, `validators`, `annotations`, `documentation` | the declared ones | `any`, and empty |
-| Argument `required` | declared | true for a native parameter that has no default, and for the required parameters of a function written in BoxLang |
-| Argument names | as declared (`sortType`) | lower case; only the parameters the BIF declares are listed, and a BIF that declares none lists none |
-| `module` and `namespace` | `---` for a core function | `---` |
+| | BoxLang | MatchBox | Why |
+| :--- | :--- | :--- | :--- |
+| Which functions | every BIF of the JVM runtime (730 on 1.20) | the native BIFs registered in the VM (modules and plugins add theirs), and the built-ins written in BoxLang when the program mentions `getFunctionList` (see below). The program's own functions are not listed, as in BoxLang | a function BoxLang has and MatchBox does not is not an entry |
+| Key spelling | `ArrayAppend` | `ArrayAppend` for a function BoxLang has; a function only MatchBox has keeps the lower-case name it is registered under | the table has no spelling for it |
+| Argument names | as declared (`sortType`) | BoxLang's spelling for an argument BoxLang has under that name; only the arguments MatchBox declares are listed, so a BIF that lacks one of BoxLang's arguments lists fewer | an argument MatchBox does not accept is not listed |
+| Argument `type` | declared (`numeric`, `modifiableArray`, ...) | BoxLang's for a matched argument; `any` for one only MatchBox has | MatchBox declares no parameter types |
+| Argument `required` | declared | BoxLang's for a matched argument; "has no default" for one only MatchBox has | |
+| `defaultValue` | BoxLang's default | MatchBox's own default (null when it has none) | the table keeps no defaults, and MatchBox's may differ |
+| `validators`, `annotations`, `documentation` | filled | empty | MatchBox keeps no such metadata |
+| `className` | the Java class (`ortus.boxlang.runtime.bifs.global.math.Abs`) | an empty string | a JVM class name would name something MatchBox does not have |
+| `module` and `namespace` | `---` for a core function | `---` | |
+
+**Built-ins written in BoxLang.** MatchBox writes part of the standard library in BoxLang (the prelude) and compiles into a program only the functions it uses (tree-shaking), so a running program cannot know the others. When the program mentions `getFunctionList` the compiler keeps all of them and records their names (`__mb_prelude_functions`), so they are listed. A program that reaches `getFunctionList` another way (`evaluate( "getFunctionList()" )`, a name built at run time) does not mention it, and lists only the native built-ins. The binary is a few kilobytes larger for such a program.
