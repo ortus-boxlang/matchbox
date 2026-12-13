@@ -81,9 +81,38 @@ impl Packed {
     fn find(&self, resolved: &Path, run_root: &Path) -> Option<&crate::Chunk> {
         let mut roots = self.roots.clone();
         roots.push(TemplateRoot { name: "/".into(), folder: run_root.to_path_buf() });
-        let direct = resolved.to_string_lossy().replace('\\', "/");
-        keys_for(&roots, resolved).chain(std::iter::once(direct)).find_map(|key| self.chunks.get(&key.to_lowercase()))
+        // The path as it was resolved, then the real path it names on this machine: a task file can name a folder
+        // through a link (`/var` is `/private/var` on macOS), while the roots are real folders.
+        let real = real_path(resolved);
+        [Some(resolved), real.as_deref()].into_iter().flatten().find_map(|path| {
+            let direct = path.to_string_lossy().replace('\\', "/");
+            keys_for(&roots, path).chain(std::iter::once(direct)).find_map(|key| self.chunks.get(&key.to_lowercase()))
+        })
     }
+}
+
+/// `path` with the links of its longest existing folder resolved, or `None` when nothing of it exists or it has no
+/// links. The file itself may be missing (the program was moved off the machine that built it): only the folders
+/// that exist are resolved.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut folder = path;
+    let real = loop {
+        match std::fs::canonicalize(folder) {
+            Ok(real) => break real,
+            Err(_) => {
+                rest.push(folder.file_name()?);
+                folder = folder.parent()?;
+            }
+        }
+    };
+    // A Windows `\\?\` path keeps its prefix out of the key.
+    let real = match real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => real,
+    };
+    let joined = rest.iter().rev().fold(real, |acc, part| acc.join(part));
+    (joined != path).then_some(joined)
 }
 
 static STORE: RwLock<Option<Arc<Packed>>> = RwLock::new(None);
@@ -170,6 +199,26 @@ mod tests {
     fn the_deepest_folder_names_the_key() {
         let roots = Templates::roots_for(Path::new("/build/app"), &[PathMapping::new("/lib", "/build/app/lib", true)]);
         assert_eq!(key_for(&roots, Path::new("/build/app/lib/x.bxm")), "/lib/x.bxm");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_link_finds_the_template_of_the_real_folder() {
+        let dir = std::env::temp_dir().join(format!("matchbox-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = {
+            std::fs::create_dir_all(dir.join("real")).unwrap();
+            std::fs::canonicalize(&dir).unwrap().join("real")
+        };
+        std::os::unix::fs::symlink(&real, real.parent().unwrap().join("link")).unwrap();
+        let mut chunks = HashMap::new();
+        chunks.insert("/job.bxs".to_string(), crate::Chunk::new("/job.bxs"));
+        let store = Packed { roots: vec![TemplateRoot { name: "/".into(), folder: real.clone() }], chunks };
+        let run = Path::new("/somewhere/else");
+        // the file is not on disk, as in a program moved off the machine that built it
+        assert!(store.find(&real.parent().unwrap().join("link/job.bxs"), run).is_some());
+        assert!(store.find(&real.parent().unwrap().join("link/other.bxs"), run).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

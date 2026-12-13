@@ -8,14 +8,25 @@ fn json_path(path: &Path) -> String {
     path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// The real path of `path`, as a plain path on Windows: `canonicalize` gives a `\\?\` path there, which keeps `/` as a
+/// character, and the runtime joins its home with `/` (`${boxlang-home}/logs`), so such a home is not usable (os error
+/// 123). On macOS the real path matters: the temporary folder is a link, and the working folder a program sees is the
+/// real one, so a template named through the link would not be found among the packed ones.
+fn real_path(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).unwrap();
+    match real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => real,
+    }
+}
+
 /// A scratch app folder with the entry script, two task templates, the tasks file and a config that names it.
 fn app(name: &str) -> (PathBuf, PathBuf) {
-    // Not `canonicalize`d: on Windows that gives a `\\?\` path, which keeps `/` as a character, and the runtime
-    // joins its home with `/` (`${boxlang-home}/logs`), so such a home is not usable there (os error 123).
     let dir = std::env::temp_dir().join(format!("matchbox-sched-tpl-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("app")).unwrap();
     fs::create_dir_all(dir.join("home")).unwrap();
+    let dir = real_path(&dir);
     let app = dir.join("app");
     let marker = dir.join("ran.txt");
     fs::write(
