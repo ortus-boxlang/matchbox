@@ -1387,7 +1387,7 @@ function __bxSchedulerLoop(schedulerName, taskName, run) {
             var failure = null;
             try {
                 if (structKeyExists(job, "target")) {
-                    result = job.target[job.method]();
+                    result = invoke( job.target, job.method );
                 } else if (structKeyExists(job, "body")) {
                     result = job.body();
                 }
