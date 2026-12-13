@@ -10,14 +10,12 @@ fn json_path(path: &Path) -> String {
 
 /// A scratch app folder with the entry script, two task templates, the tasks file and a config that names it.
 fn app(name: &str) -> (PathBuf, PathBuf) {
-    let dir = fs::canonicalize({
-        let dir = std::env::temp_dir().join(format!("matchbox-sched-tpl-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("app")).unwrap();
-        fs::create_dir_all(dir.join("home")).unwrap();
-        dir
-    })
-    .unwrap();
+    // Not `canonicalize`d: on Windows that gives a `\\?\` path, which keeps `/` as a character, and the runtime
+    // joins its home with `/` (`${boxlang-home}/logs`), so such a home is not usable there (os error 123).
+    let dir = std::env::temp_dir().join(format!("matchbox-sched-tpl-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("app")).unwrap();
+    fs::create_dir_all(dir.join("home")).unwrap();
     let app = dir.join("app");
     let marker = dir.join("ran.txt");
     fs::write(
