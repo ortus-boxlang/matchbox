@@ -45,3 +45,16 @@ A native build keys each packed template from that root (`/app/views/page.bxm`),
 and a native program looks an include up under its own root mapping, so `include "/app/views/page.bxm"` finds the same
 template from source and from the binary, from any working folder. A template under no root is keyed by its absolute
 path (`key_for`). The entry script's folder is not `/`: an app whose entry script is `examples/app/run.bxs`, built from the folder that holds `examples/`, includes its views by `/examples/app/views/x.bxm` or by a relative path, and `/views/x.bxm` is `Include file not found` in the binary as it is from source. See [native builds](../building-and-deploying/native-builds.md).
+
+## Who serves the packed templates
+
+`matchbox_vm::templates::include_bif` is the one `include` of a program with no compiler, and
+`Application::install_packed` is the one place that hands it the packed store (and the mappings). The native runner
+calls it through `Application::run`; the WASI runner (`--target wasi` and `--target wasm`) calls it for the program
+patched into its embed region. Both decode the same `Application` envelope, so a WASI program resolves `include` in
+the order above and then asks the same store, with no second lookup.
+
+To check by hand: `matchbox --target wasi --output app.wasm app/main.bxs`, then run `app.wasm` with a WASI host from a
+folder that does not hold the views (`node --no-warnings run.mjs app.wasm` with `node:wasi`, as
+`tests/wasi_packed_templates.rs` does). The test skips itself when the runner was built without the `wasm32-wasip1`
+target.
