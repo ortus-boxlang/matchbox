@@ -45,3 +45,11 @@ A native build keys each packed template from that root (`/app/views/page.bxm`),
 and a native program looks an include up under its own root mapping, so `include "/app/views/page.bxm"` finds the same
 template from source and from the binary, from any working folder. A template under no root is keyed by its absolute
 path (`key_for`). See [native builds](../building-and-deploying/native-builds.md).
+
+## Who serves the packed templates
+
+`matchbox_vm::templates::include_bif` is the one `include` of a program with no compiler, and `Application::run` hands
+it the packed store (`use_packed`). Two builds produce that program from the same `Application` envelope: the plain
+native runner and the Rust-fusion build (an entry folder with a `native/` module). The fusion program's generated
+`main.rs` registers `include_bif` next to the module's own BIFs and carries the envelope, so a fusion program resolves
+`include` in the order above and looks the resolved file up in the same packed store, with no second lookup.
