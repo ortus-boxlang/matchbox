@@ -17,7 +17,8 @@ fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
     }
-    fs::canonicalize(&dir).unwrap()
+    // Not `canonicalize`d: on Windows that is a `\\?\` path, which node cannot resolve as a script or a folder.
+    dir
 }
 
 const VIEWS: [(&str, &str); 2] = [
