@@ -228,8 +228,8 @@ fn baked_app(name: &str) -> PathBuf {
             (
                 "examples/app/run.bxs",
                 "include \"/examples/app/baked/views/main.bxm\";\nprintln( \"\" );\ninclude \"baked/views/main.bxm\";\nprintln( \"\" );\nv = \"/examples/app/baked/views/main.bxm\"; include v;\nprintln( \"\" );\n\
-                 try { include \"/baked/views/main.bxm\"; } catch ( any e ) { println( \"entry-rooted=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" ) ); }\n\
-                 try { w = \"/baked/views/main.bxm\"; include w; } catch ( any e ) { println( \"entry-rooted-var=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" ) ); }\n",
+                 try { include \"/baked/views/main.bxm\"; } catch ( any e ) { println( \"entry-rooted=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" & chr( 92 ) ) ); }\n\
+                 try { w = \"/baked/views/main.bxm\"; include w; } catch ( any e ) { println( \"entry-rooted-var=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" & chr( 92 ) ) ); }\n",
             ),
             ("examples/app/baked/views/main.bxm", "<bx:output>main(<bx:script>include 'part.bxm';</bx:script>)</bx:output>"),
             ("examples/app/baked/views/part.bxm", "<bx:output>part</bx:output>"),
