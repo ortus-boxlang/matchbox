@@ -116,11 +116,27 @@ pub fn root_folder(mappings: &[PathMapping]) -> PathBuf {
 /// # Errors
 /// `Include file not found: <path>` when nothing is there, or a message saying the template was not packed.
 pub fn include_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    include_packed(vm, args, true)
+}
+
+/// `__bxIncludeTemplate( path )` for a program with packed templates and no compiler: BoxLang's
+/// `includeTemplate( path, externalOnly, forceRelative = false )`, which a scheduled task that runs a template
+/// calls (see `__bxScheduleFetcher` in the prelude). It is [`include_bif`] without `forceRelative`, so an absolute
+/// path that names a file is taken as it is, as in a program run from source.
+///
+/// # Errors
+/// As [`include_bif`].
+pub fn include_template_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    include_packed(vm, args, false)
+}
+
+/// Resolves and runs the include named by `args[0]` from the packed store; `force_relative` is BoxLang's flag.
+fn include_packed(vm: &mut dyn BxVM, args: &[BxValue], force_relative: bool) -> Result<BxValue, String> {
     let path = args.first().map(|v| vm.to_string(*v)).ok_or("include() expects 1 argument")?;
     let root = root_folder(&vm.path_mappings());
     let store = packed();
     let in_store = |candidate: &Path| store.as_ref().is_some_and(|s| s.find(candidate, &root).is_some());
-    let target = crate::paths::resolve_include_for_vm(vm, &path, true, &in_store)?;
+    let target = crate::paths::resolve_include_for_vm(vm, &path, force_relative, &in_store)?;
     if !target.is_template {
         let text = std::fs::read_to_string(&target.path).map_err(|e| format!("Failed to read include file {}: {e}", target.path.display()))?;
         vm.write_output(&text);

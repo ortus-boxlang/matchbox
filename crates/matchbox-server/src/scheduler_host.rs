@@ -9,7 +9,7 @@
 //! here (`__bxSchedulerServe`), so there is one scheduler for the whole server.
 
 use matchbox_compiler::{compile_with_treeshaking, parser};
-use matchbox_vm::{services, vm::VM};
+use matchbox_vm::{services, types::BxNativeFunction, vm::VM};
 use std::thread::JoinHandle;
 
 /// The program the scheduler thread runs: it waits until the server stops. While it waits the VM runs
@@ -62,7 +62,12 @@ impl SchedulerHost {
 /// never shuts them down on its own, not when it has no work and not when its VM fails; it waits for
 /// [`SchedulerHost::stop`] first.
 fn host_main(inbox: matchbox_vm::bifs::scheduler::RemoteInbox) -> anyhow::Result<()> {
-    let mut vm = VM::new();
+    // A task that runs a template (`path` and `file` in the tasks file) includes it with the same functions a program
+    // run from source has, so it resolves the path with the one resolver and can include more templates.
+    let mut bifs = std::collections::HashMap::new();
+    bifs.insert("include".to_string(), matchbox_compiler::include::include_bif as BxNativeFunction);
+    bifs.insert("__bxIncludeTemplate".to_string(), matchbox_compiler::include::include_disk_template_bif as BxNativeFunction);
+    let mut vm = VM::new_with_bifs(bifs, std::collections::HashMap::new());
     if let Some((raw, home)) = services::process_config() {
         services::configure(&services::ServiceConfig { raw: &raw, home: &home }).map_err(anyhow::Error::msg)?;
     }

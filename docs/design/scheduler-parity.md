@@ -217,3 +217,19 @@ VM values cannot cross threads, so the call crosses as text. The scheduler threa
 ## Cluster record reads
 
 A node only reads the records of its peers and never rewrites them. `__bxClusterRead` is the one function that reads a cluster record and it uses `getQuiet`: MatchBox's file store writes the access counters back on `get`, which could recreate a record its owner had just withdrawn. BoxLang's file store does not write on a read.
+
+## Template tasks in a native binary and in the server scheduler
+
+A task with no `url` runs a template through `__bxIncludeTemplate` (see S17). That function is the include of a
+program run from source, so the two runtimes that do not run from source register their own, both resolving the path
+with the one path resolver (`docs/design/path-resolution.md`):
+
+- the native runner (and a native program built by the CLI) registers `matchbox_vm::templates::include_template_bif`, which is `include`
+  without `forceRelative` and serves the template from the packed store;
+- the server's scheduler VM registers `matchbox_compiler::include::include_disk_template_bif` (and `include`), as a
+  program run from source does, because the server has a compiler.
+
+A failed run is logged like BoxLang's default `onAnyTaskError`: `Task [<scheduler>.<task>] has failed with <message>`
+at `ERROR` in `scheduler.log`. A scheduler class that defines its own `onAnyTaskError` replaces the line, as it does in
+BoxLang. The message of a template that throws carries the VM's `VM Runtime Error: <type>:` prefix, because the error
+crosses the include call as text.

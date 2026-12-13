@@ -169,3 +169,33 @@ fn bx_schedule_in_a_request_reaches_the_one_scheduler_of_the_server() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_persisted_task_runs_its_template_in_the_scheduler_service_and_logs_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let webroot = dir.path().join("web");
+    std::fs::create_dir_all(&webroot).unwrap();
+    let marker = dir.path().join("ran.txt");
+    std::fs::write(dir.path().join("job.bxs"), format!("fileWrite( \"{}\", \"template ran\" );\n", json_path(&marker))).unwrap();
+    std::fs::write(dir.path().join("bad.bxs"), "throw( type = \"Application\", message = \"boom from the template\" );\n").unwrap();
+    // `run` starts a task that is not due until 2099, so the test does not wait for a tick.
+    std::fs::write(webroot.join("index.bxs"), "bx:schedule action=\"run\" task=\"good\";\nbx:schedule action=\"run\" task=\"bad\";\nwriteOutput( 'asked' );\n").unwrap();
+    let task = |name: &str, file: &str| format!("{{ \"task\": \"{name}\", \"scheduler\": \"bxschedule\", \"path\": \"{}\", \"file\": \"{file}\", \"interval\": \"3600\", \"startDate\": \"2099-01-01\" }}", json_path(dir.path()));
+    let tasks = dir.path().join("tasks.json");
+    std::fs::write(&tasks, format!("[ {}, {} ]", task("good", "job.bxs"), task("bad", "bad.bxs"))).unwrap();
+    let config = dir.path().join("cfg.json");
+    std::fs::write(&config, format!("{{ \"scheduler\": {{ \"tasksFile\": \"{}\" }} }}", json_path(&tasks))).unwrap();
+    let (_server, port, _stdout) = start_server(&home, &webroot, &config);
+
+    let response = http(port, "GET /index.bxs HTTP/1.0\r\nHost: localhost\r\n\r\n");
+    assert!(response.ends_with("asked"), "{response}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !marker.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "template ran", "the task's template did not run");
+    let log = wait_for_log(&home.join("logs/scheduler.log"), "Task [bxschedule.bad] has failed with");
+    assert!(log.contains("Task [bxschedule.bad] has failed with") && log.contains("boom from the template"), "{log}");
+}
