@@ -139,6 +139,8 @@ Supported scopes in MatchBox:
 | `local` / `var` | Function-local variable scope |
 | arguments | Function argument scope |
 
+The `variables` scope is a struct, as in BoxLang: `variables.keyExists( "a" )`, `variables.count()`, `variables.each( fn )`, `variables[ "a" ]` and every other struct member function work on it, in a class and in a script. `this` is not a struct, in BoxLang or here, so `this.keyExists()` is an error. Difference: the script-level `variables` scope is backed by the VM's globals, so listing it (`keyArray()`, `count()`) also shows the prelude functions (built-ins written in BoxLang) that the program uses; the native built-ins and the `server` and `request` scopes are left out.
+
 ---
 
 ## Type System
@@ -182,3 +184,19 @@ To maximize compatibility with the JVM BoxLang runtime:
 5. **Keep scoping simple** — use `var` for locals and avoid web-specific scopes.
 
 Code that follows these rules will run identically on both MatchBox and the JVM runtime.
+
+---
+
+## `getFunctionList()`
+
+`getFunctionList()` returns the same shape as BoxLang's: an ordered struct keyed by function name, each value `{ module, className, namespace, arguments, isGlobal }` with `arguments` a struct of `{ validators, annotations, type, required, documentation, defaultValue }` per parameter. What differs:
+
+| | BoxLang | MatchBox |
+| :--- | :--- | :--- |
+| Which functions | every BIF of the JVM runtime (about 730 on 1.20) | the BIFs this VM has registered, including those modules and plugins add; nothing is invented. The prelude functions (BIFs written in BoxLang) are compiled into a program only when it uses them, so only those are not listed |
+| Key spelling | the Java class's name (`ArrayAppend`) | lower case (`arrayappend`); lookups are case-insensitive either way |
+| `className` | the Java class | an empty string |
+| Argument `type`, `validators`, `annotations`, `documentation` | the declared ones | `any`, and empty |
+| Argument `required` | declared | true for a native parameter that has no default, and for the required parameters of a function written in BoxLang |
+| Argument names | as declared (`sortType`) | lower case; only the parameters the BIF declares are listed, and a BIF that declares none lists none |
+| `module` and `namespace` | `---` for a core function | `---` |

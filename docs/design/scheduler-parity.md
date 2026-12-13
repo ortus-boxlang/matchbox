@@ -213,3 +213,7 @@ A Java thread that is interrupted raises `InterruptedException` where it blocks.
 ## Server: `bx:schedule` in a request
 
 VM values cannot cross threads, so the call crosses as text. The scheduler thread calls `serve_remote_calls()`, which installs a channel (`REMOTE`, a process-wide sender; an inbox on the thread) and runs a loop that calls `__bxSchedulerServe()` every 20 ms. In any other thread `__bxScheduleComponent` asks `__bxSchedulerRemote()`: when a scheduler thread serves calls and this is not it, the attributes are sent as JSON (`__bxSchedulerRemoteCall`, which blocks the request's thread up to 120 s), `__bxSchedulerServe` runs the same function there and answers with the result as JSON or the message of the error (`__bxSchedulerRemoteReply`), which is raised in the request as an `Application` error. `list` without `result` prints in the request, not on the scheduler thread. When the scheduler thread stops serving, calls get an error and later `bx:schedule` calls fall back to the request's own VM. Only the tag is forwarded.
+
+## Cluster record reads
+
+A node only reads the records of its peers and never rewrites them. `__bxClusterRead` is the one function that reads a cluster record and it uses `getQuiet`: MatchBox's file store writes the access counters back on `get`, which could recreate a record its owner had just withdrawn. BoxLang's file store does not write on a read.

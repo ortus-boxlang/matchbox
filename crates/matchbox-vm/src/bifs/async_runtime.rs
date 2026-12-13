@@ -325,6 +325,7 @@ fn thread_scope(vm: &mut dyn BxVM) -> Result<usize, String> {
         }
     }
     let id = vm.struct_new();
+    vm.struct_set_scope(id, "bxthread");
     vm.insert_global("bxthread".to_string(), BxValue::new_ptr(id));
     Ok(id)
 }

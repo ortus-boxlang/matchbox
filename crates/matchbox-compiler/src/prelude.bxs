@@ -1502,20 +1502,20 @@ function __bxClusterWriteNode(node) {
  */
 function __bxClusterPeers(s) {
     var store = cache(s.cache);
-    var found = store.get(s.nodesKey);
+    var members = __bxClusterRead(store, s.nodesKey);
     var peers = [];
-    if (!found.isPresent()) {
+    if (isNull(members)) {
         return peers;
     }
     var now = __bxClusterNow();
-    for (var id in listToArray(found.get(), chr(10))) {
+    for (var id in listToArray(members, chr(10))) {
         id = trim(id);
         if (!len(id) || id == s.node) {
             continue;
         }
-        var record = store.get(s.nodeKeyPrefix & id);
-        if (record.isPresent() && record.get().heartbeatAt + s.heartbeatSeconds * 3000 > now) {
-            peers.append(record.get());
+        var record = __bxClusterRead(store, s.nodeKeyPrefix & id);
+        if (!isNull(record) && record.heartbeatAt + s.heartbeatSeconds * 3000 > now) {
+            peers.append(record);
         }
     }
     return peers;
@@ -1573,10 +1573,13 @@ function __bxClusterDelay(info) {
 }
 
 /**
- * Reads a cluster record from the coordination cache, null when there is none.
+ * Reads a cluster record from the coordination cache, null when there is none. Every read of a cluster
+ * record goes through here and is quiet: the record belongs to the node that wrote it, and a plain `get`
+ * on a file store writes the access counters back, which can bring a record its owner just withdrew
+ * back to life and overwrite a fresher heartbeat with a stale copy.
  */
 function __bxClusterRead(store, key) {
-    var found = store.get(key);
+    var found = store.getQuiet(key);
     if (found.isPresent()) {
         return found.get();
     }

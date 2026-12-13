@@ -1,0 +1,18 @@
+// getLockName on every scope BoxLang 1.20 gives it (the application scope of the CLI runtime has none).
+function show( label, body ) {
+    try { println( label & ": " & body() ); } catch ( any e ) { println( label & " threw: " & e.message ); }
+}
+function f( a ) {
+    show( "local.getLockName", () => local.getLockName().reReplace( "[0-9]+$", "N" ) );
+    show( "arguments.getLockName", () => arguments.getLockName().reReplace( "[0-9]+$", "N" ) );
+    show( "local lock is stable", () => local.getLockName() == local.getLockName() );
+    show( "local differs from arguments", () => local.getLockName() != arguments.getLockName() );
+}
+f( 1 );
+show( "variables.getLockName", () => variables.getLockName().reReplace( "[0-9]+$", "N" ) );
+show( "variables lock is stable", () => variables.getLockName() == variables.getLockName() );
+show( "request.getLockName", () => request.getLockName().reReplace( "[0-9]+$", "N" ) );
+show( "request lock is stable", () => request.getLockName() == request.getLockName() );
+show( "server.getLockName", () => server.getLockName().reReplace( "[0-9]+$", "N" ) );
+show( "variables differs from request", () => variables.getLockName() != request.getLockName() );
+show( "plain struct getLockName", () => { var s = {}; return s.getLockName(); } );

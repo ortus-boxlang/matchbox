@@ -1,0 +1,36 @@
+variables.keyExists: true
+variables.keyExists case: true
+variables.keyExists missing: false
+variables.get: 1
+variables.find: two
+variables.count: true
+variables.len: true
+variables.isEmpty: false
+variables.keyArray: true
+variables.keyList: true
+variables.insert: 3
+variables.update: 4
+variables.delete: false
+variables.append: 5
+variables.filter: 1
+variables.map: true
+variables.each: true
+variables.some: true
+variables.every: true
+variables.reduce: true
+variables.findKey: 1
+variables.keyExists on a stored function: true
+local.keyExists: true
+local.count: 1
+local.keyArray: mine
+arguments.keyExists: true
+arguments.count: 2
+arguments.keyList: x,y
+arguments.len: 2
+variables.keyExists in a function: true
+request.keyExists: true
+request.keyExists missing: false
+request.count: 1
+request.get: m
+server.keyExists missing: false
+server.isEmpty: false

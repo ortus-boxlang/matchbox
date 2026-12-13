@@ -1,0 +1,10 @@
+is struct: true
+ordered: true
+has entries: true
+count matches: true
+unknown name: false
+case insensitive: true
+abs: module,className,namespace,arguments,isGlobal | module=--- namespace=--- isGlobal=true | value:validators,annotations,type,required,documentation,defaultValue:required=true
+len: module,className,namespace,arguments,isGlobal | module=--- namespace=--- isGlobal=true | value:validators,annotations,type,required,documentation,defaultValue:required=true
+len default: true
+arguments struct: true
