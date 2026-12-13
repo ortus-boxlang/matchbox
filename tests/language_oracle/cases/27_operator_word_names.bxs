@@ -1,0 +1,39 @@
+// Operator words as function names, `static` as a variable outside a class, and `include(` as a function call.
+function and( a ) { return "and:" & a; }
+function or( a ) { return "or:" & a; }
+function eq( a ) { return "eq:" & a; }
+function is( a ) { return "is:" & a; }
+function contains( a ) { return "contains:" & a; }
+function gt( a ) { return "gt:" & a; }
+println( and( 1 ) );
+println( or( 2 ) );
+println( eq( 3 ) );
+println( is( 4 ) );
+println( contains( 5 ) );
+println( gt( 6 ) );
+// The operators themselves are unchanged.
+println( ( 1 eq 1 ) & " " & ( 1 is 2 ) & " " & ( true and ( 1 gt 0 ) ) & " " & ( false or ( 2 gt 1 ) ) & " " & ( "abc" contains "b" ) );
+
+static = 5;
+static++;
+println( "static variable: " & static );
+function useStatic( static ) {
+    var other = static * 2;
+    return other;
+}
+println( "static argument: " & useStatic( 4 ) );
+function localStatic() {
+    var static = "local";
+    static &= "!";
+    return static;
+}
+println( "static local: " & localStatic() );
+
+include = "a variable";
+println( include );
+try {
+    include( "nothing.bxs" );
+    println( "included" );
+} catch ( any e ) {
+    println( "include( ... ) is a function call that fails" );
+}

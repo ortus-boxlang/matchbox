@@ -1083,7 +1083,7 @@ impl Compiler {
                 if !inlined {
                     let include_idx = self
                         .chunk
-                        .add_constant(Constant::String(BoxString::new("include")));
+                        .add_constant(Constant::String(BoxString::new("__bxinclude")));
                     self.chunk
                         .emit1(op::GET_GLOBAL, include_idx, stmt.line as u32);
                     self.compile_expression(expr)?;
@@ -2582,7 +2582,8 @@ impl Compiler {
                     .get(&lower_name)
                     .map(|p| p.to_lowercase().starts_with("js:"))
                     == Some(true);
-                if lower_name == "static" {
+                // Outside a class `static` is a name like any other, as in BoxLang; in a class it is the static scope.
+                if lower_name == "static" && self.class_name.is_some() {
                     let owner = self.class_name.as_ref().context("Static scope requires a declaring class")?;
                     let idx = self.chunk.add_constant(Constant::String(BoxString::new(&BxClass::constructor_name(owner))));
                     self.chunk.emit1(op::GET_STATIC_SCOPE, idx, expr.line);
