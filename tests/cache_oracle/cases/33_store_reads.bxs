@@ -15,7 +15,7 @@ for ( store in [ "FileSystemStore", "ConcurrentStore" ] ) {
 	m = c.getCachedObjectMetadata( "key one" );
 	p( "metadata keys", ts( m.metadata.keyArray().sort( "text" ) ) );
 	if ( store == "FileSystemStore" ) {
-		p( "metadata path", right( m.metadata.path, 20 ) );
+		p( "metadata path", right( replace( m.metadata.path, char( 92 ), "/", "all" ), 20 ) );
 		before = hash( fileReadBinary( props.directory & "/key one.cache" ) );
 	}
 	p( "hits at start", m.hits );
