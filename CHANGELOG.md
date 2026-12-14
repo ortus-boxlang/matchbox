@@ -33,8 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Terminal UI**: a styled canvas with pictures, `imageDecode()`, raw terminal output, mouse motion with `tui.set_mouse_motion()`, native programs, and `bif-tui` in published builds. See `docs/tui.md`.
 - **Release SBOM and checksums**: every release publishes a CycloneDX SBOM and a checksum for each file.
 - Webroot static assets send an ETag and answer `If-None-Match` with 304.
+- **`asyncAll()` and `asyncAny()`**, and futures keep the real exception for `onError()` and `exceptionally()`; `then()` and `onError()` return a new future, and `thenApply()` and `isCancelled()` exist.
+- **`lock` takes real locks**: `name`, `scope`, `type`, `timeout` and `throwOnTimeout` work as in BoxLang, including `lock scope="application"` with an `Application.bx`.
 
 ### Changed
+- **`getModuleList()` and `getModuleInfo()` records** have all 28 keys of BoxLang 1.20's, spelled as BoxLang spells them (`Id`, `webURL`).
+- **`a.b = 1` creates `a` as a struct** when `a` is not set, as in BoxLang.
 - **Queries follow BoxLang**: `q.col` reads the current row, an unknown column raises, a bare column name works inside `for ( row in query )`, and `queryExecute()` results, events and options (`this.queryOptions`, `this.queryTransformers`) have BoxLang's shape.
 - **Query of queries** supports more SQL: `SELECT *`, `IN`, `BETWEEN`, `LIKE` sets, `||` and more functions.
 - **Cached queries** are stored in the cache service, and a write no longer clears the query cache, as in BoxLang.
@@ -46,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each class is compiled and stored once, which shrinks native binaries. The bytecode format changed: rebuild `.bxb` files and native binaries.
 
 ### Fixed
+- A failing program exits non-zero even while async or scheduled tasks are still running; it used to exit 0.
 - Operator words (`and`, `eq`, ...), `static` and `include(` follow BoxLang's parsing, and `include`, `default`, `class` and the other soft keywords work as names.
 - The `variables` scope answers the struct member functions and calls functions stored in it.
 - Reading an undefined variable at the top of a script, a missing struct key, arithmetic on text, and `first()` or `last()` of an empty array raise errors, as in BoxLang.

@@ -80,6 +80,11 @@ pub fn register_async_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("futureexceptionally".to_string(), NativeBif::positional(future_exceptionally));
     bifs.insert("futurethen".to_string(), NativeBif::positional(future_then));
     bifs.insert("futuregetasattempt".to_string(), NativeBif::positional(future_get_as_attempt));
+    bifs.insert("futureiscancelled".to_string(), NativeBif::positional(future_is_cancelled));
+    bifs.insert("exceptiongetmessage".to_string(), NativeBif::positional(exception_get_message));
+    bifs.insert("exceptiongetdetail".to_string(), NativeBif::positional(exception_get_detail));
+    bifs.insert("asyncall".to_string(), NativeBif { func: async_all, params: params!["futures", "executor"] });
+    bifs.insert("asyncany".to_string(), NativeBif { func: async_any, params: params!["futures", "executor"] });
     bifs.insert("asyncallapply".to_string(), NativeBif { func: async_all_apply, params: params!["items", "mapper", "errorhandler", "executor", "timeout" = Int(0), "timeunit" = Str("SECONDS")] });
     bifs.insert("executornew".to_string(), NativeBif { func: executor_new, params: params!["name", "type", "maxthreads" = Int(10)] });
     bifs.insert("executorget".to_string(), NativeBif { func: executor_get, params: params!["name" = Str("io-tasks")] });
@@ -181,20 +186,22 @@ fn future_is_done(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String
     )))
 }
 
+/// Implements `future.exceptionally( handler )` (and `onError`): a new future that holds the
+/// value of this one, or what `handler` returns for its exception.
 fn future_exceptionally(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() != 2 {
         return Err("exceptionally() expects an error handler".to_string());
     }
-    vm.future_on_error(args[0].as_gc_id().ok_or("Value is not a future")?, args[1]);
-    Ok(args[0])
+    vm.future_derive(args[0], args[1], true)
 }
 
+/// Implements `future.then( handler )` (and `thenApply`): a new future that holds what `handler`
+/// returns for the value of this one, or fails with its exception.
 fn future_then(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() != 2 {
         return Err("then() expects a continuation".to_string());
     }
-    vm.future_on_success(args[0].as_gc_id().ok_or("Value is not a future")?, args[1]);
-    Ok(args[0])
+    vm.future_derive(args[0], args[1], false)
 }
 
 fn future_get_as_attempt(_vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -202,6 +209,95 @@ fn future_get_as_attempt(_vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue
         return Err("getAsAttempt() expects a future".to_string());
     }
     Ok(args[0])
+}
+
+fn future_is_cancelled(_vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    if args.len() != 1 {
+        return Err("isCancelled() expects a future".to_string());
+    }
+    // Futures are never cancelled: a cancel request completes them exceptionally instead.
+    Ok(BxValue::new_bool(false))
+}
+
+fn exception_field(vm: &mut dyn BxVM, args: &[BxValue], key: &str) -> Result<BxValue, String> {
+    let id = args
+        .first()
+        .and_then(|value| value.as_gc_id())
+        .ok_or_else(|| "Value is not an exception".to_string())?;
+    Ok(vm.struct_get(id, key))
+}
+
+/// Implements `exception.getMessage()` for exception structs.
+fn exception_get_message(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    exception_field(vm, args, "message")
+}
+
+/// Implements `exception.getDetail()` for exception structs.
+fn exception_get_detail(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    exception_field(vm, args, "detail")
+}
+
+/// Turns the items of `asyncAll()` / `asyncAny()` into futures: futures are used as given and
+/// functions are started on the scheduler.
+fn futures_from_items(vm: &mut dyn BxVM, args: &[BxValue], name: &str) -> Result<Vec<BxValue>, String> {
+    let items = args
+        .first()
+        .filter(|value| vm.is_array_value(**value))
+        .and_then(|value| value.as_gc_id())
+        .ok_or_else(|| format!("{}() expects an array of futures or functions", name))?;
+    if let Some(executor) = args.get(1).filter(|value| !value.is_null() && vm.is_string_value(**value)) {
+        let executor = vm.to_string(*executor);
+        if !executors().lock().map_err(|_| "Executor registry lock poisoned".to_string())?.contains(&executor) {
+            return Err(format!("Executor '{}' does not exist", executor));
+        }
+    }
+    let chunk = vm
+        .current_chunk()
+        .ok_or_else(|| "No chunk context available".to_string())?;
+    let mut futures = Vec::new();
+    for index in 0..vm.array_len(items) {
+        let item = vm.array_get(items, index);
+        if vm.future_status(item).is_some() {
+            futures.push(item);
+        } else if item.as_gc_id().is_some() {
+            let future = vm.spawn_by_value(&item, Vec::new(), 0, chunk.clone()).map_err(|_| {
+                format!("Invalid future type: {}. Expected BoxFuture, CompletableFuture, or Function", vm.type_name_from_value(item).unwrap_or_else(|| "unknown".to_string()))
+            })?;
+            futures.push(future);
+        } else {
+            return Err(format!(
+                "Invalid future type: {}. Expected BoxFuture, CompletableFuture, or Function",
+                vm.type_name_from_value(item).unwrap_or_else(|| "unknown".to_string())
+            ));
+        }
+    }
+    Ok(futures)
+}
+
+/// Implements `asyncAll( futures, executor )`.
+///
+/// Runs every future or function and returns a future holding the array of their results in
+/// input order. It fails as soon as one of them fails. `executor` is validated by name only.
+///
+/// # Errors
+/// Returns an error when `futures` is not an array, an item is neither a future nor a function,
+/// or the named executor does not exist.
+fn async_all(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let futures = futures_from_items(vm, args, "asyncAll")?;
+    vm.future_combine(futures, false)
+}
+
+/// Implements `asyncAny( futures, executor )`.
+///
+/// Runs every future or function and returns a future holding the result of the first one to
+/// finish (an empty array gives a future holding null).
+///
+/// # Errors
+/// Returns an error when `futures` is not an array, an item is neither a future nor a function,
+/// or the named executor does not exist.
+fn async_any(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let futures = futures_from_items(vm, args, "asyncAny")?;
+    vm.future_combine(futures, true)
 }
 
 /// Implements `asyncAllApply( items, mapper, errorHandler, executor, timeout, timeUnit )`.

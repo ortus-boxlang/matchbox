@@ -10,3 +10,5 @@ cargo test --test language_oracle_tests
 ```
 
 `01_java_cast`: `javaCast()`. `rustCast()` has no BoxLang counterpart; `tests/scripts/cast_rust_cast.bxs` covers it.
+
+`folders/` holds cases that need an `Application.bx` beside the script (or none): each folder has `main.bxs`, an optional `Application.bx` and `expected.out`, recorded by running BoxLang 1.20 on `main.bxs` in that folder. `language_oracle_tests` runs them from source and as a `--target native` binary built in the folder and started from another one.

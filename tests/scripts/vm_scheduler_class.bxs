@@ -1,24 +1,39 @@
 // A scheduler class: scheduler is injected, configure() registers the tasks, the hooks fire.
+// Every wait polls a condition against a deadline (never a fixed sleep as the only wait) and every
+// assertion runs here on the main fiber after the wait: an assert that raises inside a scheduled task or
+// a hook is swallowed by the scheduler, so nothing a task does is asserted from inside it.
 class HookedJobs {
     function configure() {
         scheduler.setSchedulerName( "hookedjobs" );
         scheduler.task( "ok" ).call( function() { return 7; } ).every( 100, "milliseconds" );
         scheduler.task( "bad" ).call( function() { throw( "boom" ); } ).every( 100, "milliseconds" );
     }
-    function onStartup() { server.hooks = { startup: 1, shutdown: 0, before: 0, after: 0, success: 0, failure: 0 }; }
+    function onStartup() { server.hooks = { startup: 1, shutdown: 0, before: 0, after: 0, success: 0, failure: 0, successTasks: {}, failureTasks: {} }; }
     function onShutdown() { server.hooks.shutdown = 1; }
     function beforeAnyTask( task ) { server.hooks.before++; }
     function afterAnyTask( task, result ) { server.hooks.after++; }
-    function onAnyTaskSuccess( task, result ) { server.hooks.success++; }
-    function onAnyTaskError( task, error ) { server.hooks.failure++; }
+    function onAnyTaskSuccess( task, result ) { server.hooks.success++; server.hooks.successTasks[ task.getName() ] = 1; }
+    function onAnyTaskError( task, error ) { server.hooks.failure++; server.hooks.failureTasks[ task.getName() ] = 1; }
+}
+function must( ok, message ) { if ( !ok ) { throw( message ); } }
+function waitUntil( check, ms ) {
+    var began = getTickCount();
+    while ( !check() && getTickCount() - began < ms ) { sleep( 10 ); }
+    return check();
 }
 s = schedulerStart( "HookedJobs" );
 assert( s.getSchedulerName() == "hookedjobs" );
 assert( schedulerGet( "hookedjobs" ).hasStarted() );
-sleep( 450 );
+// A loaded runner can stall the scheduler thread: wait (bounded) until both tasks have run three times.
+reached = waitUntil( function() { return server.hooks.success >= 3 && server.hooks.failure >= 3; }, 10000 );
 s.shutdown();
+must( reached, "the tasks did not run three times before the deadline: " & serializeJSON( server.hooks ) );
+must( waitUntil( function() { return !s.hasStarted(); }, 10000 ), "the scheduler did not stop" );
 assert( !s.hasStarted() );
 assert( server.hooks.startup == 1 && server.hooks.shutdown == 1 );
 assert( server.hooks.before >= 6 );
 assert( server.hooks.success >= 3 && server.hooks.failure >= 3 );
 assert( server.hooks.after == server.hooks.success + server.hooks.failure );
+// Only the task that throws may fail, and only the one that returns may succeed.
+must( structKeyList( server.hooks.successTasks ) == "ok", "success hooks fired for: " & structKeyList( server.hooks.successTasks ) );
+must( structKeyList( server.hooks.failureTasks ) == "bad", "failure hooks fired for: " & structKeyList( server.hooks.failureTasks ) );

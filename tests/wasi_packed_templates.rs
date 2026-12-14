@@ -61,7 +61,7 @@ fn the_program_a_wasi_build_embeds_serves_its_templates_to_include() {
 
     let mut application: Application = matchbox_vm::types::shared::decode(&embedded).unwrap();
     let mut bifs = HashMap::new();
-    bifs.insert("include".to_string(), include_bif as BxNativeFunction);
+    bifs.insert("__bxinclude".to_string(), include_bif as BxNativeFunction);
     let mut vm = VM::new_with_bifs(bifs, HashMap::new());
     application.install_packed(&mut vm);
     vm.output_buffer = Some(String::new());

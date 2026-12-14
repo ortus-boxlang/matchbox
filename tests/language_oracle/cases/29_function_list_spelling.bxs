@@ -1,0 +1,43 @@
+// getFunctionList(): the spelling of the names, and the type and requiredness of the arguments, as BoxLang prints them.
+functionList = getFunctionList();
+
+function show( name, argumentNames ) {
+    var key = functionList.keyArray().filter( ( k ) => k.compareNoCase( name ) == 0 );
+    if ( !key.len() ) {
+        println( name & ": not listed" );
+        return;
+    }
+    var entry = functionList[ key[ 1 ] ];
+    var parts = [];
+    for ( var argumentName in argumentNames ) {
+        var argument = entry.arguments.keyArray().filter( ( k ) => k.compareNoCase( argumentName ) == 0 );
+        if ( argument.len() ) {
+            var details = entry.arguments[ argument[ 1 ] ];
+            parts.append( argument[ 1 ] & ":" & details.type & ":" & details.required );
+        } else {
+            parts.append( argumentName & ": no such argument" );
+        }
+    }
+    println( key[ 1 ] & " | " & parts.toList( ", " ) );
+}
+
+show( "abs", [ "value" ] );
+show( "ArrayAppend", [ "array", "value" ] );
+show( "arrayLen", [ "array" ] );
+show( "structKeyExists", [ "struct", "key" ] );
+show( "structCount", [ "struct" ] );
+show( "len", [ "value" ] );
+show( "ucase", [ "string" ] );
+show( "listFind", [ "list", "value" ] );
+show( "listToArray", [ "list" ] );
+show( "reverse", [ "string" ] );
+show( "isNumeric", [ "value" ] );
+show( "now", [] );
+show( "arraySort", [ "array" ] );
+show( "arrayMap", [ "array", "callback" ] );
+show( "structMap", [ "struct", "callback" ] );
+
+// The list holds the built-ins, not the program's own functions.
+function myOwnFunction() { return 1; }
+println( "own function listed: " & functionList.keyExists( "myOwnFunction" ) );
+println( "keys are ordered: " & ( functionList.keyArray().sort( "textnocase" ).toList() == functionList.keyArray().toList() ) );

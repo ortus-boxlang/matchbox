@@ -2385,6 +2385,59 @@ fn module_inventory_bifs_expose_loaded_records_and_live_settings() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "module inventory OK\n");
 }
 
+/// The key set and value types of a module record as BoxLang 1.20 prints them for `docbox`, from
+/// `tests/module_record_parity/record_shape.bxs`. `classLoader` is a JVM object there and null here.
+const BOXLANG_RECORD_SHAPE: &str = "Id:string activated:boolean activatedOn:date activationTime:number author:string bifs:array \
+classLoader:null components:array customInterceptionPoints:array dependencies:array description:string enabled:boolean \
+interceptors:array invocationPath:string jarModule:boolean jdbcDrivers:array mapping:struct memberMethods:array name:string \
+nestedModules:array parentModule:null physicalPath:string publicMapping:struct registeredOn:date registrationTime:number \
+settings:struct version:string webURL:string";
+
+#[test]
+fn module_record_has_every_boxlang_field_with_the_same_types_plus_documented_extras() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = dir.path().join("module");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("ModuleConfig.bx"), r#"class { this.version = "5.2.0+8"; function configure() { settings.value = 7; } }"#).unwrap();
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/module_record_parity/record_shape.bxs");
+    let output = cli(dir.path(), &["--module", "module", script.to_str().unwrap()]);
+    success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let lines: std::collections::BTreeSet<&str> = stdout.lines().collect();
+    let expected: std::collections::BTreeSet<&str> = BOXLANG_RECORD_SHAPE.split_whitespace().collect();
+    let missing: Vec<_> = expected.difference(&lines).collect();
+    assert!(missing.is_empty(), "fields missing or of another type than BoxLang 1.20: {missing:?}\n{stdout}");
+    // MatchBox only adds these: `path` (the package folder), `moduleConfig` (the descriptor instance),
+    // `classProviders` and `runtime` (name and version of this runtime).
+    let extras: Vec<_> = lines.difference(&expected).map(|line| line.split(':').next().unwrap()).collect();
+    assert_eq!(extras, ["classProviders", "moduleConfig", "path", "runtime"], "{stdout}");
+}
+
+#[test]
+fn module_record_timestamps_follow_registration_and_activation() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = dir.path().join("module");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("ModuleConfig.bx"), r#"class {
+        function configure() { this.seen = moduleRecord.asStruct(); }
+        function onLoad() { this.loading = moduleRecord.asStruct(); }
+    }"#).unwrap();
+    fs::write(dir.path().join("app.bxs"), r#"
+        info = getModuleInfo("module");
+        if (!isDate(info.registeredOn) || !isDate(info.activatedOn) || info.activatedOn < info.registeredOn) { throw "Lifecycle dates missing or out of order"; }
+        if (!isNumeric(info.registrationTime) || info.registrationTime < 0 || !isNumeric(info.activationTime) || info.activationTime < 0) { throw "Lifecycle durations are not milliseconds"; }
+        // Unactivated while configuring and loading, as in BoxLang
+        instance = info.moduleConfig;
+        if (instance.seen.activated || !isNull(instance.seen.activatedOn) || !isDate(instance.seen.registeredOn)) { throw "Record looked activated during configure"; }
+        if (instance.loading.activated) { throw "Record looked activated during onLoad"; }
+        if (!isSimpleValue(info.Id) || len(info.Id) != 36 || getModuleList().module.Id != info.Id) { throw "Id is not a stable UUID"; }
+        if (info.runtime.name != "matchbox" || !len(info.runtime.version)) { throw "Runtime info missing"; }
+        println("record lifecycle OK");"#).unwrap();
+    let output = cli(dir.path(), &["--module", "module", "app.bxs"]);
+    success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "record lifecycle OK\n");
+}
+
 #[test]
 fn module_lifecycle_interception_points_emit_live_records_in_dependency_order() {
     let dir = tempfile::tempdir().unwrap();

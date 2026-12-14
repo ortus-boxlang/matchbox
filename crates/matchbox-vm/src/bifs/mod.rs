@@ -121,8 +121,10 @@ mod conversion;
 mod crypto;
 mod array_callbacks;
 mod async_runtime;
+mod function_list;
 #[cfg(feature = "bif-datasource")]
 pub(crate) mod datasource;
+pub(crate) mod lock;
 #[cfg(feature = "bif-datasource")]
 pub(crate) mod transaction;
 #[cfg(feature = "bif-io")]
@@ -234,6 +236,11 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("getboxcontext".to_string(), NativeBif { func: system::get_box_context, params: params![] });
     bifs.insert("runthreadincontext".to_string(), NativeBif { func: system::run_thread_in_context, params: params!["applicationname", "sessionid", "context", "callback"] });
     bifs.insert("lock".to_string(), NativeBif { func: system::lock, params: params!["name", "timeout", "type"] });
+    bifs.insert("__bxlockbegin".to_string(), NativeBif { func: lock::lock_begin, params: params!["attributes"] });
+    bifs.insert("__bxlocktry".to_string(), NativeBif { func: lock::lock_try, params: params!["token"] });
+    bifs.insert("__bxlockheld".to_string(), NativeBif { func: lock::lock_held, params: params!["token"] });
+    bifs.insert("__bxscopenew".to_string(), NativeBif { func: lock::scope_new, params: params!["name"] });
+    bifs.insert("__bxlockend".to_string(), NativeBif { func: lock::lock_end, params: params!["token"] });
     bifs.insert("__supercall".to_string(), NativeBif::positional(system::super_call));
     bifs.insert("__mb_catch_matches".into(), NativeBif::positional(system::catch_matches));
     bifs.insert("__supercallnamed".to_string(), NativeBif::positional(system::super_call_named));
@@ -244,7 +251,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("__bxscopelockname".to_string(), NativeBif::positional(system::scope_lock_name));
     bifs.insert("getboxversioninfo".to_string(), NativeBif { func: system::get_box_version_info, params: params![] });
     bifs.insert("getcomponentlist".to_string(), NativeBif { func: system::get_component_list, params: params![] });
-    bifs.insert("getfunctionlist".to_string(), NativeBif { func: system::get_function_list, params: params![] });
+    bifs.insert("getfunctionlist".to_string(), NativeBif { func: function_list::get_function_list, params: params![] });
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     bifs.insert("getboxruntime".to_string(), NativeBif { func: system::get_box_runtime, params: params![] });
     bifs.insert("getmoduleinfo".to_string(), NativeBif { func: system::get_module_info, params: params!["module"] });
@@ -881,12 +888,8 @@ fn future_on_error(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
     if args.len() < 2 {
         return Err("onError() expects 2 arguments: (future, callback)".to_string());
     }
-    if let Some(id) = args[0].as_gc_id() {
-        vm.future_on_error(id, args[1]);
-        Ok(args[0])
-    } else {
-        Err("First argument to onError must be a future".to_string())
-    }
+    vm.future_derive(args[0], args[1], true)
+        .map_err(|_| "First argument to onError must be a future".to_string())
 }
 
 fn ucase(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

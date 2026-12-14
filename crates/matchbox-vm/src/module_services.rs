@@ -13,6 +13,8 @@ type Fields = Rc<RefCell<HashMap<String, BxValue>>>;
 #[derive(Debug)]
 struct ModuleRecord {
     fields: HashMap<String, BxValue>,
+    /// Lowercase field key to the key as BoxLang spells it (`webURL`, `Id`), used by `asStruct()`.
+    names: HashMap<String, String>,
 }
 impl BxNativeObject for ModuleRecord {
     fn get_property(&self, name: &str) -> BxValue {
@@ -22,7 +24,9 @@ impl BxNativeObject for ModuleRecord {
             .unwrap_or(BxValue::new_null())
     }
     fn set_property(&mut self, name: &str, value: BxValue) {
-        self.fields.insert(name.to_lowercase(), value);
+        let key = name.to_lowercase();
+        self.names.entry(key.clone()).or_insert_with(|| name.to_string());
+        self.fields.insert(key, value);
     }
     fn call_method(
         &mut self,
@@ -38,7 +42,7 @@ impl BxNativeObject for ModuleRecord {
             "asstruct" => {
                 let id = vm.struct_new();
                 for (key, value) in &self.fields {
-                    vm.struct_set(id, key, *value);
+                    vm.struct_set(id, self.names.get(key).unwrap_or(key), *value);
                 }
                 Ok(BxValue::new_ptr(id))
             }
@@ -59,6 +63,7 @@ pub(crate) fn record(
     module: &Module,
     instance: BxValue,
     settings: BxValue,
+    registered_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<BxValue> {
     let (mapping, name) = if let Some(value) = vm.instance_property(instance, "mapping") {
         if vm.is_struct_value(value) {
@@ -86,11 +91,22 @@ pub(crate) fn record(
         "mapping": mapping, "publicMapping": public_mapping,
         "dependencies": module.dependencies, "enabled": true, "activated": false,
         "parentModule":module.parent_module,"nestedModules":module.nested_modules,
-        "bifs": [], "memberMethods": []
+        "bifs": [], "memberMethods": [], "components": [],
+        // JVM-only fields of BoxLang's record: present for parity, with stand-in values.
+        "classLoader": null, "jarModule": false, "jdbcDrivers": [],
+        "activationTime": 0, "registrationTime": 0,
+        // MatchBox's own addition: which runtime produced the record.
+        "runtime": {"name": "matchbox", "version": env!("CARGO_PKG_VERSION")},
+        "Id": uuid::Uuid::new_v4().to_string(),
     });
     let mut fields = HashMap::new();
+    let mut names = HashMap::new();
+    let mut put = |fields: &mut HashMap<String, BxValue>, key: &str, value: BxValue| {
+        names.insert(key.to_lowercase(), key.to_string());
+        fields.insert(key.to_lowercase(), value);
+    };
     for (key, value) in json.as_object().unwrap() {
-        fields.insert(key.to_lowercase(), vm.json_to_bx(value.clone()));
+        put(&mut fields, key, vm.json_to_bx(value.clone()));
     }
     for (name, default) in [
         ("version", "1.0.0"),
@@ -101,11 +117,39 @@ pub(crate) fn record(
         let value = vm
             .instance_property(instance, name)
             .unwrap_or_else(|| BxValue::new_ptr(vm.string_new(default.into())));
-        fields.insert(name.to_lowercase(), value);
+        put(&mut fields, name, value);
     }
-    fields.insert("settings".into(), settings);
-    fields.insert("moduleconfig".into(), instance);
-    Ok(BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(ModuleRecord { fields })))))
+    // The descriptor's own arrays, so later changes to them show in the record as in BoxLang.
+    for name in ["interceptors", "customInterceptionPoints"] {
+        let value = match vm.instance_property(instance, name) {
+            Some(value) if vm.is_array_value(value) => value,
+            _ => BxValue::new_ptr(vm.array_new()),
+        };
+        put(&mut fields, name, value);
+    }
+    let registered_on = BxValue::new_ptr(vm.datetime_new(registered_at));
+    put(&mut fields, "registeredOn", registered_on);
+    put(&mut fields, "activatedOn", BxValue::new_null());
+    put(&mut fields, "settings", settings);
+    put(&mut fields, "moduleConfig", instance);
+    Ok(BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(ModuleRecord { fields, names })))))
+}
+
+/// Milliseconds from `since` to now, for the record's `registrationTime` and `activationTime`.
+pub(crate) fn elapsed_millis(since: chrono::DateTime<chrono::Utc>) -> i32 {
+    (chrono::Utc::now() - since).num_milliseconds().clamp(0, i32::MAX as i64) as i32
+}
+
+/// Marks the record activated (or not) with the timestamps BoxLang keeps: `activatedOn` is a date
+/// while active and null otherwise, and `activationTime` is the milliseconds the activation took.
+pub(crate) fn set_activation(vm: &mut VM, record: BxValue, active: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {
+    set_record(vm, record, "activated", BxValue::new_bool(active.is_some()))?;
+    let (on, time) = match active {
+        Some(started) => (BxValue::new_ptr(vm.datetime_new(chrono::Utc::now())), BxValue::new_int(elapsed_millis(started))),
+        None => (BxValue::new_null(), record_field(vm, record, "activationTime")),
+    };
+    set_record(vm, record, "activatedOn", on)?;
+    set_record(vm, record, "activationTime", time)
 }
 
 fn mapping(name: &str, path: &str, external: bool) -> serde_json::Value {
@@ -546,7 +590,7 @@ mod tests {
             resources: Default::default(),
         };
         let settings = BxValue::new_ptr(vm.struct_new());
-        let record = record(&mut vm, &module, BxValue::new_null(), settings).unwrap();
+        let record = record(&mut vm, &module, BxValue::new_null(), settings, chrono::Utc::now()).unwrap();
         services.register(&mut vm, "gc-test", record);
         for _ in 0..16 {
             vm.collect_garbage_now();
