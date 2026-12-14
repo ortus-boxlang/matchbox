@@ -1,0 +1,22 @@
+// Prints the sorted key set of a module record with a type name per value. Run it on BoxLang 1.20
+// (it reads the bundled `docbox` module) and on MatchBox with `--module module` (a fixture module
+// named `module`); tests/native_plugin_tests.rs compares the two outputs.
+modules = getModuleList();
+target = structKeyExists( modules, "docbox" ) ? "docbox" : "module";
+info = getModuleInfo( target );
+// list and info agree on the key set
+if ( modules[ target ].keyArray().sort( "text" ).toList() != info.keyArray().sort( "text" ).toList() ) {
+	println( "list and info differ" );
+}
+for ( key in info.keyArray().sort( "text" ) ) {
+	value = info[ key ];
+	if ( isNull( value ) ) { type = "null"; }
+	else if ( isArray( value ) ) { type = "array"; }
+	else if ( isStruct( value ) ) { type = "struct"; }
+	else if ( isNumeric( value ) ) { type = "number"; }
+	else if ( isBoolean( value ) ) { type = "boolean"; }
+	else if ( isDate( value ) ) { type = "date"; }
+	else if ( isSimpleValue( value ) ) { type = "string"; }
+	else { type = "object"; }
+	println( key & ":" & type );
+}
