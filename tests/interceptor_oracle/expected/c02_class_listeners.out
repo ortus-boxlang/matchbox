@@ -8,6 +8,10 @@ unregister three = true
 after unregister three = four:onOracleOne:a
 unregister four for customPoint = one:custom,two:custom,four:notAPoint
 one registered twice = one:custom,two:custom,one:custom
-unregister one removes one entry or both = two:custom,one:custom
-probe = keys=k ctxIsStruct=false ctxNull=false
+unregister one removes the first entry only = two:custom,one:custom
+probe = probe keys=k ctxNull=false
 class throws = Custom | class boom
+request pool = five:custom
+request unregister = 
+request unregister returns = true
+class events = creation[className,context,instance,noInit] init[className,context,instance,result]

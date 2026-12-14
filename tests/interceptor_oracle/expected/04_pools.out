@@ -1,8 +1,5 @@
 global announce = global
 request announce = request
-class in request pool = one:custom
-not in global = one:custom
-request unregister = 
-unregister returns = true
-request point only = two:onOracleOne:z
-async request pool = two:onOracleOne:z,request
+async request pool = request
+request state is not announced globally = 
+request state announced in the request pool = reqOnly

@@ -1,3 +1,0 @@
-class {
-	function throwEvent( data, context ) { throw( type="Custom", message="class boom" ); }
-}

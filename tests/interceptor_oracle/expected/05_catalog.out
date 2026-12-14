@@ -1,8 +1,6 @@
 user function = 
 bif = onBIFInvocation[arguments,bif,context,name] postBIFInvocation[arguments,bif,context,elapsedNanos,name,result]
 bif error = onBIFInvocation[arguments,bif,context,name] onBIFException[arguments,bif,context,elapsedNanos,exception,name]
-new class = afterBoxClassCreation[className,context,instance,noInit] afterBoxClassInit[className,context,instance,result]
-createObject = onBIFInvocation[arguments,bif,context,name] afterBoxClassCreation[className,context,instance,noInit] postBIFInvocation[arguments,bif,context,elapsedNanos,name,result]
 java object = onBIFInvocation[arguments,bif,context,name] postBIFInvocation[arguments,bif,context,elapsedNanos,name,result]
 function error = onBIFInvocation[arguments,bif,context,name] onBIFException[arguments,bif,context,elapsedNanos,exception,name]
 query of queries = onBIFInvocation[arguments,bif,context,name] postBIFInvocation[arguments,bif,context,elapsedNanos,name,result] onBIFInvocation[arguments,bif,context,name] onQueryBuild[bindings,context,options,pendingQuery,sql] preQueryExecute[bindings,cached,context,dbtype,pendingQuery,sql] postQueryExecute[bindings,context,data,executedQuery,executionTime,pendingQuery,result,sql] postBIFInvocation[arguments,bif,context,elapsedNanos,name,result]

@@ -1,4 +1,4 @@
-// The global pool and the request pool are separate.
+// The global pool and the request pool are separate, each with its own interception points.
 function p( label, value ) { println( label & " = " & value ); }
 log = [];
 boxRegisterInterceptor( ( d ) => { log.append( "global" ); }, "evPool" );
@@ -9,25 +9,13 @@ log.clear();
 boxAnnounce( "evPool", {}, "request" );
 p( "request announce", log.toList() );
 log.clear();
-// unregister from the request pool with a class
-one = new Listener( "one", log );
-boxRegisterRequestInterceptor( one, "customPoint" );
-boxAnnounce( "customPoint", {}, "request" );
-p( "class in request pool", log.toList() );
-boxAnnounce( "customPoint" );
-p( "not in global", log.toList() );
-log.clear();
-boxUnregisterRequestInterceptor( one );
-boxAnnounce( "customPoint", {}, "request" );
-p( "request unregister", log.toList() );
-p( "unregister returns", boxUnregisterRequestInterceptor( one ) );
-// request points are separate from global points
-boxRegisterInterceptionPoints( "onOracleOne", "request" );
-two = new Listener( "two", log );
-boxRegisterRequestInterceptor( two );
-boxAnnounce( "onOracleOne", { z : 1 }, "request" );
-boxAnnounce( "onOracleOne", { z : 1 } );
-p( "request point only", log.toList() );
 r = boxAnnounceAsync( "evPool", {}, "request" );
 r.get();
 p( "async request pool", log.toList() );
+log.clear();
+boxRegisterInterceptionPoints( "reqOnly", "request" );
+boxRegisterRequestInterceptor( ( d ) => { log.append( "reqOnly" ); }, "reqOnly" );
+boxAnnounce( "reqOnly" );
+p( "request state is not announced globally", log.toList() );
+boxAnnounce( "reqOnly", {}, "request" );
+p( "request state announced in the request pool", log.toList() );
