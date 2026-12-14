@@ -388,6 +388,17 @@ pub trait BxVM {
     /// Registers a function to be called with the data of each of the given events.
     fn register_interceptor_function(&mut self, _target: BxValue, _states: Vec<String>) -> Result<(), String> { Err("Interception unavailable".into()) }
     fn unregister_interceptor(&mut self, _target: BxValue) -> Result<(), String> { Err("Interception unavailable".into()) }
+    /// Registers `target` in `pool`: a class instance listens to the methods that are points of that pool, a
+    /// function or closure to each of `states`.
+    fn register_interceptor_in(&mut self, _pool: InterceptionPool, _target: BxValue, _states: Vec<String>) -> Result<(), String> { Err("Interception unavailable".into()) }
+    /// Removes the first entry of a class instance from each of `states` of `pool`, or from all states when empty.
+    fn unregister_interceptor_in(&mut self, _pool: InterceptionPool, _target: BxValue, _states: Vec<String>) -> Result<(), String> { Err("Interception unavailable".into()) }
+    /// Makes each of `names` an interception point of `pool`.
+    fn append_interception_points_in(&mut self, _pool: InterceptionPool, _names: Vec<String>) -> Result<(), String> { Err("Interception unavailable".into()) }
+    /// Calls the listeners of `pool` for the state `name`.
+    fn announce_in(&mut self, _pool: InterceptionPool, _name: &str, _data: BxValue) -> Result<(), String> { Err("Interception unavailable".into()) }
+    /// True when something listens for `name` in `pool`.
+    fn has_interceptors_in(&self, _pool: InterceptionPool, _name: &str) -> bool { false }
     fn new_interceptor(&mut self, _class: &str, _properties: BxValue, _name: &str, _record: Option<BxValue>) -> Result<BxValue, String> { Err("Interception unavailable".into()) }
     fn announce(&mut self, _name: &str, _data: BxValue) -> Result<(), String> { Err("Interception unavailable".into()) }
     /// True when `message` is the error of an exception that is already being raised, such as one thrown
@@ -451,6 +462,37 @@ pub trait BxVM {
 }
 
 pub type BxNativeFunction = fn(&mut dyn BxVM, &[BxValue]) -> Result<BxValue, String>;
+
+/// The interception pool a registration or announcement works on. BoxLang announces the runtime's own events in
+/// the `Global` pool and keeps a separate `Request` pool for the running request.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InterceptionPool {
+    /// The pool the runtime announces its events in.
+    Global,
+    /// The pool of the running request.
+    Request,
+}
+
+impl InterceptionPool {
+    /// Reads a `poolname` argument: `global` or `request`, in any case.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use matchbox_vm::types::InterceptionPool;
+    /// assert_eq!(InterceptionPool::from_name("Request"), Some(InterceptionPool::Request));
+    /// assert_eq!(InterceptionPool::from_name("other"), None);
+    /// ```
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("global") {
+            Some(Self::Global)
+        } else if name.eq_ignore_ascii_case("request") {
+            Some(Self::Request)
+        } else {
+            None
+        }
+    }
+}
 
 /// A native BIF: its function and its BoxLang parameters, in declaration order.
 ///

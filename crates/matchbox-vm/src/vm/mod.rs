@@ -33,7 +33,7 @@ use self::intern::StringInterner;
 use self::opcode::op;
 use self::shape::ShapeRegistry;
 use crate::types::{
-    BxClass, BxCompiledFunction, BxFuture, BxInstance, BxInterface, BxNativeFunction,
+    BxClass, BxCompiledFunction, BxFuture, BxInstance, BxInterface, BxNativeFunction, InterceptionPool,
     BxNativeObject, BxRange, BxStruct, BxVM, BxValue, Constant, FutureStatus, NativeFutureHandle,
     NativeFutureMessage, NativeFutureValue, Tracer, box_string::BoxString,
 };
@@ -621,6 +621,8 @@ pub struct VM {
     query_loops: Vec<QueryLoop>,
     function_events: HashMap<usize, BxValue>,
     automatic_event_depth: usize,
+    /// The BoxLang name of each native BIF, found by its function, for the BIF events.
+    bif_names: HashMap<usize, Rc<str>>,
     thread_futures: HashSet<usize>,
     datetime_timezones: HashMap<usize, String>,
     /// GC tuning parameters; use `VM::with_config()` or accept defaults.
@@ -1890,6 +1892,18 @@ impl BxVM for VM {
     fn new_interceptor(&mut self, class: &str, properties: BxValue, name: &str, record: Option<BxValue>) -> Result<BxValue, String> { crate::module_services::new_interceptor(self, class, properties, name, record).map_err(|error| error.to_string()) }
     fn register_interceptor_function(&mut self, target: BxValue, states: Vec<String>) -> Result<(), String> { VM::register_interceptor_function(self, target, states) }
     fn has_interceptors(&self, name: &str) -> bool { self.has_interception_state(name) }
+    fn register_interceptor_in(&mut self, pool: InterceptionPool, target: BxValue, states: Vec<String>) -> Result<(), String> {
+        if self.value_matches_type_name(target, "class") {
+            self.append_interception_points_in(pool, states);
+            VM::register_interceptor_in(self, pool, target)
+        } else {
+            VM::register_interceptor_function_in(self, pool, target, states)
+        }
+    }
+    fn unregister_interceptor_in(&mut self, pool: InterceptionPool, target: BxValue, states: Vec<String>) -> Result<(), String> { VM::unregister_interceptor_in(self, pool, target, &states) }
+    fn append_interception_points_in(&mut self, pool: InterceptionPool, names: Vec<String>) -> Result<(), String> { VM::append_interception_points_in(self, pool, names); Ok(()) }
+    fn announce_in(&mut self, pool: InterceptionPool, name: &str, data: BxValue) -> Result<(), String> { VM::announce_in(self, pool, name, data) }
+    fn has_interceptors_in(&self, pool: InterceptionPool, name: &str) -> bool { self.has_interception_state_in(pool, name) }
     fn set_main_end_hook(&mut self, hook: fn(&mut dyn BxVM)) { self.main_end_hook = Some(hook); }
     fn has_pending_exception(&self, message: &str) -> bool { self.native_callback_exception.as_ref().is_some_and(|(pending, _)| pending == message) }
     fn announce(&mut self, name: &str, data: BxValue) -> Result<(), String> { VM::announce(self, name, data) }
@@ -2058,17 +2072,18 @@ impl BxVM for VM {
         }
         let instance = self.construct_class_value(class, vec![]).map_err(|error| error.to_string())?;
         let _root = self.heap.retain_value(instance)?;
-        if self.instance_has_method(instance, "init") {
+        let result = if self.instance_has_method(instance, "init") {
             let result = match names {
                 Some(names) => self.call_method_value_named(instance, "init", args, names),
                 None => self.call_method_value(instance, "init", args),
             }.map_err(|error| error.to_string())?;
-            Ok(if result.is_null() { instance } else { result })
+            if result.is_null() { instance } else { result }
         } else if args.is_empty() {
-            Ok(instance)
+            instance
         } else {
-            Err("Implicit class constructor arguments are not yet supported".into())
-        }
+            return Err("Implicit class constructor arguments are not yet supported".into());
+        };
+        Ok(result)
     }
 
     fn instance_class_name(&self, receiver: BxValue) -> Result<String, String> {
@@ -3158,6 +3173,7 @@ impl VM {
             query_loops: Vec::new(),
             function_events: HashMap::new(),
             automatic_event_depth: 0,
+            bif_names: HashMap::new(),
             thread_futures: HashSet::new(),
             datetime_timezones: HashMap::new(),
             native_completions: VecDeque::new(),
@@ -3446,6 +3462,10 @@ impl VM {
 
     pub fn register_global_bif(&mut self, name: String, value: BxValue) {
         self.global_bifs.insert(Rc::from(name.to_lowercase()));
+        if let Some(GcObject::NativeFunction(bif)) = value.as_gc_id().and_then(|id| self.heap.get_opt(id)) {
+            let key = bif.func as usize;
+            self.bif_names.entry(key).or_insert_with(|| Rc::from(name.as_str()));
+        }
         let value = self.bif_function(value, &name, false);
         self.insert_global(name, value);
     }
@@ -9188,7 +9208,7 @@ impl VM {
                     } else { args };
                     let previous_gc = self.gc_suspended;
                     self.gc_suspended = true;
-                    let res = self.native_exception_scope(|vm| (bif.func)(vm, &args)).map_err(|e| anyhow::anyhow!(e));
+                    let res = self.call_native_bif(bif, &args).map_err(|e| anyhow::anyhow!(e));
                     self.gc_suspended = previous_gc;
                     res
                 }
@@ -9813,7 +9833,7 @@ impl VM {
                     }
                     self.fibers[fiber_idx].stack.pop(); // Pop the function object
 
-                    match self.native_exception_scope(|vm| (func.func)(vm, &args)) {
+                    match self.call_native_bif(func, &args) {
                         Ok(val) => {
                             self.fibers[fiber_idx].stack.push(val);
                             Ok(())
@@ -10420,7 +10440,7 @@ impl VM {
                         let mut final_args = vec![receiver];
                         final_args.extend(args);
 
-                        match self.native_exception_scope(|vm| (bif.func)(vm, &final_args)) {
+                        match self.call_native_bif(bif, &final_args) {
                             Ok(res) => {
                                 self.fibers[fiber_idx].stack.push(res);
                                 return Ok(());

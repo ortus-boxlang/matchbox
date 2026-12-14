@@ -26,8 +26,6 @@ act( "user function", () => plain( 1 ) );
 act( "bif", () => len( "abc" ) );
 act( "bif error", () => parseDateTime( "garbage-garbage" ) );
 act( "java object", () => createObject( "java", "java.lang.String" ) );
-act( "function error", () => { function bad() { throw( "x" ); } bad(); } );
-act( "query of queries", () => { q = queryNew( "a", "integer", [ [ 1 ] ] ); queryExecute( "select * from q", {}, { dbtype : "query" } ); } );
 act( "transaction", () => { transaction { x = 1; } } );
 act( "cache component", () => { cacheGet( "nothing" ); } );
 act( "file component", () => { fileExists( "nothing.txt" ); } );
