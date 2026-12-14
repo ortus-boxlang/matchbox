@@ -1,0 +1,31 @@
+// throw is a BIF in BoxLang when it is called with parentheses: the BIF events see it.
+function p( label, value ) { println( label & " = " & value ); }
+fired = [];
+state = { on : false, busy : false };
+function listen( name ) {
+	boxRegisterInterceptor( ( data ) => {
+		if ( state.on && !state.busy ) {
+			state.busy = true;
+			fired.append( name & "[" & data.keyList().listSort( "text" ) & "]" );
+			state.busy = false;
+		}
+	}, name );
+}
+for ( point in "onBIFInvocation,postBIFInvocation,onBIFException,onComponentInvocation".listToArray() ) { listen( point ); }
+function act( label, fn ) {
+	fired.clear();
+	state.on = true;
+	var caught = "";
+	try { fn(); } catch ( any e ) { caught = e.message; }
+	state.on = false;
+	p( label, fired.toList( " " ) & " => " & caught );
+}
+act( "statement", () => { throw "plain"; } );
+act( "call positional", () => { throw( "positional", "MyType" ); } );
+act( "call named", () => { throw( message="named", type="Other" ); } );
+act( "rethrow object", () => { try { throw "inner"; } catch ( any e ) { throw( object=e ); } } );
+// the listener sees the arguments
+seen = [];
+boxRegisterInterceptor( ( data ) => { if ( !state.busy && data.name == "throw" ) { state.busy = true; seen.append( data.arguments.keyArray().filter( ( k ) => !k.startsWith( "__" ) ).sort( "text" ).toList() ); state.busy = false; } }, "onBIFInvocation" );
+try { throw( "args", "T", "detail" ); } catch ( any e ) { }
+p( "arguments", seen.toList( ";" ) );

@@ -453,6 +453,43 @@ pub fn class_events(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     Ok(instance)
 }
 
+/// `__bxThrowCall( fields )`: the parser wraps the arguments of `throw( ... )` in it. BoxLang's `throw` BIF is
+/// announced with `onBIFInvocation` and then `onBIFException`, and never with `postBIFInvocation`. It returns the
+/// fields unchanged, and the `throw` statement raises them.
+///
+/// # Errors
+///
+/// Fails when a listener throws.
+pub fn throw_call(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let fields = args.first().copied().unwrap_or_else(BxValue::new_null);
+    let Some(fields_id) = fields.as_gc_id().filter(|_| vm.is_struct_value(fields)) else { return Ok(fields) };
+    // Like BoxLang, `throw( object = e )` without a message throws `e` itself.
+    let cause = vm.struct_get(fields_id, "object");
+    let thrown = if vm.struct_get(fields_id, "message").is_null() && !cause.is_null() { cause } else { fields };
+    if !(vm.has_interceptors("onBIFInvocation") || vm.has_interceptors("onBIFException")) {
+        return Ok(thrown);
+    }
+    let context = vm.execution_context()?;
+    let arguments = vm.struct_new();
+    for name in ["message", "type", "detail", "errorcode", "extendedinfo", "object"] {
+        let key = if name == "errorcode" { "errorCode" } else if name == "extendedinfo" { "extendedInfo" } else { name };
+        let value = vm.struct_get(fields_id, key);
+        vm.struct_set(arguments, name, value);
+    }
+    let name = BxValue::new_ptr(vm.string_new("throw".into()));
+    let data = vm.struct_new();
+    for (key, value) in [("context", context), ("arguments", BxValue::new_ptr(arguments)), ("bif", name), ("name", name)] {
+        vm.struct_set(data, key, value);
+    }
+    let data = BxValue::new_ptr(data);
+    vm.announce("onBIFInvocation", data)?;
+    let message = vm.struct_get(fields_id, "message");
+    vm.struct_set(data.as_gc_id().unwrap_or_default(), "elapsedNanos", BxValue::new_number(0.0));
+    vm.struct_set(data.as_gc_id().unwrap_or_default(), "exception", message);
+    vm.announce("onBIFException", data)?;
+    Ok(thrown)
+}
+
 /// `boxRegisterInterceptionPoints( states = [], poolname = "global" )`: makes the states interception points.
 ///
 /// # Errors

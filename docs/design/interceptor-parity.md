@@ -25,6 +25,10 @@ Recorded in `expected/` and ported as is.
 - The request pool exists in a plain script. It has its own listeners and its own interception points.
 - A function listener for `preFunctionInvoke`, `postFunctionInvoke` or `onFunctionException` recurses forever on BoxLang.
   The oracle does not cover those events, MatchBox keeps its re-entrancy guard.
+- `throw( ... )` with parentheses is the `throw` BIF: it announces `onBIFInvocation` then `onBIFException` (never
+  `postBIFInvocation`), with `arguments` holding `message`, `type`, `detail`, `errorcode`, `extendedinfo` and `object`.
+  The statement `throw "x"` is not announced. MatchBox's parser wraps the arguments of the call form in
+  `__bxThrowCall( ... )`, which announces and hands the fields to the `throw` statement.
 - `boxRegisterInterceptor` does **not** call `configure()` and injects nothing. `newAndRegister`, used for module
   interceptors, does. The oracle cannot reach it, the module tests do.
 

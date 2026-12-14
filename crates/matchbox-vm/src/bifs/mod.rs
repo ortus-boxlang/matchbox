@@ -231,6 +231,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("boxunregisterrequestinterceptor".to_string(), NativeBif { func: system::box_unregister_request_interceptor, params: params!["interceptor", "states"] });
     bifs.insert("boxregisterinterceptionpoints".to_string(), NativeBif { func: system::box_register_interception_points, params: params!["states", "poolname" = Str("global")] });
     bifs.insert("__bxclassevents".to_string(), NativeBif { func: system::class_events, params: params!["instance", "classname"] });
+    bifs.insert("__bxthrowcall".to_string(), NativeBif { func: system::throw_call, params: params!["fields"] });
     bifs.insert("__bxtemplateevent".to_string(), NativeBif { func: system::template_event, params: params!["phase", "path"] });
     bifs.insert("__bxinterceptionhasstate".to_string(), NativeBif { func: system::interception_has_state, params: params!["state", "poolname" = Str("global")] });
     bifs.insert("boxast".to_string(), NativeBif { func: system::box_ast, params: params!["source", "filepath", "returntype" = Str("struct"), "sourcetype" = Str("script"), "recover" = Bool(false), "includetokens" = Bool(false)] });
