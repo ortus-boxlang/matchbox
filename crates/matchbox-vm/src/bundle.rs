@@ -356,6 +356,7 @@ struct ModuleActivation {
     parent: Option<String>,
     instance: Rc<crate::vm::gc::RootedValue>,
     record: Rc<crate::vm::gc::RootedValue>,
+    registered_at: chrono::DateTime<chrono::Utc>,
     targets: Vec<Rc<crate::vm::gc::RootedValue>>,
     global_services: Vec<String>,
 }
@@ -481,7 +482,8 @@ impl LoadedModules {
                         vm.set_instance_variable(instance, name, value)?;
                     }
                 }
-                let record = crate::module_services::record(vm, module, instance, defaults)?;
+                let registered_at = chrono::Utc::now();
+                let record = crate::module_services::record(vm, module, instance, defaults, registered_at)?;
                 services.register(vm, &module.name, record);
                 services.inject(vm, instance, record, false)?;
                 prepared[index] = Some(ModuleActivation {
@@ -489,6 +491,7 @@ impl LoadedModules {
                     parent: module.parent_module.clone(),
                     instance: vm.heap.retain_value(instance).map_err(anyhow::Error::msg)?,
                     record: vm.heap.retain_value(record).map_err(anyhow::Error::msg)?,
+                    registered_at,
                     targets: Vec::new(),
                     global_services: Vec::new(),
                 });
@@ -521,6 +524,7 @@ impl LoadedModules {
                     .read_retained_value(&activation.record)
                     .map_err(anyhow::Error::msg)?;
                 // Include partially configured descriptors in error cleanup, in configuration order.
+                let registered_at = activation.registered_at;
                 loaded.records.push(activation);
                 if vm.instance_has_method(instance, "configure") {
                     vm.call_method_value(instance, "configure", vec![])?;
@@ -621,6 +625,8 @@ impl LoadedModules {
                 })).collect();
                 let members = vm.json_to_bx(serde_json::json!(members));
                 crate::module_services::set_record(vm, record, "memberMethods", members)?;
+                let time = BxValue::new_int(crate::module_services::elapsed_millis(registered_at));
+                crate::module_services::set_record(vm, record, "registrationTime", time)?;
             }
             for activation in &mut loaded.records {
                 let instance = vm
@@ -632,6 +638,7 @@ impl LoadedModules {
                     .read_retained_value(&activation.record)
                     .map_err(anyhow::Error::msg)?;
                 let targets = &mut activation.targets;
+                let activation_started = chrono::Utc::now();
                 announce_module_event(vm, "preModuleLoad", record)?;
                 vm.register_interceptor(instance)
                     .map_err(anyhow::Error::msg)?;
@@ -694,12 +701,7 @@ impl LoadedModules {
                 if vm.instance_has_method(instance, "onLoad") {
                     vm.call_method_value(instance, "onLoad", vec![])?;
                 }
-                crate::module_services::set_record(
-                    vm,
-                    record,
-                    "activated",
-                    BxValue::new_bool(true),
-                )?;
+                crate::module_services::set_activation(vm, record, Some(activation_started))?;
                 announce_module_event(vm, "postModuleLoad", record)?;
             }
             Ok(())
@@ -779,12 +781,9 @@ impl LoadedModules {
                     shutdown_error.get_or_insert(anyhow::Error::msg(error));
                 }
             }
-            if let Err(error) = crate::module_services::set_record(
-                vm,
-                record,
-                "activated",
-                BxValue::new_bool(false),
-            ) {
+            if let Err(error) = crate::module_services::set_activation(vm, record, None)
+                .and_then(|()| crate::module_services::set_record(vm, record, "registeredOn", BxValue::new_null()))
+            {
                 shutdown_error.get_or_insert(error);
             }
             if let Err(error) = announce_module_event(vm, "postModuleUnload", record) {
