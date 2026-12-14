@@ -226,6 +226,13 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("systemoutput".to_string(), NativeBif { func: system_output::system_output, params: params!["obj", "addnewline" = Bool(false), "doerrorstream" = Bool(false)] });
     bifs.insert("boxregisterinterceptor".to_string(), NativeBif { func: system::box_register_interceptor, params: params!["interceptor", "states"] });
     bifs.insert("boxannounce".to_string(), NativeBif { func: system::box_announce, params: params!["state", "data", "poolname" = Str("global")] });
+    bifs.insert("boxunregisterinterceptor".to_string(), NativeBif { func: system::box_unregister_interceptor, params: params!["interceptor", "states"] });
+    bifs.insert("boxregisterrequestinterceptor".to_string(), NativeBif { func: system::box_register_request_interceptor, params: params!["interceptor", "states"] });
+    bifs.insert("boxunregisterrequestinterceptor".to_string(), NativeBif { func: system::box_unregister_request_interceptor, params: params!["interceptor", "states"] });
+    bifs.insert("boxregisterinterceptionpoints".to_string(), NativeBif { func: system::box_register_interception_points, params: params!["states", "poolname" = Str("global")] });
+    bifs.insert("__bxclassevents".to_string(), NativeBif { func: system::class_events, params: params!["instance", "classname"] });
+    bifs.insert("__bxtemplateevent".to_string(), NativeBif { func: system::template_event, params: params!["phase", "path"] });
+    bifs.insert("__bxinterceptionhasstate".to_string(), NativeBif { func: system::interception_has_state, params: params!["state", "poolname" = Str("global")] });
     bifs.insert("boxast".to_string(), NativeBif { func: system::box_ast, params: params!["source", "filepath", "returntype" = Str("struct"), "sourcetype" = Str("script"), "recover" = Bool(false), "includetokens" = Bool(false)] });
     bifs.insert("boxastvisit".to_string(), NativeBif { func: ast_visit::visit, params: params!["tree", "visitor", "state"] });
     bifs.insert("boxmodulereload".to_string(), NativeBif { func: system::box_module_reload, params: params!["module"] });

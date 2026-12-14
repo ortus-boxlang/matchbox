@@ -1,0 +1,86 @@
+// Class instances: which methods become listeners, argument shape, stopping, unregistering.
+// The case is a class of its own because a script cannot see a class file next to it: every listener is `new Self()`.
+class {
+	function init( label = "L", log = [] ) { variables.label = label; variables.log = log; return this; }
+	function onOracleOne( data, context ) { variables.log.append( label & ":onOracleOne:" & data.keyList().listSort( "text" ) ); }
+	function onOracleStop( data, context ) { variables.log.append( label & ":stop" ); return true; }
+	function notAPoint( data, context ) { variables.log.append( label & ":notAPoint" ); }
+	@interceptionPoint
+	function customPoint( data, context ) { variables.log.append( label & ":custom" ); }
+	function probeEvent( data, context ) {
+		variables.log.append( "probe keys=" & data.keyList().listSort( "text" ) & " ctxNull=" & isNull( context ) );
+	}
+	function throwEvent( data, context ) { throw( type="Custom", message="class boom" ); }
+
+	function p( label, value ) { println( label & " = " & value ); }
+
+	function main( args ) {
+		var log = [];
+		var one = new c02_class_listeners( "one", log );
+		var two = new c02_class_listeners( "two", log );
+		p( "register one", boxRegisterInterceptor( one ) );
+		boxRegisterInterceptor( two );
+		// onOracleOne is not a built in point, so nothing listens to it until it is registered as a point
+		boxAnnounce( "onOracleOne", { a : 1, b : 2 } );
+		p( "before points", log.toList() );
+		boxRegisterInterceptionPoints( "onOracleOne,onOracleStop" );
+		var three = new c02_class_listeners( "three", log );
+		boxRegisterInterceptor( three );
+		boxAnnounce( "onOracleOne", { a : 1, b : 2 } );
+		p( "after points, class registered later", log.toList() );
+		log.clear();
+		// the states argument registers points before the class is scanned
+		var four = new c02_class_listeners( "four", log );
+		boxRegisterInterceptor( four, [ "notAPoint" ] );
+		boxAnnounce( "notAPoint" );
+		p( "states arg makes notAPoint a point", log.toList() );
+		log.clear();
+		boxAnnounce( "customPoint" );
+		p( "annotation point", log.toList() );
+		log.clear();
+		boxAnnounce( "onOracleStop" );
+		p( "class stop", log.toList() );
+		log.clear();
+		p( "unregister three", boxUnregisterInterceptor( three ) );
+		boxAnnounce( "onOracleOne", { a : 1 } );
+		p( "after unregister three", log.toList() );
+		log.clear();
+		boxUnregisterInterceptor( four, "customPoint" );
+		boxAnnounce( "customPoint" );
+		boxAnnounce( "notAPoint" );
+		p( "unregister four for customPoint", log.toList() );
+		log.clear();
+		boxRegisterInterceptor( one );
+		boxAnnounce( "customPoint" );
+		p( "one registered twice", log.toList() );
+		log.clear();
+		boxUnregisterInterceptor( one );
+		boxAnnounce( "customPoint" );
+		p( "unregister one removes the first entry only", log.toList() );
+		log.clear();
+		boxRegisterInterceptor( new c02_class_listeners( "probe", log ), "probeEvent" );
+		boxAnnounce( "probeEvent", { k : "v" } );
+		p( "probe", log.toList() );
+		try {
+			boxRegisterInterceptor( new c02_class_listeners( "t", log ), "throwEvent" );
+			boxAnnounce( "throwEvent" );
+		} catch ( any e ) { p( "class throws", e.type & " | " & e.message ); }
+		// the request pool is separate from the global one
+		log.clear();
+		var five = new c02_class_listeners( "five", log );
+		boxRegisterRequestInterceptor( five, "customPoint" );
+		boxAnnounce( "customPoint", {}, "request" );
+		p( "request pool", log.toList() );
+		log.clear();
+		boxUnregisterRequestInterceptor( five );
+		boxAnnounce( "customPoint", {}, "request" );
+		p( "request unregister", log.toList() );
+		p( "request unregister returns", boxUnregisterRequestInterceptor( five ) );
+		// class creation events
+		var seen = [];
+		boxRegisterInterceptor( ( d ) => { seen.append( "creation[" & d.keyList().listSort( "text" ) & "]" ); }, "afterBoxClassCreation" );
+		boxRegisterInterceptor( ( d ) => { seen.append( "init[" & d.keyList().listSort( "text" ) & "]" ); }, "afterBoxClassInit" );
+		new c02_class_listeners( "made", [] );
+		p( "class events", seen.toList( " " ) );
+	}
+}

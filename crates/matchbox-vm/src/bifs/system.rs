@@ -1,4 +1,4 @@
-use crate::types::{BxVM, BxValue};
+use crate::types::{BxVM, BxValue, InterceptionPool};
 
 pub fn url_encoded_format(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.is_empty() {
@@ -345,36 +345,200 @@ pub fn get_file_from_path(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue
     Ok(BxValue::new_ptr(vm.string_new(file.to_string())))
 }
 
+/// The pool named by the `poolname` argument at `index`, `global` when it is missing or null.
+///
+/// # Errors
+///
+/// A `BoxValidationException` when the name is neither `global` nor `request`, as BoxLang validates it.
+fn pool_arg(vm: &mut dyn BxVM, args: &[BxValue], index: usize, function: &str) -> Result<InterceptionPool, String> {
+    let Some(value) = args.get(index).copied().filter(|value| !value.is_null()) else {
+        return Ok(InterceptionPool::Global);
+    };
+    InterceptionPool::from_name(&vm.to_string(value)).ok_or_else(|| {
+        let message = format!("Input [poolname] for function [{function}] must be one of the following values: global, request");
+        let _ = vm.raise_typed_exception("BoxValidationException", &message, "");
+        message
+    })
+}
+
+/// The states of a `states` argument: an array, or a comma separated list. Missing or null is none.
+///
+/// A list is split at commas without trimming, as BoxLang's list utility does: `"a, b"` is `a` and ` b`.
+fn states_arg(vm: &mut dyn BxVM, value: Option<BxValue>) -> Vec<String> {
+    match value.filter(|value| !value.is_null()) {
+        None => Vec::new(),
+        Some(value) if vm.is_array_value(value) => {
+            let id = value.as_gc_id().unwrap_or_default();
+            (0..vm.array_len(id)).map(|i| vm.to_string(vm.array_get(id, i))).collect()
+        }
+        Some(value) => vm.to_string(value).split(',').map(str::to_string).filter(|state| !state.is_empty()).collect(),
+    }
+}
+
+/// `boxAnnounce( state, data = {}, poolname = "global" )`: calls the listeners of `state` and returns true.
+///
+/// # Errors
+///
+/// A `BoxValidationException` for a bad `poolname`, an `Application` exception for a missing `state`, data that
+/// is not a struct, or a listener that throws.
 pub fn box_announce(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let state = args.first().filter(|value| !value.is_null()).ok_or("boxAnnounce() requires state")?;
-    if args.len() > 3 { return Err("boxAnnounce() accepts at most three arguments".into()); }
-    if args.get(2).is_some_and(|value| !value.is_null() && !vm.to_string(*value).eq_ignore_ascii_case("global")) {
-        return Err("Only the global interception pool is supported".into());
-    }
+    let pool = pool_arg(vm, args, 2, "boxAnnounce")?;
     let state = vm.to_string(*state);
     let data = args.get(1).copied().filter(|value| !value.is_null()).unwrap_or_else(|| BxValue::new_ptr(vm.struct_new()));
-    vm.announce(&state, data)?;
+    vm.announce_in(pool, &state, data)?;
     Ok(BxValue::new_bool(true))
 }
 
-/// `boxRegisterInterceptor( interceptor, states = [] )`: a class instance handles the events named like its
-/// methods, a function or closure handles the listed `states`.
-pub fn box_register_interceptor(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    let interceptor = args.first().copied().filter(|value| !value.is_null()).ok_or("boxRegisterInterceptor() requires an interceptor")?;
-    let states: Vec<String> = match args.get(1).copied().filter(|value| !value.is_null()) {
-        None => Vec::new(),
-        Some(value) if vm.is_array_value(value) => {
-            let id = value.as_gc_id().ok_or("states must be a list")?;
-            (0..vm.array_len(id)).map(|i| vm.to_string(vm.array_get(id, i))).collect()
+/// `__bxInterceptionHasState( state, poolname )`: true when something listens for `state`. The prelude's
+/// `boxAnnounceAsync` uses it, because BoxLang returns no future for a state nobody listens to.
+///
+/// # Errors
+///
+/// A `BoxValidationException` for a bad `poolname`.
+pub fn interception_has_state(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let state = args.first().map(|value| vm.to_string(*value)).unwrap_or_default();
+    let pool = pool_arg(vm, args, 1, "boxAnnounceAsync")?;
+    Ok(BxValue::new_bool(vm.has_interceptors_in(pool, &state)))
+}
+
+/// `__bxTemplateEvent( phase, path )`: the compiler calls it before (`pre`) and after (`post`) the body of an
+/// included template. It announces `preTemplateInvoke` or `postTemplateInvoke` with `context`, `template` and
+/// `templatePath`, when something listens.
+///
+/// # Errors
+///
+/// Fails when a listener throws.
+pub fn template_event(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let phase = args.first().map(|value| vm.to_string(*value)).unwrap_or_default();
+    let event = if phase == "pre" { "preTemplateInvoke" } else { "postTemplateInvoke" };
+    if !vm.has_interceptors(event) {
+        return Ok(BxValue::new_null());
+    }
+    let path = args.get(1).copied().unwrap_or_else(|| BxValue::new_ptr(vm.string_new(String::new())));
+    let context = vm.execution_context()?;
+    let data = vm.struct_new();
+    vm.struct_set(data, "context", context);
+    vm.struct_set(data, "template", path);
+    vm.struct_set(data, "templatePath", path);
+    vm.announce(event, BxValue::new_ptr(data))?;
+    Ok(BxValue::new_null())
+}
+
+/// `__bxClassEvents( instance, className )`: the compiler wraps every `new` of a BoxLang class in it. It announces
+/// `afterBoxClassCreation` and `afterBoxClassInit` when something listens, and returns the instance.
+///
+/// # Errors
+///
+/// Fails when a listener throws.
+pub fn class_events(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let instance = args.first().copied().unwrap_or_else(BxValue::new_null);
+    for event in ["afterBoxClassCreation", "afterBoxClassInit"] {
+        if !vm.has_interceptors(event) {
+            continue;
         }
-        Some(value) => vm.to_string(value).split(',').map(|state| state.trim().to_string()).filter(|state| !state.is_empty()).collect(),
-    };
-    if vm.value_matches_type_name(interceptor, "class") {
-        vm.register_interceptor(interceptor)?;
+        let class_name = args.get(1).copied().unwrap_or_else(|| BxValue::new_ptr(vm.string_new(String::new())));
+        let context = vm.execution_context()?;
+        let data = vm.struct_new();
+        vm.struct_set(data, "className", class_name);
+        vm.struct_set(data, "context", context);
+        vm.struct_set(data, "instance", instance);
+        if event == "afterBoxClassCreation" {
+            vm.struct_set(data, "noInit", BxValue::new_bool(false));
+        } else {
+            vm.struct_set(data, "result", instance);
+        }
+        vm.announce(event, BxValue::new_ptr(data))?;
+    }
+    Ok(instance)
+}
+
+/// `boxRegisterInterceptionPoints( states = [], poolname = "global" )`: makes the states interception points.
+///
+/// # Errors
+///
+/// A `BoxValidationException` for a bad `poolname`.
+pub fn box_register_interception_points(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let pool = pool_arg(vm, args, 1, "boxRegisterInterceptionPoints")?;
+    let states = states_arg(vm, args.first().copied());
+    vm.append_interception_points_in(pool, states)?;
+    Ok(BxValue::new_bool(true))
+}
+
+/// Registers `args[0]` in `pool`: a class instance listens to the methods that are points of the pool (the
+/// listed `states` become points first), a function or closure to each listed state.
+///
+/// # Errors
+///
+/// An `Application` exception for a missing interceptor, a function without states, or any other type.
+fn register_in(vm: &mut dyn BxVM, args: &[BxValue], pool: InterceptionPool, function: &str) -> Result<BxValue, String> {
+    let interceptor = args.first().copied().filter(|value| !value.is_null()).ok_or(format!("{function}() requires an interceptor"))?;
+    let states = states_arg(vm, args.get(1).copied());
+    let callable = vm.value_matches_type_name(interceptor, "class") || vm.value_matches_type_name(interceptor, "function");
+    if !callable {
+        return Err(format!(
+            "Invalid interceptor type. Expected a class, dynamic object, or closure/lambda, but got: {}",
+            box_type_name(vm, interceptor)
+        ));
+    }
+    vm.register_interceptor_in(pool, interceptor, states)?;
+    Ok(BxValue::new_bool(true))
+}
+
+/// The name BoxLang gives the type of `value` in its error messages, such as `Number<Integer>`.
+fn box_type_name(vm: &dyn BxVM, value: BxValue) -> String {
+    if value.is_number() && value.as_number().fract() == 0.0 && value.as_number().abs() < f64::from(i32::MAX) {
+        "Number<Integer>".into()
+    } else if value.is_number() {
+        "Number<Double>".into()
+    } else if value.is_bool() {
+        "Boolean".into()
+    } else if vm.is_string_value(value) {
+        "String".into()
+    } else if vm.is_array_value(value) {
+        "Array".into()
+    } else if vm.is_struct_value(value) {
+        "Struct".into()
     } else {
-        vm.register_interceptor_function(interceptor, states)?;
+        vm.type_name_from_value(value).unwrap_or_else(|| "Object".into())
+    }
+}
+
+/// `boxRegisterInterceptor( interceptor, states = [] )`: registers in the global pool.
+pub fn box_register_interceptor(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    register_in(vm, args, InterceptionPool::Global, "boxRegisterInterceptor")
+}
+
+/// `boxRegisterRequestInterceptor( interceptor, states = [] )`: registers in the request pool.
+pub fn box_register_request_interceptor(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    register_in(vm, args, InterceptionPool::Request, "boxRegisterRequestInterceptor")
+}
+
+/// Removes `args[0]` from `pool`, from the listed `states` or from all of them.
+///
+/// Only a class instance is removed. BoxLang registers a function wrapped in a proxy and unregisters it wrapped
+/// in another one, so a function is never found and its listener keeps running. The call still returns true.
+///
+/// # Errors
+///
+/// An `Application` exception for a missing interceptor.
+fn unregister_in(vm: &mut dyn BxVM, args: &[BxValue], pool: InterceptionPool, function: &str) -> Result<BxValue, String> {
+    let interceptor = args.first().copied().filter(|value| !value.is_null()).ok_or(format!("{function}() requires an interceptor"))?;
+    let states = states_arg(vm, args.get(1).copied());
+    if vm.value_matches_type_name(interceptor, "class") {
+        vm.unregister_interceptor_in(pool, interceptor, states)?;
     }
     Ok(BxValue::new_bool(true))
+}
+
+/// `boxUnregisterInterceptor( interceptor, states = [] )`: unregisters from the global pool.
+pub fn box_unregister_interceptor(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    unregister_in(vm, args, InterceptionPool::Global, "boxUnregisterInterceptor")
+}
+
+/// `boxUnregisterRequestInterceptor( interceptor, states = [] )`: unregisters from the request pool.
+pub fn box_unregister_request_interceptor(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    unregister_in(vm, args, InterceptionPool::Request, "boxUnregisterRequestInterceptor")
 }
 
 pub fn box_ast(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

@@ -2444,3 +2444,17 @@ function __bxScheduleRegisterRecords(schedulerName) {
         }
     }
 }
+
+/**
+ * Announces a state on a fiber, as BoxLang's `boxAnnounceAsync` does on a thread. Returns a future that
+ * resolves to the data struct, or `null` when nothing listens for the state, like BoxLang.
+ */
+function boxAnnounceAsync(required string state, struct data = {}, string poolname = "global") {
+    if (!__bxInterceptionHasState(state, poolname)) {
+        return null;
+    }
+    return runAsync(() => {
+        boxAnnounce(state, data, poolname);
+        return data;
+    });
+}

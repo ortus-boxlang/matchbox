@@ -1,0 +1,17 @@
+register one = true
+before points = 
+after points, class registered later = three:onOracleOne:a,b
+states arg makes notAPoint a point = four:notAPoint
+annotation point = one:custom,two:custom,three:custom,four:custom
+class stop = three:stop
+unregister three = true
+after unregister three = four:onOracleOne:a
+unregister four for customPoint = one:custom,two:custom,four:notAPoint
+one registered twice = one:custom,two:custom,one:custom
+unregister one removes the first entry only = two:custom,one:custom
+probe = probe keys=k ctxNull=false
+class throws = Custom | class boom
+request pool = five:custom
+request unregister = 
+request unregister returns = true
+class events = creation[className,context,instance,noInit] init[className,context,instance,result]

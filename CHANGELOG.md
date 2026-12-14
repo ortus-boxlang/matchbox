@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Interceptor parity with BoxLang**: `boxUnregisterInterceptor`, `boxRegisterInterceptionPoints`, `boxAnnounceAsync`, `boxRegisterRequestInterceptor` and `boxUnregisterRequestInterceptor`; the `global` and `request` pools; the `onBIFInvocation`, `postBIFInvocation`, `onBIFException`, `preTemplateInvoke`, `postTemplateInvoke`, `afterBoxClassCreation` and `afterBoxClassInit` events. `tests/interceptor_oracle` holds BoxLang's recorded output.
 - **Scheduled tasks**: `bx:schedule`, the `scheduler*` functions and `ScheduledTask` objects, scheduler classes, cron and calendar helpers, graceful shutdown, and persisted tasks with encrypted credentials,, as in BoxLang.
 - **Scheduler on every runtime**: native binaries and the web server start the scheduler, and `scheduler.log` records what it does.
 - **Clustered tasks**: with `cluster.enabled`, a task runs on one node; `scheduler.clusterMode` is `eager` or `balanced`.

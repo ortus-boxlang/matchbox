@@ -1,0 +1,8 @@
+user function = 
+bif = onBIFInvocation[arguments,bif,context,name] postBIFInvocation[arguments,bif,context,elapsedNanos,name,result]
+bif error = onBIFInvocation[arguments,bif,context,name] onBIFException[arguments,bif,context,elapsedNanos,exception,name]
+java object = onBIFInvocation[arguments,bif,context,name] postBIFInvocation[arguments,bif,context,elapsedNanos,name,result]
+transaction = onTransactionBegin[context,transaction] onTransactionCommit[connection,context,transaction] onTransactionEnd[connection,context,transaction]
+cache component = 
+file component = onBIFInvocation[arguments,bif,context,name] postBIFInvocation[arguments,bif,context,elapsedNanos,name,result]
+include = preTemplateInvoke[context,template,templatePath] postTemplateInvoke[context,template,templatePath]

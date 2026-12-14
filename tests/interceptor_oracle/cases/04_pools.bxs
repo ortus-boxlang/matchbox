@@ -1,0 +1,21 @@
+// The global pool and the request pool are separate, each with its own interception points.
+function p( label, value ) { println( label & " = " & value ); }
+log = [];
+boxRegisterInterceptor( ( d ) => { log.append( "global" ); }, "evPool" );
+boxRegisterRequestInterceptor( ( d ) => { log.append( "request" ); }, "evPool" );
+boxAnnounce( "evPool" );
+p( "global announce", log.toList() );
+log.clear();
+boxAnnounce( "evPool", {}, "request" );
+p( "request announce", log.toList() );
+log.clear();
+r = boxAnnounceAsync( "evPool", {}, "request" );
+r.get();
+p( "async request pool", log.toList() );
+log.clear();
+boxRegisterInterceptionPoints( "reqOnly", "request" );
+boxRegisterRequestInterceptor( ( d ) => { log.append( "reqOnly" ); }, "reqOnly" );
+boxAnnounce( "reqOnly" );
+p( "request state is not announced globally", log.toList() );
+boxAnnounce( "reqOnly", {}, "request" );
+p( "request state announced in the request pool", log.toList() );

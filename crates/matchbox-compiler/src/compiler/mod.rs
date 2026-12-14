@@ -172,6 +172,8 @@ pub struct Compiler {
     pub runtime_module_classes: bool,
     current_line: u32,
     pub is_repl: bool,
+    /// Set while the `new` expression being compiled is the argument of its own `__bxClassEvents` wrapper.
+    class_events_wrapped: bool,
     continue_patches: Vec<Vec<usize>>,
     break_patches: Vec<Vec<usize>>,
     /// Address of the argument being compiled that must read a query column as an array (the first
@@ -233,6 +235,7 @@ impl Compiler {
             runtime_module_classes: false,
             current_line: 0,
             is_repl: false,
+            class_events_wrapped: false,
             continue_patches: Vec::new(),
             break_patches: Vec::new(),
             column_array_arg: None,
@@ -1989,6 +1992,31 @@ impl Compiler {
                 self.compile_runtime_constructor(class_name, args, expr.line)
             }
             ExpressionKind::New { class_path, args } => {
+                // BoxLang announces `afterBoxClassCreation` and `afterBoxClassInit` for every class it builds, so
+                // a `new` of a BoxLang class becomes `__bxClassEvents( new X( ... ), "X" )`, which hands the
+                // instance back after announcing. The wrapped `new` is compiled the ordinary way.
+                let prefix = class_path.split(':').next().unwrap_or_default().to_lowercase();
+                let foreign = class_path.contains(':') && matches!(prefix.as_str(), "java" | "rust" | "js")
+                    || class_path.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("js."));
+                if !std::mem::take(&mut self.class_events_wrapped) && !foreign {
+                    let line = expr.line;
+                    let name = Expression::new(
+                        ExpressionKind::Literal(Literal::String(vec![crate::ast::StringPart::Text(class_path.clone())])),
+                        line,
+                    );
+                    let wrapped = Expression::new(
+                        ExpressionKind::FunctionCall {
+                            base: Box::new(Expression::new(ExpressionKind::Identifier("__bxClassEvents".into()), line)),
+                            args: vec![expr.clone(), name]
+                                .into_iter()
+                                .map(|value| crate::ast::Argument { name: None, value })
+                                .collect(),
+                        },
+                        line,
+                    );
+                    self.class_events_wrapped = true;
+                    return self.compile_expression(&wrapped);
+                }
                 let lower_path = class_path.to_lowercase();
                 let mut resolved_path = self
                     .imports
@@ -3692,6 +3720,7 @@ impl Compiler {
 
         let source = fs::read_to_string(&file_path)?;
         let source_path = file_path.to_string_lossy().to_string();
+        let source_path_text = source_path.clone();
         let ast = if file_path.extension().and_then(|s| s.to_str()) == Some("bxm") {
             parser::parse_bxm(&source, Some(&source_path))?
         } else {
@@ -3704,11 +3733,31 @@ impl Compiler {
         self.source_dir = file_path.parent().map(|p| p.to_path_buf());
         self.chunk.filename = source_path;
 
+        // BoxLang announces `preTemplateInvoke` and `postTemplateInvoke` around every template it runs.
+        let line = self.current_line;
+        let event = |phase: &str| {
+            let literal = |text: &str| Expression::new(ExpressionKind::Literal(Literal::String(vec![crate::ast::StringPart::Text(text.to_string())])), line);
+            Statement::new(
+                StatementKind::Expression(Expression::new(
+                    ExpressionKind::FunctionCall {
+                        base: Box::new(Expression::new(ExpressionKind::Identifier("__bxTemplateEvent".into()), line)),
+                        args: vec![literal(phase), literal(&source_path_text)]
+                            .into_iter()
+                            .map(|value| crate::ast::Argument { name: None, value })
+                            .collect(),
+                    },
+                    line,
+                )),
+                line,
+            )
+        };
         let result = (|| {
+            self.compile_statement(&event("pre"), false)?;
             for (i, stmt) in ast.iter().enumerate() {
                 let is_last = i == ast.len() - 1;
                 self.compile_statement(stmt, is_last)?;
             }
+            self.compile_statement(&event("post"), false)?;
             Ok(())
         })();
 

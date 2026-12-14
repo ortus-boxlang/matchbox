@@ -1,0 +1,32 @@
+// Which interception points BoxLang announces for ordinary script actions, with the keys of their data.
+// Left out: the events about how BoxLang builds its own objects (onParse, onBIFInstance, onComponentInstance, afterDynamicObjectCreation), and the function events, because a function listener for those recurses forever.
+function p( label, value ) { println( label & " = " & value ); }
+points = "onRuntimeStart,onRuntimeShutdown,onConfigurationLoad,onBIFInvocation,postBIFInvocation,onBIFException,onComponentInvocation,onCreateObjectRequest,afterBoxClassCreation,afterBoxClassInit,preTemplateInvoke,postTemplateInvoke,onPreSourceInvoke,onPostSourceInvoke,onRequestStart,onRequestEnd,onRequest,onApplicationStart,onSessionStart,onError,onMissingMapping,onAbort,onQueryBuild,preQueryExecute,postQueryExecute,onTransactionBegin,onTransactionEnd,onTransactionCommit,onTransactionRollback,onCacheComponentAction,onFileComponentAction";
+fired = [];
+state = { on : false, busy : false };
+function listen( name ) {
+	boxRegisterInterceptor( ( data ) => {
+		if ( state.on && !state.busy ) {
+			state.busy = true;
+			fired.append( name & "[" & data.keyList().listSort( "text" ) & "]" );
+			state.busy = false;
+		}
+	}, name );
+}
+for ( point in points.listToArray() ) { listen( point ); }
+function plain( a ) { return a + 1; }
+function act( label, fn ) {
+	fired.clear();
+	state.on = true;
+	try { fn(); } catch ( any e ) { }
+	state.on = false;
+	p( label, fired.toList( " " ) );
+}
+act( "user function", () => plain( 1 ) );
+act( "bif", () => len( "abc" ) );
+act( "bif error", () => parseDateTime( "garbage-garbage" ) );
+act( "java object", () => createObject( "java", "java.lang.String" ) );
+act( "transaction", () => { transaction { x = 1; } } );
+act( "cache component", () => { cacheGet( "nothing" ); } );
+act( "file component", () => { fileExists( "nothing.txt" ); } );
+act( "include", () => { include "support/included.bxm"; } );

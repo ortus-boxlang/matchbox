@@ -1,0 +1,5 @@
+global announce = global
+request announce = request
+async request pool = request
+request state is not announced globally = 
+request state announced in the request pool = reqOnly
