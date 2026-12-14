@@ -308,6 +308,11 @@ pub trait BxVM {
     fn future_combine(&mut self, _inputs: Vec<BxValue>, _any: bool) -> Result<BxValue, String> {
         Err("Combining futures is not supported by this VM".to_string())
     }
+    /// Creates a future derived from `source`: with `on_error` false it maps the value with `handler` (`then`) and
+    /// passes a failure on; with `on_error` true it maps a failure into a value and passes a value on.
+    fn future_derive(&mut self, _source: BxValue, _handler: BxValue, _on_error: bool) -> Result<BxValue, String> {
+        Err("Deriving futures is not supported by this VM".to_string())
+    }
     fn future_status(&self, _future: BxValue) -> Option<FutureStatus> {
         None
     }

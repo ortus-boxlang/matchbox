@@ -420,7 +420,7 @@ first = asyncAny([
 
 Both take an array of futures (from `futureNew()` or `runAsync()`) and functions, and an optional executor name that must exist. They return a future at once; `get()` waits. If an input fails, `asyncAll()` fails with that error and `asyncAny()` fails when the first input to finish failed. An empty array gives `[]` (`asyncAll`) or `null` (`asyncAny`). A value that is not a future or a function raises `Invalid future type: <type>. Expected BoxFuture, CompletableFuture, or Function`.
 
-Future methods: `get()`, `getOrDefault()`, `joinOrDefault()`, `isDone()`, `isCancelled()`, `isCompletedExceptionally()`, `completeExceptionally()`, `completeOnTimeout()`, `orTimeout()`, `then()` / `thenApply()`, `onError()` / `exceptionally()` and `getAsAttempt()`. A handler added to a future that has already finished runs at once.
+Future methods: `get()`, `getOrDefault()`, `joinOrDefault()`, `isDone()`, `isCancelled()`, `isCompletedExceptionally()`, `completeExceptionally()`, `completeOnTimeout()`, `orTimeout()`, `then()` / `thenApply()`, `onError()` / `exceptionally()` and `getAsAttempt()`.
 
 ---
 

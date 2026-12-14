@@ -656,11 +656,25 @@ const JS_INTEROP_MAX_DEPTH: usize = 32;
 /// A `for ( row in query )` loop that is running. While it runs the query's current row follows the
 /// loop; when it is left, by running out, `break`, `return` or an exception, the row it found is put back.
 #[cfg(not(target_arch = "wasm32"))]
-/// A pending `asyncAll` or `asyncAny` result and the futures it waits on.
+/// How a [`Combinator`] settles its future from its inputs.
+#[derive(Clone, Copy, PartialEq)]
+enum CombineMode {
+    /// `asyncAll`: every input, in order.
+    All,
+    /// `asyncAny`: the first input to finish.
+    Any,
+    /// `then` / `thenApply`: the handler maps the one input's value.
+    Then,
+    /// `onError` / `exceptionally`: the handler maps the one input's error into a value.
+    OnError,
+}
+
+/// A pending future derived from other futures (`asyncAll`, `asyncAny`, `then`, `onError`), settled by the scheduler.
 struct Combinator {
     future: BxValue,
-    any: bool,
+    mode: CombineMode,
     inputs: Vec<BxValue>,
+    handler: Option<BxValue>,
 }
 
 struct QueryLoop {
@@ -1763,50 +1777,14 @@ impl BxVM for VM {
     }
 
     fn future_on_error(&mut self, id: usize, handler: BxValue) {
-        let failed = match self.heap.get_mut(id) {
-            GcObject::Future(f) => match f.status.clone() {
-                FutureStatus::Failed(error) => Some(error),
-                FutureStatus::Pending => {
-                    f.error_handler = Some(handler);
-                    None
-                }
-                FutureStatus::Completed => None,
-            },
-            _ => None,
-        };
-        // A future that already failed handles its error now.
-        if let Some(error) = failed {
-            self.run_error_handler(id, handler, error);
+        if let GcObject::Future(f) = self.heap.get_mut(id) {
+            f.error_handler = Some(handler);
         }
     }
 
     fn future_on_success(&mut self, id: usize, handler: BxValue) {
-        let completed = match self.heap.get_mut(id) {
-            GcObject::Future(f) => match f.status.clone() {
-                FutureStatus::Completed => Some(f.value),
-                FutureStatus::Pending => {
-                    f.success_handler = Some(handler);
-                    None
-                }
-                FutureStatus::Failed(_) => None,
-            },
-            _ => None,
-        };
-        // A future that already completed continues now.
-        if let Some(value) = completed {
-            match self.call_function_value(handler, vec![value], None) {
-                Ok(next) => {
-                    if let GcObject::Future(f) = self.heap.get_mut(id) {
-                        f.value = next;
-                    }
-                }
-                Err(error) => {
-                    let failure = self.failure_value(&error);
-                    if let GcObject::Future(f) = self.heap.get_mut(id) {
-                        f.status = FutureStatus::Failed(failure);
-                    }
-                }
-            }
+        if let GcObject::Future(f) = self.heap.get_mut(id) {
+            f.success_handler = Some(handler);
         }
     }
 
@@ -1817,7 +1795,18 @@ impl BxVM for VM {
             self.future_resolve(future, value)?;
             return Ok(future);
         }
-        self.combinators.push(Combinator { future, any, inputs });
+        let mode = if any { CombineMode::Any } else { CombineMode::All };
+        self.combinators.push(Combinator { future, mode, inputs, handler: None });
+        Ok(future)
+    }
+
+    fn future_derive(&mut self, source: BxValue, handler: BxValue, on_error: bool) -> Result<BxValue, String> {
+        if self.future_status(source).is_none() {
+            return Err("Value is not a future".to_string());
+        }
+        let future = self.future_new();
+        let mode = if on_error { CombineMode::OnError } else { CombineMode::Then };
+        self.combinators.push(Combinator { future, mode, inputs: vec![source], handler: Some(handler) });
         Ok(future)
     }
 
@@ -4775,6 +4764,8 @@ impl VM {
 
                         if let Some(h) = handler {
                             self.run_error_handler(fiber.future_id, h, err_val);
+                        } else if self.failure_is_consumed(fiber.future_id) {
+                            // A future derived from this one (onError, asyncAll, ...) takes the failure.
                         } else {
                             if self.fibers.is_empty() {
                                 return Err(e);
@@ -4952,7 +4943,13 @@ impl VM {
         }
     }
 
-    /// Settles every `asyncAll`/`asyncAny` future whose inputs have finished.
+    /// Whether a future's failure is taken by a future derived from it (`onError`, `asyncAll`, ...).
+    fn failure_is_consumed(&self, future_id: usize) -> bool {
+        let future = BxValue::new_ptr(future_id);
+        self.combinators.iter().any(|c| c.inputs.contains(&future))
+    }
+
+    /// Settles every derived future (`asyncAll`, `asyncAny`, `then`, `onError`) whose inputs have finished.
     fn poll_combinators(&mut self) {
         let mut i = 0;
         while i < self.combinators.len() {
@@ -4961,7 +4958,8 @@ impl VM {
                 self.combinators.remove(i);
                 continue;
             }
-            let any = self.combinators[i].any;
+            let mode = self.combinators[i].mode;
+            let handler = self.combinators[i].handler;
             let inputs = self.combinators[i].inputs.clone();
             let mut done = 0;
             let mut outcome: Option<std::result::Result<BxValue, BxValue>> = None;
@@ -4969,19 +4967,34 @@ impl VM {
                 match self.future_status(*input) {
                     Some(FutureStatus::Completed) => {
                         done += 1;
-                        if any && outcome.is_none() {
-                            outcome = Some(Ok(self.future_value(*input).unwrap_or_else(BxValue::new_null)));
+                        let value = self.future_value(*input).unwrap_or_else(BxValue::new_null);
+                        if outcome.is_none() {
+                            match (mode, handler) {
+                                (CombineMode::Then, Some(handler)) => {
+                                    outcome = Some(
+                                        self.call_function_value(handler, vec![value], None)
+                                            .map_err(|error| self.failure_value(&error)),
+                                    );
+                                }
+                                (CombineMode::Any | CombineMode::OnError, _) => outcome = Some(Ok(value)),
+                                _ => {}
+                            }
                         }
                     }
                     Some(FutureStatus::Failed(error)) => {
                         if outcome.is_none() {
-                            outcome = Some(Err(error));
+                            outcome = Some(match (mode, handler) {
+                                (CombineMode::OnError, Some(handler)) => self
+                                    .call_function_value(handler, vec![error], None)
+                                    .map_err(|handler_error| self.failure_value(&handler_error)),
+                                _ => Err(error),
+                            });
                         }
                     }
                     _ => {}
                 }
             }
-            if outcome.is_none() && !any && done == inputs.len() {
+            if outcome.is_none() && mode == CombineMode::All && done == inputs.len() {
                 let values: Vec<BxValue> = inputs
                     .iter()
                     .map(|input| self.future_value(*input).unwrap_or_else(BxValue::new_null))
@@ -10846,6 +10859,7 @@ impl VM {
         for combinator in &self.combinators {
             roots.push(combinator.future);
             roots.extend(combinator.inputs.iter().copied());
+            roots.extend(combinator.handler);
         }
 
         self.heap.collect(&roots);

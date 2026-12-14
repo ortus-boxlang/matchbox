@@ -186,20 +186,22 @@ fn future_is_done(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String
     )))
 }
 
+/// Implements `future.exceptionally( handler )` (and `onError`): a new future that holds the
+/// value of this one, or what `handler` returns for its exception.
 fn future_exceptionally(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() != 2 {
         return Err("exceptionally() expects an error handler".to_string());
     }
-    vm.future_on_error(args[0].as_gc_id().ok_or("Value is not a future")?, args[1]);
-    Ok(args[0])
+    vm.future_derive(args[0], args[1], true)
 }
 
+/// Implements `future.then( handler )` (and `thenApply`): a new future that holds what `handler`
+/// returns for the value of this one, or fails with its exception.
 fn future_then(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() != 2 {
         return Err("then() expects a continuation".to_string());
     }
-    vm.future_on_success(args[0].as_gc_id().ok_or("Value is not a future")?, args[1]);
-    Ok(args[0])
+    vm.future_derive(args[0], args[1], false)
 }
 
 fn future_get_as_attempt(_vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
