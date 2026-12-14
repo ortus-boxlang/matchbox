@@ -11,7 +11,7 @@ fn fixture() -> VM {
         name: "binding-read-contract".into(), kind: FunctionKind::Udf,
         arity: 0, min_arity: 0, params: Vec::new(),
         modifiers: FunctionModifiers::default(), captured_receiver: None,
-        captured_scopes: Vec::new(), bif: None, chunk: Chunk::default(),
+        captured_scopes: Vec::new(), bif: None, builtin: false, chunk: Chunk::default(),
     });
     vm.fibers.push(BxFiber {
         stack: vec![BxValue::new_int(91), BxValue::new_number(2.0)],

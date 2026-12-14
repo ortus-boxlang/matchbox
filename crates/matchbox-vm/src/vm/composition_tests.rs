@@ -35,7 +35,7 @@ impl Probe {
 fn function(chunk: Chunk) -> BxCompiledFunction {
     BxCompiledFunction {
         name: "composition-contract".into(), kind: FunctionKind::Udf,
-        arity: 0, min_arity: 0, params: Vec::new(), bif: None,
+        arity: 0, min_arity: 0, params: Vec::new(), bif: None, builtin: false,
         modifiers: FunctionModifiers::default(), captured_receiver: None,
         captured_scopes: Vec::new(), chunk,
     }

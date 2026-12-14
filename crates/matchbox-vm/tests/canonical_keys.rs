@@ -72,7 +72,7 @@ fn repeated_local_bindings_and_member_writes_do_not_allocate_operand_strings() {
             body.emit0(op::RETURN, 1);
             let function = BxCompiledFunction {
                 name: "keyOperands".into(), kind: FunctionKind::Udf,
-                arity: 1, min_arity: 0, params: Vec::new(), bif: None,
+                arity: 1, min_arity: 0, params: Vec::new(), bif: None, builtin: false,
                 modifiers: Default::default(), captured_receiver: None,
                 captured_scopes: Vec::new(), chunk: body,
             };
@@ -110,7 +110,7 @@ fn local_operand_folding_preserves_presentation_through_gc() {
         body.emit1(op::GET_PRIVATE, local, 1); body.emit0(op::RETURN, 1);
         let function = BxCompiledFunction {
             name: "localSpelling".into(), kind: FunctionKind::Udf,
-            arity: 1, min_arity: 0, params: Vec::new(), bif: None,
+            arity: 1, min_arity: 0, params: Vec::new(), bif: None, builtin: false,
             modifiers: Default::default(), captured_receiver: None,
             captured_scopes: Vec::new(), chunk: body,
         };
