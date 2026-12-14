@@ -1,0 +1,15 @@
+future is null = false
+get returns the data = 7 touched=true
+log = async:7
+no state returns null = true
+announce unknown = true
+points array = true
+points list = true
+points none = true
+bad pool = BoxValidationException
+bad pool points = BoxValidationException
+request pool announce = ok
+request register = ok
+announce no args = Application
+register no args = Application
+shared data = 1,2

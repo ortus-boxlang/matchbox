@@ -1,0 +1,59 @@
+// Functions and closures registered for states: order, data, stopping the chain, unregistering.
+function p( label, value ) { println( label & " = " & value ); }
+log = [];
+a = ( data ) => { log.append( "a:" & data.n ); data.n++; };
+b = ( data ) => { log.append( "b:" & data.n ); };
+p( "register a", boxRegisterInterceptor( a, "evOne" ) );
+boxRegisterInterceptor( b, [ "evOne", "evTwo" ] );
+d = { n : 1 };
+p( "announce returns", boxAnnounce( "evOne", d ) );
+p( "log", log.toList() );
+p( "data after", d.n );
+log.clear();
+boxAnnounce( "evTwo", { n : 9 } );
+p( "evTwo log", log.toList() );
+log.clear();
+p( "unregister returns", boxUnregisterInterceptor( a, "evOne" ) );
+boxAnnounce( "evOne", { n : 5 } );
+p( "after unregister a for evOne", log.toList() );
+log.clear();
+boxUnregisterInterceptor( b );
+boxAnnounce( "evOne", { n : 5 } );
+boxAnnounce( "evTwo", { n : 5 } );
+p( "after unregister b everywhere", log.toList() );
+// stop the chain
+log.clear();
+boxRegisterInterceptor( ( data ) => { log.append( "first" ); return true; }, "evStop" );
+boxRegisterInterceptor( ( data ) => { log.append( "second" ); }, "evStop" );
+boxAnnounce( "evStop" );
+p( "stop chain", log.toList() );
+// a function that returns false does not stop it
+log.clear();
+boxRegisterInterceptor( ( data ) => { log.append( "f1" ); return false; }, "evFalse" );
+boxRegisterInterceptor( ( data ) => { log.append( "f2" ); }, "evFalse" );
+boxAnnounce( "evFalse" );
+p( "false does not stop", log.toList() );
+// states as a list string
+log.clear();
+boxRegisterInterceptor( ( data ) => { log.append( "list" ); }, "evL1, evL2" );
+boxAnnounce( "evL1" ); boxAnnounce( "evL2" );
+p( "list states", log.toList() );
+// state names are case insensitive
+log.clear();
+boxAnnounce( "EVL1" );
+p( "case", log.toList() );
+// the same function registered twice is called twice
+log.clear();
+twice = ( data ) => { log.append( "t" ); };
+boxRegisterInterceptor( twice, "evTwice" ); boxRegisterInterceptor( twice, "evTwice" );
+boxAnnounce( "evTwice" );
+p( "twice", log.toList() );
+boxUnregisterInterceptor( twice, "evTwice" );
+log.clear();
+boxAnnounce( "evTwice" );
+p( "twice after one unregister", log.toList() );
+// errors
+try { boxRegisterInterceptor( ( data ) => 1 ); } catch ( any e ) { p( "no states", e.type & " | " & e.message ); }
+try { boxRegisterInterceptor( 42, "x" ); } catch ( any e ) { p( "bad type", e.type & " | " & e.message ); }
+try { boxAnnounce( "x", "notastruct" ); } catch ( any e ) { p( "bad data", e.type ); }
+try { boxRegisterInterceptor( ( data ) => { throw( "boom" ); }, "evBoom" ); boxAnnounce( "evBoom" ); } catch ( any e ) { p( "listener throws", e.type & " | " & e.message ); }

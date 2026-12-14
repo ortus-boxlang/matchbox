@@ -1,0 +1,33 @@
+// boxAnnounceAsync and boxRegisterInterceptionPoints.
+function p( label, value ) { println( label & " = " & value ); }
+log = [];
+boxRegisterInterceptor( ( data ) => { log.append( "async:" & data.n ); data.touched = true; }, "evAsync" );
+f = boxAnnounceAsync( "evAsync", { n : 7 } );
+p( "future is null", isNull( f ) );
+r = f.get();
+p( "get returns the data", r.n & " touched=" & r.touched );
+p( "log", log.toList() );
+// no state, no future
+g = boxAnnounceAsync( "evNobody", {} );
+p( "no state returns null", isNull( g ) );
+// announce on an unknown state is still true
+p( "announce unknown", boxAnnounce( "evNobody2" ) );
+// register points returns true, takes an array or a list
+p( "points array", boxRegisterInterceptionPoints( [ "pointA", "pointB" ] ) );
+p( "points list", boxRegisterInterceptionPoints( "pointC, pointD" ) );
+p( "points none", boxRegisterInterceptionPoints() );
+// the pool name is validated
+try { boxAnnounce( "x", {}, "nope" ); } catch ( any e ) { p( "bad pool", e.type ); }
+try { boxRegisterInterceptionPoints( "x", "nope" ); } catch ( any e ) { p( "bad pool points", e.type ); }
+// the request pool needs a request
+try { boxAnnounce( "x", {}, "request" ); p( "request pool announce", "ok" ); } catch ( any e ) { p( "request pool without app", e.type ); }
+try { boxRegisterRequestInterceptor( ( d ) => 1, "x" ); p( "request register", "ok" ); } catch ( any e ) { p( "request register", e.type ); }
+// missing arguments
+try { boxAnnounce(); } catch ( any e ) { p( "announce no args", e.type ); }
+try { boxRegisterInterceptor(); } catch ( any e ) { p( "register no args", e.type ); }
+// data is passed by reference, listeners see each other's changes
+boxRegisterInterceptor( ( d ) => { d.a = 1; }, "evShare" );
+boxRegisterInterceptor( ( d ) => { d.b = d.a + 1; }, "evShare" );
+d = {};
+boxAnnounce( "evShare", d );
+p( "shared data", d.a & "," & d.b );

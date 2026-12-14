@@ -1,0 +1,7 @@
+class {
+	variables.captured = "";
+	function probeEvent( data, context ) {
+		variables.captured = "keys=" & data.keyList().listSort( "text" ) & " ctxIsStruct=" & isStruct( context ) & " ctxNull=" & isNull( context );
+	}
+	function seen() { return variables.captured; }
+}

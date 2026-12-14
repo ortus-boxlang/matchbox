@@ -1,0 +1,56 @@
+// Class instances: which methods become listeners, argument shape, stopping, unregistering.
+function p( label, value ) { println( label & " = " & value ); }
+log = [];
+one = new Listener( "one", log );
+two = new Listener( "two", log );
+p( "register one", boxRegisterInterceptor( one ) );
+boxRegisterInterceptor( two );
+// onOracleOne is not a built in point, so nothing listens to it until it is registered as a point
+boxAnnounce( "onOracleOne", { a : 1, b : 2 } );
+p( "before points", log.toList() );
+boxRegisterInterceptionPoints( "onOracleOne,onOracleStop" );
+three = new Listener( "three", log );
+boxRegisterInterceptor( three );
+boxAnnounce( "onOracleOne", { a : 1, b : 2 } );
+p( "after points, class registered later", log.toList() );
+log.clear();
+// the states argument registers points before the class is scanned
+four = new Listener( "four", log );
+boxRegisterInterceptor( four, [ "notAPoint" ] );
+boxAnnounce( "notAPoint" );
+p( "states arg makes notAPoint a point", log.toList() );
+log.clear();
+// the interceptionPoint annotation
+boxAnnounce( "customPoint" );
+p( "annotation point", log.toList() );
+log.clear();
+// returning true from a class method stops the chain
+boxAnnounce( "onOracleStop" );
+p( "class stop", log.toList() );
+log.clear();
+// unregister a class instance
+p( "unregister three", boxUnregisterInterceptor( three ) );
+boxAnnounce( "onOracleOne", { a : 1 } );
+p( "after unregister three", log.toList() );
+log.clear();
+// unregister by state only removes that state
+boxUnregisterInterceptor( four, "customPoint" );
+boxAnnounce( "customPoint" );
+boxAnnounce( "notAPoint" );
+p( "unregister four for customPoint", log.toList() );
+log.clear();
+// the same instance registered twice
+boxRegisterInterceptor( one );
+boxAnnounce( "customPoint" );
+p( "one registered twice", log.toList() );
+log.clear();
+boxUnregisterInterceptor( one );
+boxAnnounce( "customPoint" );
+p( "unregister one removes one entry or both", log.toList() );
+// data and context arrive
+class_probe = new ArgProbe();
+boxRegisterInterceptor( class_probe, "probeEvent" );
+r = boxAnnounce( "probeEvent", { k : "v" } );
+p( "probe", class_probe.seen() );
+// a class method that throws
+try { boxRegisterInterceptor( new Thrower(), "throwEvent" ); boxAnnounce( "throwEvent" ); } catch ( any e ) { p( "class throws", e.type & " | " & e.message ); }
