@@ -1,16 +1,36 @@
 // A shutdown waits for the run in progress: the scheduler stays started until the run ends, and its outcome is recorded.
-ran = { body: 0, success: 0 };
+// No fixed sleep stands in for "the task has started" or "the shutdown has finished": the script polls a condition
+// against a deadline, and the task body waits on a gate the main fiber opens, so the asserts below hold however
+// slow the runner is. Assertions run on the main fiber (one raised inside a task would be swallowed).
+function must( ok, message ) { if ( !ok ) { throw( message ); } }
+function waitUntil( check, ms ) {
+    var began = getTickCount();
+    while ( !check() && getTickCount() - began < ms ) { sleep( 10 ); }
+    return check();
+}
+ran = { entered: 0, release: 0, body: 0, success: 0 };
 s = schedulerNew( "drain" );
 s.task( "slow" )
-    .call( function() { sleep( 300 ); ran.body++; } )
+    .call( function() {
+        ran.entered = 1;
+        // Held until the main fiber releases it (or 20 s pass), so the run is certainly still going at the asserts.
+        var began = getTickCount();
+        while ( !ran.release && getTickCount() - began < 20000 ) { sleep( 10 ); }
+        ran.body++;
+    } )
     .onSuccess( function( task, result ) { ran.success++; } )
     .every( 10, "seconds" );
 s.startup();
-sleep( 100 );
+entered = waitUntil( function() { return ran.entered == 1; }, 10000 );
+// A scheduler that is still running would keep a failing script alive: stop it before the check can fail.
+if ( !entered ) { ran.release = 1; s.shutdown( true ); }
+must( entered, "the task never started" );
 s.shutdown();
 assert( s.isShuttingDown() );
 assert( s.hasStarted() );
-sleep( 600 );
+assert( ran.body == 0 );
+ran.release = 1;
+must( waitUntil( function() { return !s.hasStarted(); }, 10000 ), "the shutdown never finished" );
 assert( !s.hasStarted() );
 assert( ran.body == 1 );
 assert( ran.success == 1 );
@@ -22,10 +42,17 @@ idle.startup();
 idle.shutdown();
 assert( !idle.hasStarted() );
 
-// A forced shutdown does not wait.
+// A forced shutdown does not wait: it returns while the run is still held at the gate.
+forcedState = { entered: 0, release: 0 };
 forced = schedulerNew( "forced" );
-forced.task( "slow" ).call( function() { sleep( 300 ); } ).every( 10, "seconds" );
+forced.task( "slow" ).call( function() {
+    forcedState.entered = 1;
+    var began = getTickCount();
+    while ( !forcedState.release && getTickCount() - began < 20000 ) { sleep( 10 ); }
+} ).every( 10, "seconds" );
 forced.startup();
-sleep( 100 );
+forcedEntered = waitUntil( function() { return forcedState.entered == 1; }, 10000 );
 forced.shutdown( true );
+must( forcedEntered, "the forced task never started" );
+forcedState.release = 1;
 assert( !forced.hasStarted() );

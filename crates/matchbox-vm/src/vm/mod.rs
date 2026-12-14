@@ -4596,6 +4596,8 @@ impl VM {
 
     fn run_all(&mut self) -> Result<BxValue> {
         let mut last_result = BxValue::new_null();
+        // The error that ended the main program while other fibers (scheduled tasks) still ran.
+        let mut main_error = None;
 
         loop {
             self.sweep_finished_fibers();
@@ -4675,6 +4677,7 @@ impl VM {
                     }
                     Err(e) => {
                         let fiber = self.fibers.swap_remove(i);
+                        let is_main = Some(fiber.future_id) == self.main_future;
                         // A program that failed ends as well: tell the host so it can stop what still runs.
                         if Some(fiber.future_id) == self.main_future && !self.fibers.is_empty() {
                             if let Some(hook) = self.main_end_hook.take() {
@@ -4706,6 +4709,12 @@ impl VM {
                         } else {
                             if self.fibers.is_empty() {
                                 return Err(e);
+                            } else if is_main {
+                                // The program itself failed. Other fibers (a scheduler's tasks) may still be
+                                // winding down, but the failure must not be lost: it is returned once they end,
+                                // so the process exits non-zero and a failing script fails its test.
+                                eprintln!("\n[Error] {}", e);
+                                main_error = Some(e);
                             } else {
                                 eprintln!("\n[Async Task Error] {}", e);
                             }
@@ -4730,6 +4739,9 @@ impl VM {
             }
         }
 
+        if let Some(e) = main_error {
+            return Err(e);
+        }
         Ok(last_result)
     }
 
