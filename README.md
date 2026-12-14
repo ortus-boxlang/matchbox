@@ -28,7 +28,7 @@ The Docker image uses `matchbox` as its entrypoint, so it can run scripts, build
 
 - **Bytecode VM**: Fast, stack-based execution engine with a multi-tier JIT compiler.
 - **Web Runtime**: Built-in static webroot server for `.bxm` plus a routed app server built around `web.server()`, middleware, static asset mounts, and ColdBox-style handlers.
-- **Virtual Threading (Fibers)**: High-concurrency cooperative scheduler supporting `runAsync` and non-blocking `sleep`.
+- **Virtual Threading (Fibers)**: High-concurrency cooperative scheduler supporting `asyncRun` and non-blocking `sleep`.
 - **OO & Interfaces**: Full support for Classes, Inheritance, and trait-like Interfaces with default implementations.
 - **Native Fusion**: High-speed interoperability with native Rust code.
 - **Edge Ready**: Capability to produce ultra-lean (~500KB) standalone native and WASM binaries.

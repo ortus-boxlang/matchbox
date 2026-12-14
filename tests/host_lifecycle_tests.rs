@@ -24,7 +24,7 @@ fn host_method_call_preserves_fibers_spawned_by_run_async() {
     let source = r#"
         class Application {
             function onApplicationStart() {
-                runAsync( function() {
+                asyncRun( function() {
                     sleep( 1000 );
                     return "done";
                 } );
@@ -47,7 +47,7 @@ fn host_method_call_preserves_fibers_spawned_by_run_async() {
     assert_eq!(
         vm.fibers.len(),
         1,
-        "runAsync fiber should remain queued for the host scheduler after the completed lifecycle fiber is cleaned up"
+        "asyncRun fiber should remain queued for the host scheduler after the completed lifecycle fiber is cleaned up"
     );
 }
 
@@ -56,7 +56,7 @@ fn pump_until_blocked_does_not_resume_sleeping_fiber_early() {
     let source = r#"
         class Application {
             function onApplicationStart() {
-                runAsync( function() {
+                asyncRun( function() {
                     sleep( 1000 );
                     variables.done = true;
                 } );
@@ -80,7 +80,7 @@ fn pump_until_blocked_does_not_resume_sleeping_fiber_early() {
     assert_eq!(
         vm.get_global("done").map(|value| value.as_bool()),
         None,
-        "sleeping runAsync fiber should not resume until its wait time has elapsed"
+        "sleeping asyncRun fiber should not resume until its wait time has elapsed"
     );
     assert_eq!(vm.fibers.len(), 1);
 }
@@ -118,7 +118,7 @@ fn current_task_chunk_completes_with_background_fiber_alive() {
     let application_source = r#"
         class Application {
             function onApplicationStart() {
-                runAsync( function() {
+                asyncRun( function() {
                     while ( true ) {
                         sleep( 5000 );
                     }

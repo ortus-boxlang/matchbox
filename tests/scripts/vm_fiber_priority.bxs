@@ -14,9 +14,9 @@ function normalPriorityTask() {
 }
 
 // Spawn normal priority first
-f1 = runAsync(normalPriorityTask, 0);
+f1 = asyncRun(normalPriorityTask);
 // Spawn high priority second
-f2 = runAsync(highPriorityTask, 1);
+f2 = asyncRun(highPriorityTask);
 
 println("Fibers spawned");
 // Both should eventually complete

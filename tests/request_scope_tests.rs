@@ -115,7 +115,7 @@ fn class_templates_resolve_listener_methods_before_global_bifs_even_when_jit_is_
 fn detached_fibers_are_rejected_and_cannot_run_in_a_later_request() {
     let mut vm = VM::new();
     let result = vm.with_isolated_globals(|vm| {
-        execute(vm, "runAsync(function() { sleep(10000); leaked=true; });")?;
+        execute(vm, "asyncRun(function() { sleep(10000); leaked=true; });")?;
         Ok(())
     });
     assert!(result.unwrap_err().to_string().contains("Detached"));

@@ -54,7 +54,7 @@ espflash monitor --chip esp32s3 --port /dev/ttyACM0
 [matchbox] bundled features = ...                       ← enabled features
 [matchbox] diagnostics boot=N reset=REASON ...          ← boot diagnostics
 [matchbox] Executing Application.onApplicationStart ... ← App.bx loading
-[matchbox] Application fiber scheduler started          ← runAsync tasks live
+[matchbox] Application fiber scheduler started          ← asyncRun tasks live
 [matchbox] Embedded app server listening on ...         ← web server ready
 [matchbox] Executing embedded route method=... path=... ← route hit
 ```
@@ -142,11 +142,11 @@ The diagnostics module tracks device health across reboots (persisted in NVS).
 3. Try connecting as station: `esp32WifiStation("ssid", "password")` in `onApplicationStart()`
 4. If using AP mode, check the device broadcasts the configured SSID
 
-#### Background Fiber (runAsync) Issues
+#### Background Fiber (asyncRun) Issues
 
 1. Check monitor for `Application fiber scheduler` messages
 2. If `Application fiber scheduler error: ...` → fiber crashed
-3. Ensure `runAsync` callbacks have `sleep()` calls to yield
+3. Ensure `asyncRun` callbacks have `sleep()` calls to yield
 4. Check coredump for `matchbox_vm::fiber::Fiber::run` frames
 
 #### Memory Pressure

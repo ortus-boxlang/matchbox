@@ -567,7 +567,6 @@ Right|string:string:1;count:integer:1
 RJustify|string:string:1;length:integer:1
 Round|number:numeric:1;precision:integer:0
 RTrim|string:string:1;chars:string:0
-RunAsync|callback:function:1;executor:any:0
 RunThreadInContext|applicationName:string:0;sessionId:string:0;context:any:0;callback:function:1
 SanitizeHTML|string:string:1;policy:any:0
 SchedulerGet|name:string:1

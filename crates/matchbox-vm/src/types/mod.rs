@@ -409,6 +409,10 @@ pub trait BxVM {
     /// Registers a function to call once, when the program ends while other fibers (such as the tasks of a
     /// running scheduler) are still going, so a host can shut those down. Hosts without fibers ignore it.
     fn set_main_end_hook(&mut self, _hook: fn(&mut dyn BxVM)) {}
+    /// Makes the program end when its main fiber ends, dropping the fibers still running (threads, futures and
+    /// scheduler tasks), as a native process exits when its main thread dies. Hosts that outlive the program,
+    /// such as a web server, leave it off and keep the fibers going.
+    fn set_exit_when_main_ends(&mut self, _exit: bool) {}
     /// A handle for the fiber that is running, to [`interrupt`](BxVM::interrupt_fiber) it later from another
     /// fiber. `None` where there are no fibers.
     fn current_fiber_handle(&self) -> Option<usize> { None }
@@ -416,6 +420,26 @@ pub trait BxVM {
     /// `message`, so its `catch` and `finally` run; a fiber that does not wait is not stopped, as a Java
     /// thread that never blocks is not. Returns whether the fiber exists.
     fn interrupt_fiber(&mut self, _handle: usize, _message: &str) -> bool { false }
+
+    /// Returns a copy of the function `func` whose body also sees each `(name, value)` of `scope` as a
+    /// variable (the `attributes` and `thread` scopes of a thread). The function's own variables win.
+    ///
+    /// # Errors
+    /// Returns an error when `func` is not a compiled function.
+    fn bind_scope(&mut self, _func: &BxValue, _scope: Vec<(String, BxValue)>) -> Result<BxValue, String> {
+        Err("Fibers are not supported by this host".to_string())
+    }
+    /// Runs the other fibers until `future` is settled or `timeout_ms` milliseconds passed. Returns whether
+    /// the future settled.
+    ///
+    /// # Errors
+    /// Returns an error when another fiber's run fails fatally.
+    fn future_wait_timeout(&mut self, _future: BxValue, _timeout_ms: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+    /// Stops the fiber with `handle` for good and fails its future with `message`. Returns false when the
+    /// fiber is not found, already finished, or is the one that runs now.
+    fn terminate_fiber(&mut self, _handle: usize, _message: &str) -> bool { false }
 
     fn get_global_value(&self, _name: &str) -> Option<BxValue> {
         None

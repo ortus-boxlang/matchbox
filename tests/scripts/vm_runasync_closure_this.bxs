@@ -2,7 +2,7 @@ class AsyncClosureTest {
     this.value = 0
 
     function bumpLater() {
-        future = runAsync(() => {
+        future = asyncRun(() => {
             this.value = this.value + 1
             return this.value
         })

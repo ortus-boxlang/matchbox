@@ -1,0 +1,99 @@
+// The async surface BoxLang has: asyncRun, future methods, executors, threads and the thread component.
+function expect( actual, expected, label ) {
+    if ( actual != expected ) { throw "#label# failed: expected [#expected#], got [#actual#]"; }
+}
+function expectThrows( fn, label ) {
+    var threw = false;
+    try { fn(); } catch ( any e ) { threw = true; }
+    if ( !threw ) { throw "#label# failed: nothing was thrown"; }
+}
+
+// asyncRun and the future methods
+expect( asyncRun( () => 42 ).get(), 42, "asyncRun get" );
+expect( asyncRun( () => 7 ).join(), 7, "join" );
+expect( asyncRun( () => 1 ).thenAsync( x => x + 1 ).get(), 2, "thenAsync" );
+empty = futureNew();
+expect( empty.complete( 5 ), true, "complete pending" );
+expect( empty.get(), 5, "completed value" );
+expect( empty.complete( 6 ), false, "complete twice" );
+slow = asyncRun( () => { sleep( 5000 ); return 1; } );
+expect( slow.cancel( true ), true, "cancel pending" );
+expect( slow.isCancelled(), true, "isCancelled" );
+expect( slow.cancel( true ), false, "cancel settled" );
+expectThrows( () => asyncRun( () => { sleep( 1000 ); return 42; } ).get( 100 ), "get with timeout" );
+expect( asyncRun( () => { sleep( 50 ); return 9; } ).get( 2000, "milliseconds" ), 9, "get within timeout" );
+
+// executors
+expect( executorList().findNoCase( "io-tasks" ) > 0, true, "executorList" );
+expect( executorStatus( "io-tasks" ).type, "virtual", "executorStatus type" );
+expect( executorStatus( "io-tasks" ).shutdown, false, "executorStatus shutdown" );
+expectThrows( () => executorNew( "bad-type", "bogus" ), "executorNew with an unknown type" );
+executorNew( "parity-pool", "fixed", 4 );
+expect( asyncRun( () => 3, "parity-pool" ).get(), 3, "asyncRun on an executor" );
+expect( futureNew( () => 4, "parity-pool" ).get(), 4, "futureNew on an executor" );
+executorShutdown( "parity-pool" );
+expectThrows( () => asyncRun( () => 3, "parity-pool" ), "asyncRun on a shut down executor" );
+expect( executorStatus( "parity-pool" ).shutdown, true, "executorStatus after shutdown" );
+executorDelete( "parity-pool" );
+
+// threadNew: attributes, thread scope, join, interrupt, terminate
+threadNew( () => { thread.result = attributes.x * 2; sleep( 20 ); }, { x: 21 }, "parity1" );
+threadJoin( "parity1" );
+expect( bxthread.parity1.status, "COMPLETED", "thread status" );
+expect( bxthread.parity1.result, 42, "thread scope result" );
+data = { x: 1 };
+threadNew( () => { attributes.x = 99; }, data, "parity2" );
+threadJoin( "parity2" );
+expect( data.x, 1, "attributes are a copy" );
+threadNew( () => { throw( "thread failed" ); }, {}, "parity3" );
+threadJoin( "parity3" );
+expect( bxthread.parity3.status, "TERMINATED", "failed thread status" );
+expect( bxthread.parity3.error.message, "thread failed", "failed thread error" );
+threadNew( () => { while( !isThreadInterrupted() ) { sleep( 10 ); } }, {}, "parity4" );
+sleep( 50 );
+expect( isThreadAlive( "parity4" ), true, "thread alive" );
+threadInterrupt( "parity4" );
+sleep( 50 );
+expect( isThreadInterrupted( "parity4" ), true, "thread interrupted" );
+expect( isThreadAlive( "parity4" ), false, "interrupted thread ended" );
+threadNew( () => { sleep( 10000 ); }, {}, "parity5" );
+threadJoin( "parity5", 100 );
+expect( isThreadAlive( "parity5" ), true, "join timeout leaves the thread running" );
+threadTerminate( "parity5" );
+expect( isThreadAlive( "parity5" ), false, "terminated thread" );
+expect( bxthread.parity5.status, "TERMINATED", "terminated status" );
+
+// busy thread: main must get the CPU back
+busy = { n: 0 };
+threadNew( () => { while( true ) { busy.n++; } }, {}, "parity6" );
+sleep( 50 );
+expect( busy.n > 0, true, "busy thread ran" );
+threadTerminate( "parity6" );
+
+// the thread component
+shared = { n: 0 };
+thread name="comp1" action="run" greeting="hi" {
+    sleep( 20 );
+    thread.result = attributes.greeting & "!";
+    shared.n++;
+}
+thread name="comp2" {
+    thread.value = 2;
+}
+thread action="join" name="comp1,comp2";
+expect( comp1.status, "COMPLETED", "component status" );
+expect( thread.comp1.result, "hi!", "component attributes and thread scope" );
+expect( bxthread.comp2.value, 2, "unnamed attributes" );
+expect( shared.n, 1, "component body shares variables" );
+thread name="comp3" { throw( type = "MyType", message = "exploded" ); }
+thread action="join" name="comp3";
+expect( comp3.error.message, "exploded", "component error" );
+thread name="comp4" { sleep( 10000 ); }
+thread action="join" name="comp4" timeout=100;
+expect( isThreadAlive( "comp4" ), true, "component join timeout" );
+thread action="terminate" name="comp4";
+expect( isThreadAlive( "comp4" ), false, "component terminate" );
+thread name="comp5" { thread action="sleep" duration=20; thread.inThread = isInThread(); }
+thread action="join";
+expect( comp5.inThread, true, "isInThread inside a component" );
+expect( isInThread(), false, "isInThread outside" );

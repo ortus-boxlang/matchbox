@@ -3,7 +3,7 @@ name: build-esp32-app
 description: >-
   Author MatchBox ESP32 applications using BoxLang. Covers Application.bx
   lifecycle, application.esp32 configuration, web routes and templates,
-  runAsync for background work, and memory-conscious ESP32 patterns.
+  asyncRun for background work, and memory-conscious ESP32 patterns.
 applyTo: "**/*.bxs **/*.bxm **/matchbox-esp32-runner/**"
 ---
 
@@ -11,7 +11,7 @@ applyTo: "**/*.bxs **/*.bxm **/matchbox-esp32-runner/**"
 
 ## Overview
 
-Build ESP32 MatchBox applications that run BoxLang scripts on microcontrollers. Your app uses a `component` definition in `Application.bx` as its lifecycle entrypoint, declarative `application.esp32` configuration for platform services, file-routed web handlers (`.bxs` for logic, `.bxm` templates for HTML), and `runAsync` for safe background work.
+Build ESP32 MatchBox applications that run BoxLang scripts on microcontrollers. Your app uses a `component` definition in `Application.bx` as its lifecycle entrypoint, declarative `application.esp32` configuration for platform services, file-routed web handlers (`.bxs` for logic, `.bxm` templates for HTML), and `asyncRun` for safe background work.
 
 ## App Structure
 
@@ -145,16 +145,16 @@ Route parameters are accessible via the `url` scope:
 | `cgi` | CGI-style variables (`request_method`, `path_info`, etc.) |
 | `application` | Shared app state |
 
-## Background Work with runAsync
+## Background Work with asyncRun
 
-Use `runAsync` for background tasks that should not block request handlers:
+Use `asyncRun` for background tasks that should not block request handlers:
 
 ```bx
 function onApplicationStart() {
     application.counter = 0;
 
     // Background task: increment counter every 5 seconds
-    runAsync(function() {
+    asyncRun(function() {
         while (true) {
             sleep(5000);
             application.counter = (application.counter ?: 0) + 1;
@@ -170,7 +170,7 @@ The ESP32 has limited RAM (~520KB). Follow these patterns:
 ### ✅ Do
 
 - Keep responses small (under 10KB)
-- Use bounded loops with `sleep()` in `runAsync`
+- Use bounded loops with `sleep()` in `asyncRun`
 - Clear temporary variables after use
 - Use `application` scope for shared persisted state
 - Return structs/arrays directly for JSON responses
@@ -183,11 +183,11 @@ The ESP32 has limited RAM (~520KB). Follow these patterns:
 - Block web routes waiting on background fibers
 - Store request data in `application` scope
 
-### Loop Pattern for runAsync
+### Loop Pattern for asyncRun
 
 ```bx
 function onApplicationStart() {
-    runAsync(function() {
+    asyncRun(function() {
         // Always have an exit condition or sleep
         var iterations = 0;
         while (iterations < 1000) {
@@ -302,7 +302,7 @@ After building an ESP32 app, verify:
 - [ ] Index page loads on `GET /`
 - [ ] All routes respond with correct HTTP methods
 - [ ] `GET /__matchbox/status` shows expected routes and diagnostics
-- [ ] Background `runAsync` tasks start and don't crash
+- [ ] Background `asyncRun` tasks start and don't crash
 - [ ] Monitor output shows `[matchbox]` boot messages without errors
 - [ ] Fast deploy (`--flash`) works after initial full flash
 

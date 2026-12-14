@@ -381,10 +381,10 @@ try {
 
 ## Async / Concurrency
 
-MatchBox includes a cooperative fiber scheduler. Use `runAsync` to execute work concurrently:
+MatchBox includes a cooperative fiber scheduler. Use `asyncRun` to execute work concurrently:
 
 ```boxlang
-future = runAsync(() => {
+future = asyncRun(() => {
     sleep(100)
     return "done"
 })
@@ -396,7 +396,7 @@ println(result)   // done
 Chain `.onError()` (or `.exceptionally()`) for async error handling. The handler receives the exception, and what it returns becomes the value of the future:
 
 ```boxlang
-future = runAsync(() => {
+future = asyncRun(() => {
     throw( type = "AsyncException", message = "async error" )
 })
 .onError((e) => "Caught async error: " & e.message)
@@ -418,9 +418,25 @@ first = asyncAny([
 ]).get()                       // "fast"
 ```
 
-Both take an array of futures (from `futureNew()` or `runAsync()`) and functions, and an optional executor name that must exist. They return a future at once; `get()` waits. If an input fails, `asyncAll()` fails with that error and `asyncAny()` fails when the first input to finish failed. An empty array gives `[]` (`asyncAll`) or `null` (`asyncAny`). A value that is not a future or a function raises `Invalid future type: <type>. Expected BoxFuture, CompletableFuture, or Function`.
+Both take an array of futures (from `futureNew()` or `asyncRun()`) and functions, and an optional executor name that must exist. They return a future at once; `get()` waits. If an input fails, `asyncAll()` fails with that error and `asyncAny()` fails when the first input to finish failed. An empty array gives `[]` (`asyncAll`) or `null` (`asyncAny`). A value that is not a future or a function raises `Invalid future type: <type>. Expected BoxFuture, CompletableFuture, or Function`.
 
-Future methods: `get()`, `getOrDefault()`, `joinOrDefault()`, `isDone()`, `isCancelled()`, `isCompletedExceptionally()`, `completeExceptionally()`, `completeOnTimeout()`, `orTimeout()`, `then()` / `thenApply()`, `onError()` / `exceptionally()` and `getAsAttempt()`.
+Future methods: `get( [timeout], [unit] )`, `join()`, `getOrDefault()`, `joinOrDefault()`, `isDone()`, `isCancelled()`, `isCompletedExceptionally()`, `complete()`, `completeExceptionally()`, `cancel()`, `completeOnTimeout()`, `orTimeout()`, `then()` / `thenApply()` / `thenAsync()`, `onError()` / `exceptionally()` and `getAsAttempt()`.
+
+Executors are named: `executorNew( name, type, [maxThreads] )`, `executorGet()`, `executorHas()`, `executorList()`, `executorStatus( [name] )`, `executorShutdown()` and `executorDelete()`. `asyncRun( fn, [executor] )` and `futureNew( value, [executor] )` take one by name or object.
+
+### Threads
+
+The `thread` component and `threadNew()` start a thread and give its body the `attributes` scope (a copy of the extra attributes) and the `thread` scope (its record):
+
+```boxlang
+thread name="loader" url="https://example.com" {
+    thread.size = len( attributes.url )
+}
+thread action="join" name="loader" timeout=2000
+println( bxthread.loader.size )
+```
+
+Actions are `run` (the default), `join` (`name` takes a comma separated list, no name joins all), `terminate` and `sleep` (`duration`). The BIFs are `threadNew`, `threadJoin`, `threadTerminate`, `threadInterrupt`, `threadCurrent`, `isThreadAlive`, `isThreadInterrupted` and `isInThread`.
 
 ---
 
@@ -610,7 +626,7 @@ MatchBox includes a small standard library of BIFs compiled into every program. 
 | `min(a, b)` | Minimum of two numbers |
 | `max(a, b)` | Maximum of two numbers |
 | `sleep(ms)` | Pause for `ms` milliseconds |
-| `runAsync(fn)` | Run function on the fiber scheduler |
+| `asyncRun(fn, [executor])` | Run function on the fiber scheduler |
 | `futureNew(value)` | A future completed with a value, or started from a function |
 | `asyncAll(futures, executor)` | Future of the results of all futures or functions, in order |
 | `asyncAny(futures, executor)` | Future of the first result of the futures or functions |

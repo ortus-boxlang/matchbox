@@ -19,7 +19,7 @@ The core language is fully compatible. These features behave identically in both
 - Interfaces (including default implementations)
 - `onMissingMethod` magic method
 - Exception handling (`try`, `catch`, `finally`, `throw`)
-- Async operations (`runAsync`, `sleep`, `Future.get()`)
+- Async operations (`asyncRun`, `sleep`, `Future.get()`)
 - Member method delegation to BIFs (e.g., `"hello".ucase()`)
 
 ---
@@ -50,7 +50,7 @@ The JVM BoxLang runtime ships with a very large standard library of BIFs coverin
 | `arrayMap()` | ✅ | ✅ |
 | `arrayToList()` | ✅ | ✅ |
 | `abs()`, `min()`, `max()` | ✅ | ✅ |
-| `runAsync()`, `sleep()` | ✅ | ✅ |
+| `asyncRun()`, `sleep()` | ✅ | ✅ |
 | `http()` | ✅ Native; different API | ✅ |
 | Date / time functions | ❌ | ✅ |
 | JSON encode / decode | ❌ | ✅ |
@@ -163,16 +163,20 @@ There is no `byte`, `int`, `long`, `Date`, `BigDecimal`, or other JVM-specific t
 
 ## Concurrency Model
 
-The JVM BoxLang runtime uses Java threads. MatchBox uses a **cooperative fiber scheduler** — a single-threaded event loop where `runAsync` tasks yield via `sleep` or I/O, not via OS thread preemption.
+The JVM BoxLang runtime uses Java threads. MatchBox uses a **cooperative fiber scheduler** — a single-threaded event loop where `asyncRun` tasks yield via `sleep` or I/O, not via OS thread preemption.
 
 **Practical implications:**
 
-- CPU-bound loops do not automatically yield. If you run a long computation inside `runAsync`, other fibers will not get CPU time until it finishes.
+- The scheduler gives each fiber a short time slice and moves on at loop back-edges, so a busy loop does not starve the other fibers. Code that does not loop (one long native call, for example) still runs to its end before the others get a turn.
+- The process ends when the main fiber of a script ends, with any thread or future still running, as a JVM process ends when its main thread dies. A web server keeps its background fibers running after a request ends.
+- Executors (`executorNew()` and the types `cached`, `fixed`, `fork_join`, `scheduled`, `single`, `virtual` and `work_stealing`) are named handles. Every executor runs its work as fibers on the one scheduler, so `maxThreads` and the type change nothing. `executorStatus()` returns the name, type and shutdown flag only.
 - You cannot use Java `synchronized` or `volatile` constructs — they do not exist in MatchBox.
 - Concurrency overhead is extremely low compared to threads.
 - `then()`, `thenApply()`, `onError()` and `exceptionally()` return a new future, as in BoxLang, which the scheduler settles on its next pass (a handler on a future that has already finished runs then, not at the call).
 - `get()` on a failed future throws the original exception (BoxLang wraps it in `java.util.concurrent.ExecutionException`), and an `onError()` handler receives that exception (a struct with `type`, `message` and `getMessage()`), not a Java `CompletionException`.
-- `get( timeout )` on a future that is not done throws at once, and `orTimeout()` and `completeOnTimeout()` settle the future at once instead of after the timeout. The executor argument of `asyncAll()` and `asyncAny()` is checked by name only; all work runs on the one scheduler.
+- `get( timeout, [unit] )` waits for the timeout and throws when the future is still not done. `orTimeout()` and `completeOnTimeout()` settle the future at once instead of after the timeout. The executor argument of `futureNew()`, `asyncRun()`, `asyncAll()` and `asyncAny()` is checked by name only (it must exist and not be shut down); all work runs on the one scheduler.
+- A thread's record (`bxthread.name`) holds `name`, `status`, `priority`, `startTime` and, for a failed thread, `error`. `status` is refreshed when a thread function or `thread action="join"` looks at the thread, not when it ends. `endTime`, `elapsedTime` and `output` are not set.
+- `threadCurrent()` returns the thread's record, not a `java.lang.Thread`.
 
 ---
 

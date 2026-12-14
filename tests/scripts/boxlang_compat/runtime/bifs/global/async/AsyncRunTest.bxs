@@ -1,13 +1,13 @@
 // boxlang_compat: ortus/boxlang/runtime/bifs/global/async/AsyncRunTest.java
 
 // testCompleteFutureWithLambda
-result = runAsync( () => 42 );
+result = asyncRun( () => 42 );
 // SKIPPED [boxlang_compat] (JVM-only, hard requirement): the JVM-only BoxFuture
 // class assertion has no source-level equivalent; future value behavior remains active.
 assert result.get() == 42 : "testCompleteFutureWithLambda value";
 
 // testCompleteExceptionally
-result = runAsync( () => {
+result = asyncRun( () => {
     sleep( 1000 );
     return 42;
 } );
@@ -15,14 +15,14 @@ result.completeExceptionally( "My exception" );
 assert result.isCompletedExceptionally() : "testCompleteExceptionally";
 
 // testCompleteOnTimeout
-result = runAsync( () => {
+result = asyncRun( () => {
     sleep( 1000 );
     return 42;
 } );
 result.completeOnTimeout( 100, 200 );
 assert result.get() == 100 : "testCompleteOnTimeout default unit";
 
-result = runAsync( () => {
+result = asyncRun( () => {
     sleep( 1000 );
     return 42;
 } );
@@ -30,17 +30,17 @@ result.completeOnTimeout( 100, 200, "milliseconds" );
 assert result.get() == 100 : "testCompleteOnTimeout milliseconds";
 
 // testJoinWith
-result = runAsync( () => null ).joinOrDefault( 42 );
+result = asyncRun( () => null ).joinOrDefault( 42 );
 assert result == 42 : "testJoinWith";
 
 // testGetWith
-result = runAsync( () => null ).getOrDefault( 42 );
+result = asyncRun( () => null ).getOrDefault( 42 );
 assert result == 42 : "testGetWith";
 
 // testGetWithTimeout
 threw = false;
 try {
-    result = runAsync( () => {
+    result = asyncRun( () => {
         sleep( 1000 );
         return 42;
     } ).get( 100 );
@@ -53,7 +53,7 @@ assert threw : "testGetWithTimeout";
 // testOrTimeout
 threw = false;
 try {
-    result = runAsync( () => {
+    result = asyncRun( () => {
         sleep( 1000 );
         return 42;
     } ).orTimeout( 100 );
@@ -64,7 +64,7 @@ try {
 assert threw : "testOrTimeout";
 
 // testOnError
-result = runAsync( () => {
+result = asyncRun( () => {
     throw( type = "AsyncException", message = "My Exception" );
 } ).onError( throwable -> {
     println( throwable.getMessage() );
@@ -74,7 +74,7 @@ assert result.get() == "async" : "testOnError value";
 assert result.isCompletedExceptionally() == false : "testOnError status";
 
 // testExceptionally
-result = runAsync( () => {
+result = asyncRun( () => {
     throw( type = "AsyncException", message = "My Exception" );
 } ).exceptionally( throwable -> {
     println( throwable.getMessage() );
@@ -84,7 +84,7 @@ assert result.get() == "async" : "testExceptionally value";
 assert result.isCompletedExceptionally() == false : "testExceptionally status";
 
 // testThen
-result = runAsync( () => {
+result = asyncRun( () => {
     sleep( 1000 );
     return 42;
 } ).then( value -> {
@@ -94,7 +94,7 @@ assert result.get() == 43 : "testThen value";
 assert result.isCompletedExceptionally() == false : "testThen status";
 
 // testAsyncRunWithCustomExecutor
-result = runAsync( () => {
+result = asyncRun( () => {
     return 42;
 }, executorGet() ).get();
 assert result == 42 : "testAsyncRunWithCustomExecutor";

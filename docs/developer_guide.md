@@ -10,7 +10,7 @@ MatchBox is a native Rust implementation of BoxLang. While it runs BoxLang scrip
 * **Strict Subset:** MatchBox implements a strict subset of language and runtime features. Not all BIFs or advanced dynamic JVM features are available.
 * **One-Way Compatibility:** Code written for MatchBox will generally run perfectly on the main BoxLang JVM runtime, but the reverse is not always true.
 * **No JVM:** MatchBox is 100% JVM-independent. It does not require Java to be installed on the host machine.
-* **The MatchBox VM:** Under the hood, MatchBox uses a custom stack-based Bytecode Virtual Machine with a cooperative fiber scheduler. This allows for lightning-fast execution, extremely low memory overhead, and true non-blocking async operations (`runAsync`, `sleep`).
+* **The MatchBox VM:** Under the hood, MatchBox uses a custom stack-based Bytecode Virtual Machine with a cooperative fiber scheduler. This allows for lightning-fast execution, extremely low memory overhead, and true non-blocking async operations (`asyncRun`, `sleep`).
 
 ---
 

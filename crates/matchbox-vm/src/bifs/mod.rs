@@ -521,7 +521,6 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     }
 
     // Async BIFs
-    bifs.insert("runasync".to_string(), NativeBif { func: run_async, params: params!["callback", "executor"] });
     async_runtime::register_async_bifs(&mut bifs);
 
     // IO BIFs
@@ -4653,21 +4652,6 @@ fn sleep(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
 fn bx_yield(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     vm.yield_fiber();
     Ok(BxValue::new_null())
-}
-
-fn run_async(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("runAsync() expects at least 1 argument".to_string());
-    }
-    let priority = if args.len() >= 2 && args[1].is_number() {
-        args[1].as_number() as u8
-    } else {
-        0
-    };
-    let chunk = vm
-        .current_chunk()
-        .ok_or_else(|| "No chunk context available".to_string())?;
-    vm.spawn_by_value(&args[0], Vec::new(), priority, chunk)
 }
 
 pub(crate) fn jni_class_reference(vm: &mut dyn BxVM, name: &str) -> Result<BxValue, String> {
