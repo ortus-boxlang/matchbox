@@ -1289,6 +1289,20 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a throw statement, returning an error for malformed exception arguments.
+    /// The exception of the call form `throw( ... )`, as `__bxThrowCall( { field: value, ... } )`.
+    ///
+    /// In BoxLang `throw( ... )` with parentheses is the `throw` BIF, so the BIF events see it, while the statement
+    /// `throw expression` is not announced. The native call announces the events and returns the struct unchanged.
+    fn throw_call(entries: Vec<(Expression, Expression)>, line: u32) -> Expression {
+        Expression::new(
+            ExpressionKind::FunctionCall {
+                base: Box::new(Expression::new(ExpressionKind::Identifier("__bxThrowCall".into()), line)),
+                args: vec![Argument { name: None, value: Expression::new(ExpressionKind::Literal(Literal::Struct(entries)), line) }],
+            },
+            line,
+        )
+    }
+
     fn parse_throw(&mut self, line: u32) -> Result<Statement> {
         self.pos += 1; // throw
         let expr = if self.peek_is(TokenKind::Semicolon) || self.peek_kind().is_none() || self.at_statement_boundary() {
@@ -1317,7 +1331,7 @@ impl<'a> Parser<'a> {
                 if self.peek_is(TokenKind::Comma) { self.pos += 1; } else { break; }
             }
             self.expect(TokenKind::RightParen)?;
-            Some(Expression::new(ExpressionKind::Literal(Literal::Struct(entries)), line))
+            Some(Self::throw_call(entries, line))
         } else if self.peek_is(TokenKind::LeftParen) && self.has_positional_throw_arguments() {
             self.pos += 1;
             let args = self.parse_args()?;
@@ -1329,7 +1343,7 @@ impl<'a> Parser<'a> {
             let entries = fields.into_iter().zip(args).map(|(field, arg)| (
                 Expression::new(ExpressionKind::Literal(Literal::String(vec![StringPart::Text(field.into())])), line), arg.value
             )).collect();
-            Some(Expression::new(ExpressionKind::Literal(Literal::Struct(entries)), line))
+            Some(Self::throw_call(entries, line))
         } else {
             Some(self.parse_expression()?)
         };

@@ -1,0 +1,5 @@
+statement =  => plain
+call positional = onBIFInvocation[arguments,bif,context,name] onBIFException[arguments,bif,context,elapsedNanos,exception,name] => positional
+call named = onBIFInvocation[arguments,bif,context,name] onBIFException[arguments,bif,context,elapsedNanos,exception,name] => named
+rethrow object = onBIFInvocation[arguments,bif,context,name] onBIFException[arguments,bif,context,elapsedNanos,exception,name] => inner
+arguments = detail,errorcode,extendedinfo,message,object,type
