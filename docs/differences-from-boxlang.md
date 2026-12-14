@@ -170,6 +170,9 @@ The JVM BoxLang runtime uses Java threads. MatchBox uses a **cooperative fiber s
 - CPU-bound loops do not automatically yield. If you run a long computation inside `runAsync`, other fibers will not get CPU time until it finishes.
 - You cannot use Java `synchronized` or `volatile` constructs — they do not exist in MatchBox.
 - Concurrency overhead is extremely low compared to threads.
+- `then()`, `thenApply()`, `onError()` and `exceptionally()` return a new future, as in BoxLang, which the scheduler settles on its next pass (a handler on a future that has already finished runs then, not at the call).
+- `get()` on a failed future throws the original exception (BoxLang wraps it in `java.util.concurrent.ExecutionException`), and an `onError()` handler receives that exception (a struct with `type`, `message` and `getMessage()`), not a Java `CompletionException`.
+- `get( timeout )` on a future that is not done throws at once, and `orTimeout()` and `completeOnTimeout()` settle the future at once instead of after the timeout. The executor argument of `asyncAll()` and `asyncAny()` is checked by name only; all work runs on the one scheduler.
 
 ---
 

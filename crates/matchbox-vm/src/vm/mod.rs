@@ -611,6 +611,11 @@ pub struct VM {
     pub gc_suspended: bool,
     native_exception_depth: usize,
     native_callback_exception: Option<(String, Rc<gc::RootedValue>)>,
+    /// The exception value of the last error that unwound a whole fiber, keyed by its message.
+    /// A failed future takes it so `onError` handlers receive the exception, not its text.
+    last_uncaught_exception: Option<(String, Rc<gc::RootedValue>)>,
+    /// `asyncAll` and `asyncAny` futures waiting on their input futures, polled by the scheduler.
+    combinators: Vec<Combinator>,
     /// The `for ( row in query )` loops that are running, innermost last; see [`QueryLoop`].
     #[cfg(not(target_arch = "wasm32"))]
     query_loops: Vec<QueryLoop>,
@@ -651,6 +656,27 @@ const JS_INTEROP_MAX_DEPTH: usize = 32;
 /// A `for ( row in query )` loop that is running. While it runs the query's current row follows the
 /// loop; when it is left, by running out, `break`, `return` or an exception, the row it found is put back.
 #[cfg(not(target_arch = "wasm32"))]
+/// How a [`Combinator`] settles its future from its inputs.
+#[derive(Clone, Copy, PartialEq)]
+enum CombineMode {
+    /// `asyncAll`: every input, in order.
+    All,
+    /// `asyncAny`: the first input to finish.
+    Any,
+    /// `then` / `thenApply`: the handler maps the one input's value.
+    Then,
+    /// `onError` / `exceptionally`: the handler maps the one input's error into a value.
+    OnError,
+}
+
+/// A pending future derived from other futures (`asyncAll`, `asyncAny`, `then`, `onError`), settled by the scheduler.
+struct Combinator {
+    future: BxValue,
+    mode: CombineMode,
+    inputs: Vec<BxValue>,
+    handler: Option<BxValue>,
+}
+
 struct QueryLoop {
     /// Fiber the loop runs on.
     fiber: usize,
@@ -1762,6 +1788,28 @@ impl BxVM for VM {
         }
     }
 
+    fn future_combine(&mut self, inputs: Vec<BxValue>, any: bool) -> Result<BxValue, String> {
+        let future = self.future_new();
+        if inputs.is_empty() {
+            let value = if any { BxValue::new_null() } else { BxValue::new_ptr(self.array_new()) };
+            self.future_resolve(future, value)?;
+            return Ok(future);
+        }
+        let mode = if any { CombineMode::Any } else { CombineMode::All };
+        self.combinators.push(Combinator { future, mode, inputs, handler: None });
+        Ok(future)
+    }
+
+    fn future_derive(&mut self, source: BxValue, handler: BxValue, on_error: bool) -> Result<BxValue, String> {
+        if self.future_status(source).is_none() {
+            return Err("Value is not a future".to_string());
+        }
+        let future = self.future_new();
+        let mode = if on_error { CombineMode::OnError } else { CombineMode::Then };
+        self.combinators.push(Combinator { future, mode, inputs: vec![source], handler: Some(handler) });
+        Ok(future)
+    }
+
     fn future_status(&self, future: BxValue) -> Option<FutureStatus> {
         future
             .as_gc_id()
@@ -1785,6 +1833,18 @@ impl BxVM for VM {
         let result = match self.future_status(future) {
             Some(FutureStatus::Completed) => Ok(self.future_value(future).unwrap_or(BxValue::new_null())),
             Some(FutureStatus::Failed(error)) => Err(self.to_string(error)),
+            Some(FutureStatus::Pending) if self.combinators.iter().any(|c| c.future == future) => {
+                // An asyncAll/asyncAny future has no fiber: run the others until its inputs finish.
+                loop {
+                    self.drain_native_completions();
+                    match self.future_status(future) {
+                        Some(FutureStatus::Completed) => break Ok(self.future_value(future).unwrap_or(BxValue::new_null())),
+                        Some(FutureStatus::Failed(error)) => break Err(self.to_string(error)),
+                        _ => {}
+                    }
+                    self.run_other_fibers().map_err(|error| error.to_string())?;
+                }
+            }
             Some(FutureStatus::Pending) => {
                 let fiber_idx = self
                     .fibers
@@ -2682,6 +2742,7 @@ impl VM {
     }
 
     fn drain_native_completions(&mut self) {
+        self.poll_combinators();
         // Native senders remain counted/rooted until their terminal message is drained.
         if self.pending_native_futures.is_empty() && self.native_completions.is_empty() {
             return;
@@ -3091,6 +3152,8 @@ impl VM {
             gc_suspended: false,
             native_exception_depth: 0,
             native_callback_exception: None,
+            last_uncaught_exception: None,
+            combinators: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             query_loops: Vec::new(),
             function_events: HashMap::new(),
@@ -3900,6 +3963,10 @@ impl VM {
                      "duplicate" => Some("duplicate".to_string()),
                     _ => None,
                 },
+                // Exception structs answer the Java style accessors BoxLang code calls on them.
+                GcObject::Struct(_) if matches!(name.as_str(), "getmessage" | "getdetail") && !self.struct_get(id, "message").is_null() => {
+                    Some(format!("exception{}", name))
+                }
                 GcObject::Struct(_) => Self::scope_member_bif(&name),
                 // The `variables` scope is a struct in BoxLang, so it takes every struct member.
                 GcObject::NativeObject(_) if self.scope_store_of(id).is_some() => Self::scope_member_bif(&name),
@@ -3916,7 +3983,8 @@ impl VM {
                         Some("futureiscompletedexceptionally".to_string())
                     }
                     "exceptionally" => Some("futureexceptionally".to_string()),
-                    "then" => Some("futurethen".to_string()),
+                    "then" | "thenapply" => Some("futurethen".to_string()),
+                    "iscancelled" => Some("futureiscancelled".to_string()),
                     "getasattempt" => Some("futuregetasattempt".to_string()),
                     _ => None,
                 },
@@ -4686,10 +4754,7 @@ impl VM {
                             }
                         }
                         let mut handler = None;
-                        let err_val = BxValue::new_ptr(
-                            self.heap
-                                .alloc(GcObject::String(BoxString::new(&e.to_string()))),
-                        );
+                        let err_val = self.failure_value(&e);
                         if let GcObject::Future(f) = self.heap.get_mut(fiber.future_id) {
                             if matches!(f.status, FutureStatus::Pending) {
                                 f.status = FutureStatus::Failed(err_val);
@@ -4698,14 +4763,9 @@ impl VM {
                         }
 
                         if let Some(h) = handler {
-                            if let Ok(value) = self.call_function_value(h, vec![err_val], None) {
-                                if let GcObject::Future(f) = self.heap.get_mut(fiber.future_id) {
-                                    if matches!(f.status, FutureStatus::Failed(_)) {
-                                        f.value = value;
-                                        f.status = FutureStatus::Completed;
-                                    }
-                                }
-                            }
+                            self.run_error_handler(fiber.future_id, h, err_val);
+                        } else if self.failure_is_consumed(fiber.future_id) {
+                            // A future derived from this one (onError, asyncAll, ...) takes the failure.
                         } else {
                             if self.fibers.is_empty() {
                                 return Err(e);
@@ -4805,9 +4865,16 @@ impl VM {
             match self.call_function_value(handler, vec![result], None) {
                 Ok(value) => value,
                 Err(error) => {
-                    let error_id = self.string_new(error.to_string());
-                    if let GcObject::Future(f) = self.heap.get_mut(future_id) {
-                        f.status = FutureStatus::Failed(BxValue::new_ptr(error_id));
+                    let error_value = self.failure_value(&error);
+                    let error_handler = match self.heap.get_mut(future_id) {
+                        GcObject::Future(f) => {
+                            f.status = FutureStatus::Failed(error_value);
+                            f.error_handler.take()
+                        }
+                        _ => None,
+                    };
+                    if let Some(error_handler) = error_handler {
+                        self.run_error_handler(future_id, error_handler, error_value);
                     }
                     return Ok(());
                 }
@@ -4835,16 +4902,120 @@ impl VM {
         };
 
         if let Some(handler) = handler {
-            if let Ok(value) = self.call_function_value(handler, vec![error], None) {
-                if let GcObject::Future(f) = self.heap.get_mut(future_id) {
-                    if matches!(f.status, FutureStatus::Failed(_)) {
-                        f.value = value;
-                        f.status = FutureStatus::Completed;
-                    }
+            self.run_error_handler(future_id, handler, error);
+        }
+        Ok(())
+    }
+
+    /// The value a failed future holds for `error`: the exception that unwound the fiber when it is
+    /// known, otherwise the error text.
+    fn failure_value(&mut self, error: &anyhow::Error) -> BxValue {
+        let message = error.to_string();
+        if let Some((original, root)) = self.last_uncaught_exception.take() {
+            if original == message {
+                if let Ok(value) = self.heap.read_retained_value(&root) {
+                    return value;
                 }
             }
         }
-        Ok(())
+        BxValue::new_ptr(self.heap.alloc(GcObject::String(BoxString::new(&message))))
+    }
+
+    /// Runs the `onError` handler of a failed future. A value it returns completes the future; a
+    /// handler that fails leaves the future failed with the handler's own error.
+    fn run_error_handler(&mut self, future_id: usize, handler: BxValue, error: BxValue) {
+        let outcome = self.call_function_value(handler, vec![error], None);
+        let failure = match &outcome {
+            Err(handler_error) => Some(self.failure_value(handler_error)),
+            Ok(_) => None,
+        };
+        if let GcObject::Future(f) = self.heap.get_mut(future_id) {
+            if matches!(f.status, FutureStatus::Failed(_)) {
+                match (outcome, failure) {
+                    (Ok(value), _) => {
+                        f.value = value;
+                        f.status = FutureStatus::Completed;
+                    }
+                    (Err(_), Some(failure)) => f.status = FutureStatus::Failed(failure),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Whether a future's failure is taken by a future derived from it (`onError`, `asyncAll`, ...).
+    fn failure_is_consumed(&self, future_id: usize) -> bool {
+        let future = BxValue::new_ptr(future_id);
+        self.combinators.iter().any(|c| c.inputs.contains(&future))
+    }
+
+    /// Settles every derived future (`asyncAll`, `asyncAny`, `then`, `onError`) whose inputs have finished.
+    fn poll_combinators(&mut self) {
+        let mut i = 0;
+        while i < self.combinators.len() {
+            let future = self.combinators[i].future;
+            if !matches!(self.future_status(future), Some(FutureStatus::Pending)) {
+                self.combinators.remove(i);
+                continue;
+            }
+            let mode = self.combinators[i].mode;
+            let handler = self.combinators[i].handler;
+            let inputs = self.combinators[i].inputs.clone();
+            let mut done = 0;
+            let mut outcome: Option<std::result::Result<BxValue, BxValue>> = None;
+            for input in &inputs {
+                match self.future_status(*input) {
+                    Some(FutureStatus::Completed) => {
+                        done += 1;
+                        let value = self.future_value(*input).unwrap_or_else(BxValue::new_null);
+                        if outcome.is_none() {
+                            match (mode, handler) {
+                                (CombineMode::Then, Some(handler)) => {
+                                    outcome = Some(
+                                        self.call_function_value(handler, vec![value], None)
+                                            .map_err(|error| self.failure_value(&error)),
+                                    );
+                                }
+                                (CombineMode::Any | CombineMode::OnError, _) => outcome = Some(Ok(value)),
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(FutureStatus::Failed(error)) => {
+                        if outcome.is_none() {
+                            outcome = Some(match (mode, handler) {
+                                (CombineMode::OnError, Some(handler)) => self
+                                    .call_function_value(handler, vec![error], None)
+                                    .map_err(|handler_error| self.failure_value(&handler_error)),
+                                _ => Err(error),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if outcome.is_none() && mode == CombineMode::All && done == inputs.len() {
+                let values: Vec<BxValue> = inputs
+                    .iter()
+                    .map(|input| self.future_value(*input).unwrap_or_else(BxValue::new_null))
+                    .collect();
+                outcome = Some(Ok(BxValue::new_ptr(self.heap.alloc(GcObject::Array(values)))));
+            }
+            let Some(outcome) = outcome else {
+                i += 1;
+                continue;
+            };
+            self.combinators.remove(i);
+            let Some(future_id) = future.as_gc_id() else { continue };
+            match outcome {
+                Ok(value) => {
+                    let _ = self.settle_future_success(future_id, value);
+                }
+                Err(error) => {
+                    let _ = self.settle_future_error(future_id, error);
+                }
+            }
+        }
     }
 
     fn run_fiber_to_completion(&mut self, fiber_idx: usize) -> Result<BxValue> {
@@ -4874,10 +5045,7 @@ impl VM {
                 }
                 Err(e) => {
                     let fiber = self.fibers.swap_remove(fiber_idx);
-                    let err_val = BxValue::new_ptr(
-                        self.heap
-                            .alloc(GcObject::String(BoxString::new(&e.to_string()))),
-                    );
+                    let err_val = self.failure_value(&e);
                     self.settle_future_error(fiber.future_id, err_val)?;
                     self.current_fiber_idx = None;
                     return Err(e);
@@ -8932,9 +9100,10 @@ impl VM {
         let val_str = self.exception_summary(val);
         let message = abort.as_ref().map(ToString::to_string).unwrap_or_else(|| format!("VM Runtime Error: {}{}\n\nStack trace:\n{}", val_str, source_context, stack_trace));
         if self.native_exception_depth > 0 {
-            self.native_callback_exception = Some((message.clone(), _root));
+            self.native_callback_exception = Some((message.clone(), _root.clone()));
         }
         if let Some(abort) = abort { return Err(abort.into()); }
+        self.last_uncaught_exception = Some((message.clone(), _root));
         bail!(message);
     }
 
@@ -10686,6 +10855,11 @@ impl VM {
         }
         for future_id in self.pending_native_futures.keys() {
             roots.push(BxValue::new_ptr(*future_id));
+        }
+        for combinator in &self.combinators {
+            roots.push(combinator.future);
+            roots.extend(combinator.inputs.iter().copied());
+            roots.extend(combinator.handler);
         }
 
         self.heap.collect(&roots);

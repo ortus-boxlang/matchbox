@@ -888,12 +888,8 @@ fn future_on_error(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
     if args.len() < 2 {
         return Err("onError() expects 2 arguments: (future, callback)".to_string());
     }
-    if let Some(id) = args[0].as_gc_id() {
-        vm.future_on_error(id, args[1]);
-        Ok(args[0])
-    } else {
-        Err("First argument to onError must be a future".to_string())
-    }
+    vm.future_derive(args[0], args[1], true)
+        .map_err(|_| "First argument to onError must be a future".to_string())
 }
 
 fn ucase(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
