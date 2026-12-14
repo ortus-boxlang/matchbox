@@ -176,7 +176,7 @@ The JVM BoxLang runtime uses Java threads. MatchBox uses a **cooperative fiber s
 - `get()` on a failed future throws the original exception (BoxLang wraps it in `java.util.concurrent.ExecutionException`), and an `onError()` handler receives that exception (a struct with `type`, `message` and `getMessage()`), not a Java `CompletionException`.
 - `get( timeout, [unit] )` waits for the timeout and throws when the future is still not done. `orTimeout()` and `completeOnTimeout()` settle the future at once instead of after the timeout. The executor argument of `futureNew()`, `asyncRun()`, `asyncAll()` and `asyncAny()` is checked by name only (it must exist and not be shut down); all work runs on the one scheduler.
 - A thread's record (`bxthread.name`) holds `name`, `status`, `priority`, `startTime` and, for a failed thread, `error`. `status` is refreshed when a thread function or `thread action="join"` looks at the thread, not when it ends. `endTime`, `elapsedTime` and `output` are not set.
-- `threadCurrent()` returns the thread's record, not a `java.lang.Thread`.
+- `threadCurrent()` returns an object, not a `java.lang.Thread`. It answers `getName()`, `threadId()`, `getState()`, `getPriority()`, `isAlive()`, `isDaemon()`, `isVirtual()`, `isInterrupted()`, `interrupted()` (reads and clears the flag), `interrupt()` and `join( [ms] )`, which covers what ColdBox calls on `java.lang.Thread.currentThread()`. `createObject( "java", "java.lang.Thread" )` is not mapped to it.
 
 ---
 

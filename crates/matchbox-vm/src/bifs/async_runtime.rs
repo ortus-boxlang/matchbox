@@ -809,6 +809,21 @@ fn thread_terminate(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     Ok(BxValue::new_bool(true))
 }
 
+/// Flags the thread `name` as interrupted; a thread that waits in `sleep` wakes with an exception.
+fn interrupt_thread(vm: &mut dyn BxVM, name: &str) -> Result<(), String> {
+    if let Some(entry) = threads()
+        .lock()
+        .map_err(|_| "Thread registry lock poisoned".to_string())?
+        .get_mut(&(vm_key(vm), name.to_string()))
+    {
+        entry.interrupted = true;
+        if let Some(handle) = entry.future.as_gc_id() {
+            vm.interrupt_fiber(handle, "sleep interrupted");
+        }
+    }
+    Ok(())
+}
+
 /// Implements `threadInterrupt( name )`: flags the thread as interrupted, and a thread that waits in `sleep`
 /// wakes with an exception.
 fn thread_interrupt(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -816,17 +831,7 @@ fn thread_interrupt(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
         .first()
         .map(|value| vm.to_string(*value))
         .ok_or_else(|| "threadInterrupt() expects a name".to_string())?;
-    if let Some(entry) = threads()
-        .lock()
-        .map_err(|_| "Thread registry lock poisoned".to_string())?
-        .get_mut(&(vm_key(vm), name))
-    {
-        entry.interrupted = true;
-        if let Some(id) = entry.future.as_gc_id() {
-            let handle = id;
-            vm.interrupt_fiber(handle, "sleep interrupted");
-        }
-    }
+    interrupt_thread(vm, &name)?;
     Ok(BxValue::new_bool(true))
 }
 
@@ -842,15 +847,93 @@ fn current_thread(vm: &dyn BxVM) -> Result<Option<(String, ThreadInfo)>, String>
         .map(|((_, name), info)| (name.clone(), *info)))
 }
 
-/// Implements `threadCurrent()`: the record of the thread that runs now, or a record named `main` outside threads.
-fn thread_current(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    if let Some((_, info)) = current_thread(vm)? {
-        return Ok(info.record);
+/// What `threadCurrent()` returns: the thread's name and the methods of `java.lang.Thread` that BoxLang and
+/// ColdBox code call on it.
+#[derive(Debug)]
+struct ThreadObject {
+    /// The name of the thread, `main` for the program itself.
+    name: String,
+}
+
+impl ThreadObject {
+    /// The priority of the thread as Java numbers it: 1 for low, 5 for normal and 10 for high.
+    fn java_priority(vm: &mut dyn BxVM, info: Option<ThreadInfo>) -> i32 {
+        let priority = info
+            .and_then(|info| info.record.as_gc_id())
+            .map(|record| vm.struct_get(record, "priority"))
+            .map(|value| vm.to_string(value))
+            .unwrap_or_default();
+        match priority.as_str() {
+            "low" => 1,
+            "high" => 10,
+            _ => 5,
+        }
     }
-    let record = vm.struct_new();
-    let name = BxValue::new_ptr(vm.string_new("main".to_string()));
-    vm.struct_set(record, "name", name);
-    Ok(BxValue::new_ptr(record))
+}
+
+impl BxNativeObject for ThreadObject {
+    fn get_property(&self, _name: &str) -> BxValue {
+        BxValue::new_null()
+    }
+
+    fn set_property(&mut self, _name: &str, _value: BxValue) {}
+
+    /// Answers `getName()`, `threadId()`, `getState()`, `getPriority()`, `isAlive()`, `isDaemon()`,
+    /// `isVirtual()`, `isInterrupted()`, `interrupted()` (reads and clears the flag), `interrupt()` and
+    /// `join( [milliseconds] )`.
+    fn call_method(
+        &mut self,
+        vm: &mut dyn BxVM,
+        _id: usize,
+        name: &str,
+        args: &[BxValue],
+    ) -> Result<BxValue, String> {
+        let info = thread_info(vm, &self.name)?;
+        match name.to_ascii_lowercase().as_str() {
+            "getname" => Ok(BxValue::new_ptr(vm.string_new(self.name.clone()))),
+            "threadid" | "getid" => Ok(BxValue::new_int(info.and_then(|info| info.future.as_gc_id()).unwrap_or(1) as i32)),
+            "getstate" => {
+                let alive = info.is_none_or(|info| !info.terminated && matches!(vm.future_status(info.future), Some(FutureStatus::Pending)));
+                let state = if alive { "RUNNABLE" } else { "TERMINATED" };
+                Ok(BxValue::new_ptr(vm.string_new(state.to_string())))
+            }
+            "getpriority" => Ok(BxValue::new_int(Self::java_priority(vm, info))),
+            "isalive" => Ok(BxValue::new_bool(info.is_none_or(|info| {
+                !info.terminated && matches!(vm.future_status(info.future), Some(FutureStatus::Pending))
+            }))),
+            "isdaemon" | "isvirtual" => Ok(BxValue::new_bool(false)),
+            "isinterrupted" => Ok(BxValue::new_bool(info.is_some_and(|info| info.interrupted))),
+            "interrupted" => {
+                let was = info.is_some_and(|info| info.interrupted);
+                if let Some(entry) = threads()
+                    .lock()
+                    .map_err(|_| "Thread registry lock poisoned".to_string())?
+                    .get_mut(&(vm_key(vm), self.name.clone()))
+                {
+                    entry.interrupted = false;
+                }
+                Ok(BxValue::new_bool(was))
+            }
+            "interrupt" => {
+                interrupt_thread(vm, &self.name)?;
+                Ok(BxValue::new_null())
+            }
+            "join" => {
+                let timeout = args.first().filter(|value| value.is_number()).map(|value| value.as_number().max(0.0) as u64).unwrap_or(0);
+                join_threads(vm, vec![self.name.clone()], timeout)?;
+                Ok(BxValue::new_null())
+            }
+            _ => Err(format!("Thread method '{}' not found", name)),
+        }
+    }
+}
+
+/// Implements `threadCurrent()`: an object for the thread that runs now (named `main` outside threads) with the
+/// methods of `java.lang.Thread` that BoxLang code uses.
+fn thread_current(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let name = current_thread(vm)?.map(|(name, _)| name).unwrap_or_else(|| "main".to_string());
+    let id = vm.native_object_new(Rc::new(RefCell::new(ThreadObject { name })));
+    Ok(BxValue::new_ptr(id))
 }
 
 fn is_thread_alive(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

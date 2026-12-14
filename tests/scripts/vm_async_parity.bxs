@@ -97,3 +97,25 @@ thread name="comp5" { thread action="sleep" duration=20; thread.inThread = isInT
 thread action="join";
 expect( comp5.inThread, true, "isInThread inside a component" );
 expect( isInThread(), false, "isInThread outside" );
+
+// threadCurrent: the Thread methods ColdBox and BoxLang code call
+expect( threadCurrent().getName(), "main", "threadCurrent outside a thread" );
+expect( threadCurrent().isInterrupted(), false, "main is not interrupted" );
+thread name="comp6" priority="high" {
+    var me = threadCurrent();
+    thread.name = me.getName();
+    thread.priority = me.getPriority();
+    thread.alive = me.isAlive();
+    var spins = 0;
+    while ( !me.isInterrupted() ) { spins++; }
+    thread.wasInterrupted = me.interrupted();
+    thread.clearedFlag = !me.isInterrupted();
+}
+sleep( 50 );
+threadInterrupt( "comp6" );
+threadJoin( "comp6", 500 );
+expect( comp6.name, "comp6", "getName in a thread" );
+expect( comp6.priority, 10, "getPriority of a high thread" );
+expect( comp6.alive, true, "isAlive in a thread" );
+expect( comp6.wasInterrupted, true, "interrupted() reads the flag" );
+expect( comp6.clearedFlag, true, "interrupted() clears the flag" );
