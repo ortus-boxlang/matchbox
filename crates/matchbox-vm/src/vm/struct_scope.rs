@@ -138,7 +138,7 @@ impl VM {
     /// Delete a key, telling listeners that it goes from its old value to null.
     pub fn remove_struct_key(&mut self, id: usize, key: &str) -> Result<bool, String> {
         if self.struct_key_is_final(id, key) {
-            return Err(format!("Cannot delete final key [{key}] in scope [static]"));
+            return Err(format!("Cannot delete final key [{key}] in scope [{}]", self.struct_scope_name(id)));
         }
         if self.change_listeners.contains_key(&id) && self.struct_key_exists(id, key) {
             let old = self.struct_get(id, key);
@@ -167,7 +167,7 @@ impl VM {
 
     /// Assigns a script-visible value, returning an error on a final key or failed observer.
     pub fn assign_struct(&mut self, id: usize, key: &str, value: BxValue) -> Result<(), String> {
-        if self.struct_key_is_final(id, key) { return Err(format!("Cannot reassign final key [{key}] in scope [static]")); }
+        if self.struct_key_is_final(id, key) { return Err(format!("Cannot reassign final key [{key}] in scope [{}]", self.struct_scope_name(id))); }
         let value = if let Some((_, callback)) = self.struct_assignment_hooks.get(&id).cloned() {
             let _value = self.heap.retain_value(value)?;
             let name = BxValue::new_ptr(self.string_new(key.into()));

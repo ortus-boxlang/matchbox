@@ -369,13 +369,20 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, settings: Settings) -> 
         .collect()
 }
 /// The `.bx` and `.bxs` files of a module package, in path order, except `ModuleConfig.bx` and the module root's
-/// build folders. Symbolic links to files and folders are followed like a normal directory walk; a link that
-/// leads back into a folder being walked is skipped.
+/// build folders. Symbolic links to files and folders are followed like a normal directory walk, as long as their real
+/// path stays inside the module's real root; a link that leads back into a folder being walked is skipped.
 ///
 /// # Errors
-/// Returns an error when a folder cannot be listed.
+/// Returns an error when a folder cannot be listed, or when a link leads to a file or folder outside the module.
 fn class_files(root: &Path) -> Result<Vec<std::path::PathBuf>> {
-    fn visit(root: &Path, directory: &Path, ancestors: &mut Vec<std::path::PathBuf>, files: &mut Vec<std::path::PathBuf>) -> Result<()> {
+    fn inside(path: &Path, real_root: &Path) -> Result<()> {
+        let real = path.canonicalize().with_context(|| format!("Cannot read {}", path.display()))?;
+        if !real.starts_with(real_root) {
+            bail!("Module class path escapes module package: {} -> {}", path.display(), real.display());
+        }
+        Ok(())
+    }
+    fn visit(root: &Path, real_root: &Path, directory: &Path, ancestors: &mut Vec<std::path::PathBuf>, files: &mut Vec<std::path::PathBuf>) -> Result<()> {
         if !enter(directory, ancestors)? { return Ok(()); }
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
@@ -384,16 +391,21 @@ fn class_files(root: &Path) -> Result<Vec<std::path::PathBuf>> {
             let excluded_root = directory == root
                 && matches!(entry.file_name().to_str(), Some("bifs" | "build" | "dist" | "target" | "modules"));
             if excluded_root || entry.file_name() == ".git" { continue; }
-            if is_dir_following_links(&path) { visit(root, &path, ancestors, files)?; }
+            if is_dir_following_links(&path) {
+                inside(&path, real_root)?;
+                visit(root, real_root, &path, ancestors, files)?;
+            }
             else if path.extension().is_some_and(|extension| extension == "bx" || extension == "bxs") && path != root.join("ModuleConfig.bx") {
+                inside(&path, real_root)?;
                 files.push(path);
             }
         }
         ancestors.pop();
         Ok(())
     }
+    let real_root = root.canonicalize().with_context(|| format!("Cannot read {}", root.display()))?;
     let mut files = Vec::new();
-    visit(root, root, &mut Vec::new(), &mut files)?;
+    visit(root, &real_root, root, &mut Vec::new(), &mut files)?;
     files.sort();
     Ok(files)
 }

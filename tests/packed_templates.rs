@@ -257,3 +257,43 @@ fn a_rust_fusion_program_runs_its_packed_templates() {
     assert_eq!(lines[2], "page total=6 part", "a path chosen at run time, case-insensitive: {text}");
     assert!(lines[3].starts_with("missing=Include file not found: "), "{text}");
 }
+
+/// The shape of a framework that bakes its views next to the entry script: the build runs in the repository root,
+/// the entry script and its `baked/` folder are one level down.
+fn baked_app(name: &str) -> PathBuf {
+    project(
+        name,
+        &[
+            (
+                "examples/app/run.bxs",
+                "include \"/examples/app/baked/views/main.bxm\";\nprintln( \"\" );\ninclude \"baked/views/main.bxm\";\nprintln( \"\" );\nv = \"/examples/app/baked/views/main.bxm\"; include v;\nprintln( \"\" );\n\
+                 try { include \"/baked/views/main.bxm\"; } catch ( any e ) { println( \"entry-rooted=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" ) ); }\n\
+                 try { w = \"/baked/views/main.bxm\"; include w; } catch ( any e ) { println( \"entry-rooted-var=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" ) ); }\n",
+            ),
+            ("examples/app/baked/views/main.bxm", "<bx:output>main(<bx:script>include 'part.bxm';</bx:script>)</bx:output>"),
+            ("examples/app/baked/views/part.bxm", "<bx:output>part</bx:output>"),
+        ],
+    )
+}
+
+#[test]
+fn a_packed_template_is_found_from_an_empty_folder_by_its_rooted_and_its_relative_path() {
+    let root = baked_app("baked");
+    let expected = ["main(part)", "main(part)", "main(part)", "entry-rooted=main.bxm", "entry-rooted-var=main.bxm"];
+
+    // from source: `/` is the working folder, so `/baked/...` (the entry script's folder) is not under it
+    let (ok, text) = run(Path::new(env!("CARGO_BIN_EXE_matchbox")), &root, &["examples/app/run.bxs"]);
+    assert!(ok, "{text}");
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected, "from source: {text}");
+
+    // built from the root, run from an empty folder, with the build folders gone: the same answers, because a packed
+    // template is keyed from the root mapping of the build and found from the root mapping of the run
+    let exe = build_from(&root, "examples/app/run.bxs", &root.join("out"));
+    let empty = project("baked-empty", &[("keep.txt", "")]);
+    let moved = empty.join(exe.file_name().unwrap());
+    fs::copy(&exe, &moved).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let (ok, native) = run(&moved, &empty, &[]);
+    assert!(ok, "{native}");
+    assert_eq!(native.lines().collect::<Vec<_>>(), expected, "native: {native}");
+}

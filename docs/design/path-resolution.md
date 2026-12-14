@@ -44,7 +44,7 @@ says so.
 A native build keys each packed template from that root (`/app/views/page.bxm`), not from the entry script's folder,
 and a native program looks an include up under its own root mapping, so `include "/app/views/page.bxm"` finds the same
 template from source and from the binary, from any working folder. A template under no root is keyed by its absolute
-path (`key_for`). See [native builds](../building-and-deploying/native-builds.md).
+path (`key_for`). The entry script's folder is not `/`: an app whose entry script is `examples/app/run.bxs`, built from the folder that holds `examples/`, includes its views by `/examples/app/views/x.bxm` or by a relative path, and `/views/x.bxm` is `Include file not found` in the binary as it is from source. See [native builds](../building-and-deploying/native-builds.md).
 
 ## Who serves the packed templates
 

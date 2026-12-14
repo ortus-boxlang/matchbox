@@ -578,8 +578,52 @@ pub fn get_component_list(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxVal
     Err("Component descriptor reflection is not supported; use componentService.getComponentNames()".into())
 }
 
-pub fn get_function_list(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    Err("BIF descriptor reflection is not supported; use functionService.getGlobalFunctionNames()".into())
+/// `getFunctionList()`: an ordered struct keyed by function name, as BoxLang's, with one struct per registered global
+/// function: `module` and `namespace` (`"---"`, as BoxLang prints for a function that has none), `isGlobal`,
+/// `className` and `arguments`, a struct of the declared parameters (`validators`, `annotations`, `type`,
+/// `required`, `documentation`, `defaultValue`).
+///
+/// Differences from BoxLang: names are lower case; `className` is empty, as there is no Java class; `type` is `any`
+/// since MatchBox does not declare parameter types; the functions written in BoxLang that the program does not use
+/// are tree-shaken away and are not listed. The VM's internal `__bx...` helpers are left out.
+pub fn get_function_list(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    use crate::types::ParamDefault;
+    let ordered = ["ordered".to_string()];
+    let list = vm.struct_new_with_options(&ordered);
+    // The `__bx...` functions are the VM's own helpers behind the prelude and the member functions, not BoxLang functions.
+    for function in vm.global_function_descriptors().into_iter().filter(|function| !function.name.starts_with("__")) {
+        let arguments = vm.struct_new_with_options(&ordered);
+        for parameter in &function.parameters {
+            let argument = vm.struct_new_with_options(&ordered);
+            let validators = vm.array_new();
+            let annotations = vm.struct_new();
+            let documentation = vm.struct_new();
+            let kind = BxValue::new_ptr(vm.string_new("any".to_string()));
+            let default = match parameter.default {
+                ParamDefault::None => BxValue::new_null(),
+                ParamDefault::Bool(value) => BxValue::new_bool(value),
+                ParamDefault::Int(value) => BxValue::new_number(value as f64),
+                ParamDefault::Num(value) => BxValue::new_number(value),
+                ParamDefault::Str(value) => BxValue::new_ptr(vm.string_new(value.to_string())),
+            };
+            vm.struct_set(argument, "validators", BxValue::new_ptr(validators));
+            vm.struct_set(argument, "annotations", BxValue::new_ptr(annotations));
+            vm.struct_set(argument, "type", kind);
+            vm.struct_set(argument, "required", BxValue::new_bool(parameter.required));
+            vm.struct_set(argument, "documentation", BxValue::new_ptr(documentation));
+            vm.struct_set(argument, "defaultValue", default);
+            vm.struct_set(arguments, &parameter.name, BxValue::new_ptr(argument));
+        }
+        let entry = vm.struct_new_with_options(&ordered);
+        for (key, text) in [("module", "---"), ("className", ""), ("namespace", "---")] {
+            let value = BxValue::new_ptr(vm.string_new(text.to_string()));
+            vm.struct_set(entry, key, value);
+        }
+        vm.struct_set(entry, "arguments", BxValue::new_ptr(arguments));
+        vm.struct_set(entry, "isGlobal", BxValue::new_bool(true));
+        vm.struct_set(list, &function.name, BxValue::new_ptr(entry));
+    }
+    Ok(BxValue::new_ptr(list))
 }
 
 /// Returns the existing runtime, not a new service graph on each call.
@@ -698,5 +742,17 @@ mod tests {
     #[test]
     fn escape_html4_empty_string() {
         assert_eq!(escape_html4(""), "");
+    }
+}
+
+/// `scope.getLockName()` (BoxLang's `BaseScope.getLockName`): the name a lock on this scope takes, stable for the
+/// life of the scope. A struct that is not a scope has no such member, as in BoxLang.
+///
+/// - `args[0]`: the receiver, a scope.
+pub fn scope_lock_name(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().and_then(|scope| scope.as_gc_id()).and_then(|id| vm.scope_lock_name(id));
+    match name {
+        Some(name) => Ok(BxValue::new_ptr(vm.string_new(name))),
+        None => Err("Error getting method [getLockName] for class [ortus.boxlang.runtime.types.Struct]".to_string()),
     }
 }

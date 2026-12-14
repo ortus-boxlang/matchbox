@@ -193,6 +193,54 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Whether the token `offset` ahead is a plain name: an identifier or a keyword BoxLang also accepts as one
+    /// (see [`TokenKind::is_soft_keyword`]).
+    fn is_name(&self, offset: usize) -> bool {
+        self.kind(offset).is_some_and(|kind| kind == TokenKind::Identifier || kind.is_soft_keyword())
+    }
+
+    /// Consumes a plain name (see [`Parser::is_name`]) and returns its spelling.
+    ///
+    /// Fails when the token is neither an identifier nor a soft keyword.
+    fn expect_name(&mut self) -> ParseResult<String> {
+        if self.is_name(0) { Ok(self.advance_lexeme().unwrap_or_default()) } else { Err(self.error_expected(TokenKind::Identifier)) }
+    }
+
+    /// Whether the statement under the cursor starts with a soft keyword used as a variable, as in `include = 1;`,
+    /// `class++;` or `default.x = 2;`. A keyword followed by an assignment, an increment, a member access or an index
+    /// is a name; followed by anything else it is the keyword (`if (`, `include "x";`, `class Foo {`).
+    /// Whether the cursor is on the `function` of an anonymous function (`function( x ) { ... }`), rather than a
+    /// variable named `function`.
+    fn starts_function_literal(&self) -> bool {
+        self.kind(0) == Some(TokenKind::Function) && self.kind(1) == Some(TokenKind::LeftParen)
+    }
+
+    fn statement_starts_with_name(&self) -> bool {
+        let Some(keyword) = self.kind(0).filter(|kind| kind.is_soft_keyword() && *kind != TokenKind::Static) else {
+            return false;
+        };
+        let assigns = matches!(
+            self.kind(1),
+            Some(
+                TokenKind::Equal | TokenKind::PlusEqual | TokenKind::MinusEqual | TokenKind::StarEqual
+                    | TokenKind::SlashEqual | TokenKind::PercentEqual | TokenKind::AmpEqual
+            )
+        );
+        // `assert ++x`, `throw [ 1 ]` and `include [ x ]` start a statement with an operand, so only an assignment
+        // makes these keywords names.
+        let takes_operand = matches!(
+            keyword,
+            TokenKind::Assert | TokenKind::Throw | TokenKind::Include | TokenKind::Param | TokenKind::Import
+                | TokenKind::Var | TokenKind::Final | TokenKind::Rethrow | TokenKind::Case | TokenKind::Default
+        );
+        assigns
+            || (!takes_operand
+                && matches!(
+                    self.kind(1),
+                    Some(TokenKind::PlusPlus | TokenKind::MinusMinus | TokenKind::Dot | TokenKind::LeftBracket)
+                ))
+    }
+
     fn declared_name(&mut self) -> ParseResult<String> {
         if self.name_at(0) { Ok(self.advance_lexeme().unwrap()) } else { Err(self.error_expected(TokenKind::Identifier)) }
     }
@@ -453,6 +501,11 @@ impl<'a> Parser<'a> {
             let body = self.parse_statement()?;
             return Ok(Statement::new(StatementKind::Labeled { label, body: vec![body] }, line));
         }
+        if self.statement_starts_with_name() {
+            let expr = self.parse_expression()?;
+            if self.peek_is(TokenKind::Semicolon) { self.pos += 1; }
+            return Ok(Statement::new(StatementKind::Expression(expr), line));
+        }
         match self.peek_kind() {
             Some(TokenKind::Semicolon) => {
                 self.pos += 1;
@@ -473,9 +526,9 @@ impl<'a> Parser<'a> {
             {
                 self.parse_function_decl(line)
             }
-            Some(TokenKind::Final) if self.kind(1) == Some(TokenKind::Identifier) && self.kind(2) == Some(TokenKind::Equal) => {
+            Some(TokenKind::Final) if self.is_name(1) && self.kind(2) == Some(TokenKind::Equal) => {
                 self.pos += 1;
-                let name = self.expect_get(TokenKind::Identifier)?;
+                let name = self.expect_name()?;
                 self.expect(TokenKind::Equal)?;
                 let value = self.parse_expression()?;
                 if self.peek_is(TokenKind::Semicolon) { self.pos += 1; }
@@ -915,7 +968,9 @@ impl<'a> Parser<'a> {
             return Ok(params);
         }
         loop {
-            let required = self.peek_is(TokenKind::Required);
+            // `required` is the modifier unless it is the parameter's own name: `function f( required = 1 )`.
+            let required = self.peek_is(TokenKind::Required)
+                && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Comma | TokenKind::RightParen));
             if required { self.pos += 1; }
             let type_name = if matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Function)) && self.name_at(1) {
                 Some(self.advance_lexeme().unwrap_or_default())
@@ -952,7 +1007,7 @@ impl<'a> Parser<'a> {
                 args.push(Argument { name: None, value: Expression::new(
                     ExpressionKind::Spread(Box::new(value)), 0,
                 ) });
-            } else if self.peek_is(TokenKind::Identifier) && matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon)) {
+            } else if self.is_name(0) && matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon)) {
                 let name = self.advance_lexeme().unwrap_or_default();
                 self.pos += 1; // named argument separator
                 let value = self.parse_expression()?;
@@ -1067,7 +1122,7 @@ impl<'a> Parser<'a> {
         if self.peek_is(TokenKind::Var) {
             let line = self.peek_line();
             self.pos += 1; // var
-            let name = self.expect_get(TokenKind::Identifier)?;
+            let name = self.expect_name()?;
             self.expect(TokenKind::Equal)?;
             let value = self.parse_expression()?;
             return Ok(Statement::new(
@@ -1521,9 +1576,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_assignment_target(&mut self) -> Result<AssignmentTarget> {
-        let name = if matches!(self.peek_kind(), Some(TokenKind::Required | TokenKind::Param | TokenKind::Property)) {
-            self.advance_lexeme().unwrap()
-        } else { self.expect_get(TokenKind::Identifier)? };
+        let name = self.expect_name()?;
         let mut has_accessors = false;
         while matches!(self.peek_kind(), Some(TokenKind::Dot) | Some(TokenKind::LeftBracket)) {
             has_accessors = true;
@@ -1543,8 +1596,23 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether the soft keyword under the cursor ends the expression it follows, as a name does in
+    /// `return import;` or `return class + 1;`: what comes next cannot start a statement of that keyword.
+    fn soft_keyword_reads_as_name(&self) -> bool {
+        self.kind(0).is_some_and(TokenKind::is_soft_keyword) && matches!(
+            self.kind(1),
+            Some(
+                TokenKind::Semicolon | TokenKind::RightBrace | TokenKind::RightParen | TokenKind::RightBracket
+                    | TokenKind::Comma | TokenKind::Dot | TokenKind::QuestionDot | TokenKind::Question
+                    | TokenKind::Plus | TokenKind::Star | TokenKind::Slash | TokenKind::Ampersand
+                    | TokenKind::EqualEqual | TokenKind::BangEqual | TokenKind::Less | TokenKind::Greater
+                    | TokenKind::LessEqual | TokenKind::GreaterEqual | TokenKind::AmpAmp | TokenKind::PipePipe
+            )
+        )
+    }
+
     fn at_statement_boundary(&self) -> bool {
-        if self.peek_is(TokenKind::Function) && self.kind(1) == Some(TokenKind::LeftParen) {
+        if (self.peek_is(TokenKind::Function) && self.kind(1) == Some(TokenKind::LeftParen)) || self.soft_keyword_reads_as_name() {
             return false;
         }
         matches!(self.peek_kind(),
@@ -1990,7 +2058,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::RightParen)?;
                 Ok(Expression::new(ExpressionKind::New { class_path, args }, line))
             }
-            Some(TokenKind::Identifier | TokenKind::Required | TokenKind::Param | TokenKind::Property | TokenKind::Include) => {
+            Some(kind) if kind == TokenKind::Identifier || (kind.is_soft_keyword() && !self.starts_function_literal()) => {
                 let name = self.advance_lexeme().unwrap_or_default();
                 if (name.eq_ignore_ascii_case("sb") || name.eq_ignore_ascii_case("stringbuilder"))
                     && self.peek_is(TokenKind::LeftBrace)
@@ -2129,7 +2197,7 @@ impl<'a> Parser<'a> {
                 }
                 Ok(expr)
             }
-            Some(TokenKind::Function) => {
+            Some(TokenKind::Function) if self.starts_function_literal() => {
                 self.pos += 1; // function
                 self.expect(TokenKind::LeftParen)?;
                 let params = self.parse_params()?;
@@ -2698,5 +2766,95 @@ mod tests {
             parse_string_content(&source, &source, 0),
             vec![StringPart::Text("he\"llo".to_string())]
         );
+    }
+
+    /// The keywords BoxLang 1.20 accepts as the name of a variable (`var x = 1; return x;` inside a function).
+    const SOFT_WORDS: [&str; 40] = [
+        "import", "class", "interface", "property", "function", "var", "required", "for", "while", "in", "if",
+        "else", "try", "catch", "finally", "continue", "break", "switch", "case", "default", "throw", "as", "public",
+        "private", "remote", "package", "extends", "implements", "accessors", "abstract", "final", "static", "do",
+        "assert", "param", "rethrow", "include", "xor", "eqv", "castas",
+    ];
+
+    /// The words BoxLang 1.20 does not accept as a variable name.
+    const RESERVED_WORDS: [&str; 8] = ["true", "false", "null", "new", "return", "not", "contains", "instanceof"];
+
+    #[test]
+    fn a_soft_keyword_is_a_variable_name() {
+        for word in SOFT_WORDS {
+            let source = format!("function f() {{ var {word} = 1; {word} = {word} + 1; return {word}; }}\n");
+            parse(&source, None).unwrap_or_else(|error| panic!("`var {word}` does not parse: {error}"));
+        }
+    }
+
+    #[test]
+    fn a_soft_keyword_is_an_argument_and_a_named_argument() {
+        for word in SOFT_WORDS {
+            let source = format!("function f( {word} = 1 ) {{ return {word}; }}\nx = f( {word} = 5 );\ny = f( {word} : 6 );\n");
+            parse(&source, None).unwrap_or_else(|error| panic!("argument `{word}` does not parse: {error}"));
+        }
+    }
+
+    #[test]
+    fn a_soft_keyword_is_a_name_at_the_start_of_a_statement() {
+        for word in SOFT_WORDS.iter().filter(|word| **word != "static") {
+            let operand_taking = ["assert", "throw", "include", "param", "import", "var", "final", "rethrow", "case", "default"];
+            for tail in ["= 1;", "+= 1;", "++;", ".x = 1;", "[ 1 ] = 2;"] {
+                if operand_taking.contains(word) && !tail.starts_with('=') && !tail.starts_with('+') { continue; }
+                if operand_taking.contains(word) && tail == "++;" { continue; }
+                let source = format!("{word} {tail}\n");
+                let ast = parse(&source, None).unwrap_or_else(|error| panic!("`{word} {tail}` does not parse: {error}"));
+                assert!(
+                    matches!(ast[0].kind, StatementKind::Expression(_)),
+                    "`{word} {tail}` is not an expression statement: {:?}", ast[0].kind
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_soft_keyword_is_a_function_property_and_struct_key() {
+        parse("function include() { return 1; }\nx = include();\n", None).unwrap();
+        parse("class { property name=\"include\" type=\"string\"; }\n", None).unwrap();
+        parse("s = { include : 1, class : 2, if : 3 }; x = s.include + s.class + s.if;\n", None).unwrap();
+        parse("try { x = 1; } catch ( any catch ) { y = catch.message; }\n", None).unwrap();
+    }
+
+    #[test]
+    fn a_soft_keyword_still_starts_its_statement() {
+        let ast = parse("include \"x.bxs\";\n", None).unwrap();
+        assert!(matches!(ast[0].kind, StatementKind::Include(_)), "{:?}", ast[0].kind);
+        let ast = parse("if ( x ) { y = 1; }\n", None).unwrap();
+        assert!(matches!(ast[0].kind, StatementKind::If { .. }), "{:?}", ast[0].kind);
+        let ast = parse("f = function( x ) { return x; };\n", None).unwrap();
+        assert!(matches!(ast[0].kind, StatementKind::Expression(_)), "{:?}", ast[0].kind);
+        let ast = parse("function include() { return 1; }\n", None).unwrap();
+        assert!(matches!(ast[0].kind, StatementKind::FunctionDecl { .. }), "{:?}", ast[0].kind);
+    }
+
+    #[test]
+    fn a_keyword_with_an_operand_is_not_mistaken_for_a_name() {
+        for source in [
+            "assert [ 1, 2, 3 ].len() == 3 : \"m\";\n",
+            "assert ++s.n == 3 : \"m\";\n",
+            "throw [ 1 ];\n",
+            "include [ \"a\" ][ 1 ];\n",
+        ] {
+            let ast = parse(source, None).unwrap_or_else(|error| panic!("`{source}` does not parse: {error}"));
+            assert!(!matches!(ast[0].kind, StatementKind::Expression(_)), "`{source}` became an expression: {:?}", ast[0].kind);
+        }
+    }
+
+    #[test]
+    fn an_include_variable_and_the_include_statement_live_together() {
+        parse("function f() { var include = 1; include \"x.bxs\"; return include; }\n", None).unwrap();
+    }
+
+    #[test]
+    fn a_reserved_word_is_not_a_variable_name() {
+        for word in RESERVED_WORDS {
+            let source = format!("function f() {{ var {word} = 1; }}\n");
+            assert!(parse(&source, None).is_err(), "`var {word}` parses but BoxLang rejects it");
+        }
     }
 }

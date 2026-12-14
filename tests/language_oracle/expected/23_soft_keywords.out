@@ -1,0 +1,11 @@
+var: 50
+arguments: 1,2,3,p
+named arguments: 5,2,6,p
+function: a function called include
+assignment: assigned
+increment: 2
+member: 5
+struct keys: 12345
+catch variable: boom
+statement keyword and variable: inc_target
+loop names: 6,3

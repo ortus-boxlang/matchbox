@@ -1,0 +1,36 @@
+# Scopes
+
+BoxLang scopes are structs. In `ortus.boxlang.runtime.scopes`, `IScope extends IStruct`, `BaseScope extends Struct implements IScope`, and every named scope (`VariablesScope`, `LocalScope`, `ArgumentsScope`, `RequestScope`, `ServerScope`, `ThisScope`, `ApplicationScope`, `SessionScope`, `ThreadScope`, `StaticScope`, `AttributesScope`) extends `BaseScope`; `ClassVariablesScope` extends `VariablesScope`. The specializations only add a name and a few rules. All the behavior (struct members, key access, final keys) lives in the base. MatchBox follows the same shape.
+
+## Mapping
+
+| BoxLang (Java) | MatchBox (Rust) | Where |
+| :--- | :--- | :--- |
+| `IScope`, the scope contract (`getName()`) | `ScopeKind` and `ScopeKind::name()`: one value per named scope | `matchbox_vm::types` |
+| `BaseScope extends Struct` | a heap struct (`GcObject::Struct`) whose `BxStruct.scope` is `Some( kind )`. The struct operations are the scope operations | `types`, `vm/mod.rs` |
+| `BaseScope.assignFinal()`, `finalKeys`, the "Cannot reassign final key [k] in scope [name]" messages | `BxStruct.final_keys` and `BxVM::struct_scope_name()` for the name in the message | `vm/struct_scope.rs` |
+| `LocalScope`, `ArgumentsScope`, `RequestScope`, `ServerScope`, `ThreadScope`, `ApplicationScope`, `SessionScope`, `StaticScope`, `AttributesScope`; the web scopes `url`, `form`, `cgi`, `cookie` | a tagged heap struct. `local` and `arguments` are made with `VM::scope_new( kind )`, `request`, `server`, `static` and `bxthread` are tagged by the VM, the web scopes and the session by their host through `BxVM::struct_set_scope()` | `vm/mod.rs`, `matchbox-server` |
+| `VariablesScope` / `ClassVariablesScope` | the `variables` proxy (`VariablesScopeProxy`), because MatchBox keeps a class's variables in a map of the instance and the script's variables in the VM globals. `vm/scope.rs` gives it the struct operations (`scope_keys`, `scope_put`, `scope_remove`) so the `struct_*` operations treat it like any struct | `vm/scope.rs` |
+| `BaseScope.getLockName()` | `VM::scope_lock_name` and the `__bxscopelockname` member | `vm/scope.rs`, `bifs/system.rs` |
+| `Struct` member functions (`keyExists`, `count`, `each`, ...) reached through `FunctionService.getMemberMethod( name, STRUCT )` | `VM::scope_member_bif`, the one member table for structs and scopes | `vm/scope.rs` |
+| `ClassVariablesScope.dereferenceAndInvoke()`: a stored function first, then a struct member, then `onMissingMethod` | the NativeObject branch of `execute_call` | `vm/mod.rs` |
+| `ThisScope` | the class instance. BoxLang dispatches `this.name()` as a method call on the class, so `this.keyExists( "a" )` fails there with "Method 'keyExists' not found"; MatchBox does the same | |
+
+## Lock names
+
+`BaseScope.getLockName()` is `scopeName + hash`, made on demand, so the same scope instance always names the same lock. `scope.getLockName()` does the same: `VM::scope_lock_name` gives the scope's name followed by the heap id of the scope's struct (`local12`), which is stable for the life of the scope. A `variables` scope reached through a proxy takes the address of the class's variables map; the script's one `variables` scope is `variables0`. A struct that is not a scope has no such member and fails with the BoxLang message `Error getting method [getLockName] for class [ortus.boxlang.runtime.types.Struct]`. `lock scope=...` is not tied to it: nothing in MatchBox locks on a scope object yet.
+
+## The `variables` scope stays a proxy
+
+Every other scope is a heap struct with a `ScopeKind`. `variables` is not, and the reason is storage, not behavior. A class's variables live in a Rust map shared with the instance (the `this` and `variables` of one object are two views of one object), and the script's variables are the VM's global slots, which the compiler and the JIT address by index and cache by a namespace number. A heap struct for either would be a second copy of that data, or would force every global access and every class member access through a struct, which is a rewrite of the global and class storage and a slowdown on the hot path. The proxy (`VariablesScopeProxy`) is instead given the same operations as the struct scopes (`scope_keys`, `scope_put`, `scope_remove`, `scope_get`), is answered by the same member table, reports `isStruct()` true, supports `variables[ "a" ]`, and has the scope name `variables` and a lock name. What a proxy cannot do is carry a `BxStruct.scope` tag, so code that asks `struct_scope_name( id )` of the proxy gets the default; the final-key messages never reach it, because `variables` keys are not final in MatchBox.
+
+## Not ported
+
+- `getBoxMeta()` on a scope is the existing `$bx` support for structs and `variables`.
+- `lock scope=...` does not use the lock name.
+- The `application` scope of the BoxLang CLI is a plain struct, so it has no `getLockName()` there; the web scope has one, and the web test checks MatchBox's.
+- The script-level `variables` scope lists the prelude functions the program uses, as the VM keeps them with the script's functions.
+
+## Checked against BoxLang 1.20
+
+`tests/language_oracle/cases/22_scope_members.bxs` (variables, local, arguments, request, server), `25_scope_lock_names.bxs` (`getLockName` on variables, local, arguments, request, server), `26_thread_scope.bxs` (bxthread), `tests/variables_scope_call.rs` (a class's `variables`, and `this`), and `web_scopes_answer_the_struct_member_functions` in `matchbox-server` (url, form, cookie, cgi, request) and `application_and_session_scopes_answer_the_struct_member_functions` (application, session; the CLI runs of the same calls print the same values).

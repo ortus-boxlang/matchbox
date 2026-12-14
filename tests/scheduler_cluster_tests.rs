@@ -203,6 +203,39 @@ fn balanced_nodes_publish_records_and_share_occurrences() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// A node reads the records of its peers without touching them. A file store writes the access counters
+/// back on a plain `get`, which can bring back a record its owner has just withdrawn (the leftover
+/// record of `balanced_nodes_publish_records_and_share_occurrences`) or overwrite a fresher heartbeat,
+/// so the cluster reads quietly.
+#[test]
+fn a_node_leaves_the_records_of_its_peers_untouched() {
+    let dir = scratch("quiet-peer");
+    let mut node = start_node_with(&dir, "a", 6_000, "balanced", "*/10 * * * * *");
+    let cache = dir.join("cache");
+    let is_node_record = |e: &fs::DirEntry| { let n = e.file_name().to_string_lossy().to_ascii_lowercase(); n.contains("node") && !n.contains("nodes") };
+    for _ in 0..50 {
+        if fs::read_dir(&cache).is_ok_and(|d| d.filter_map(Result::ok).any(|e| is_node_record(&e))) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Plant a peer whose heartbeat stays fresh for an hour, in the cache the node shares.
+    let node_dir = dir.join("a");
+    fs::write(
+        node_dir.join("plant.bxs"),
+        "c = cache( 'bxcluster' );\nc.set( 'bxcluster:default:node:ghost', { nodeId: 'ghost', heartbeatAt: dateDiff( 'l', createDateTime( 1970, 1, 1, 0, 0, 0 ), dateAdd( 'h', 1, now() ) ), attributes: { scheduler: { taskSeconds: 0 } } }, 600 );\nc.set( 'bxcluster:default:nodes', 'ghost' & chr( 10 ) & 'a', 600 );\n",
+    )
+    .unwrap();
+    let out = matchbox().arg("plant.bxs").current_dir(&node_dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let ghost = fs::read_dir(&cache).unwrap().filter_map(Result::ok).find(|e| e.file_name().to_string_lossy().to_ascii_lowercase().contains("ghost")).expect("the planted peer").path();
+    let before = fs::read(&ghost).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let list = fs::read_dir(&cache).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().contains("nodes")).count();
+    assert_eq!(list, 1);
+    assert_eq!(before, fs::read(&ghost).unwrap(), "the node rewrote the record of a peer it only reads");
+    let _ = node.wait();
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn balanced_mode_needs_a_longer_period() {
     let dir = scratch("balanced-floor");

@@ -248,10 +248,18 @@ pub trait BxVM {
     fn struct_get(&self, id: usize, key: &str) -> BxValue;
     /// Whether this scope binding is final. Ordinary structs have no final bindings.
     fn struct_key_is_final(&self, _id: usize, _key: &str) -> bool { false }
+    /// The name of the scope this struct is (`"static"`, `"server"`, ...), as BoxLang prints it in scope messages;
+    /// `"static"` for a struct that is not tagged, the only scope that has final keys.
+    /// The lock name of the scope `id` (`BaseScope.getLockName()`), or `None` when it is not a scope.
+    fn scope_lock_name(&self, _id: usize) -> Option<String> { None }
+    fn struct_scope_name(&self, _id: usize) -> &'static str { ScopeKind::Static.name() }
+    /// Marks the struct `id` as the scope named `name` (see [`ScopeKind::from_name`]); an unknown name is ignored.
+    /// Hosts call it for the scopes they fill: `url`, `form`, `cgi`, `cookie`, `session`, `application`.
+    fn struct_set_scope(&mut self, _id: usize, _name: &str) {}
     fn struct_delete(&mut self, id: usize, key: &str) -> bool;
     /// Deletes a script-visible key, or returns an error if the binding is final.
     fn struct_remove(&mut self, id: usize, key: &str) -> Result<bool, String> {
-        if self.struct_key_is_final(id, key) { return Err(format!("Cannot delete final key [{key}] in scope [static]")); }
+        if self.struct_key_is_final(id, key) { return Err(format!("Cannot delete final key [{key}] in scope [{}]", self.struct_scope_name(id))); }
         Ok(self.struct_delete(id, key))
     }
     /// Register a change listener on a struct. `key` limits it to one key.
@@ -394,6 +402,10 @@ pub trait BxVM {
     fn global_function_names(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The registered global functions with their parameters, in the order of [`BxVM::global_function_names`].
+    fn global_function_descriptors(&self) -> Vec<FunctionDescriptor> {
+        Vec::new()
+    }
     fn soap_client_get(&self, _url: &str) -> Option<BxValue> {
         None
     }
@@ -445,6 +457,27 @@ impl NativeBif {
     pub fn positional(func: BxNativeFunction) -> Self {
         Self { func, params: &[] }
     }
+}
+
+/// One parameter of a global function as `getFunctionList()` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionParameter {
+    /// The parameter name, in lower case.
+    pub name: String,
+    /// Whether a call must pass it: for a native built-in, whether it has no default; for a function written in
+    /// BoxLang, whether it is among the required parameters.
+    pub required: bool,
+    /// The default value a native built-in declares; [`ParamDefault::None`] for a function written in BoxLang.
+    pub default: ParamDefault,
+}
+
+/// One global function (built-in function) as `getFunctionList()` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionDescriptor {
+    /// The registered name, in lower case.
+    pub name: String,
+    /// The declared parameters; empty for a built-in that declares none.
+    pub parameters: Vec<FunctionParameter>,
 }
 
 /// One parameter of a [`NativeBif`].
@@ -898,8 +931,81 @@ impl std::fmt::Display for BxRange {
     }
 }
 
+/// The scopes BoxLang names, one per `ortus.boxlang.runtime.scopes` class (`ThisScope`, `LocalScope` and so on) plus
+/// the web scopes the web runtimes fill. A [`BxStruct`] that is a scope carries its kind; see `vm/scope.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScopeKind {
+    /// `variables` of a class or a script (`VariablesScope`, `ClassVariablesScope`).
+    Variables,
+    /// `local` (`LocalScope`).
+    Local,
+    /// `arguments` (`ArgumentsScope`).
+    Arguments,
+    /// `request` (`RequestScope`).
+    Request,
+    /// `server` (`ServerScope`).
+    Server,
+    /// `this` (`ThisScope`).
+    This,
+    /// `application` (`ApplicationScope`).
+    Application,
+    /// `session` (`SessionScope`).
+    Session,
+    /// `bxthread` (`ThreadScope`).
+    Thread,
+    /// `static` (`StaticScope`).
+    Static,
+    /// `attributes` (`AttributesScope`).
+    Attributes,
+    /// `url`, filled by the web runtimes.
+    Url,
+    /// `form`, filled by the web runtimes.
+    Form,
+    /// `cgi`, filled by the web runtimes.
+    Cgi,
+    /// `cookie`, filled by the web runtimes.
+    Cookie,
+}
+
+impl ScopeKind {
+    /// The scope's name as BoxLang prints it in messages (`Key.of( "bxthread" )` for the thread scope).
+    pub fn name(self) -> &'static str {
+        match self {
+            ScopeKind::Variables => "variables",
+            ScopeKind::Local => "local",
+            ScopeKind::Arguments => "arguments",
+            ScopeKind::Request => "request",
+            ScopeKind::Server => "server",
+            ScopeKind::This => "this",
+            ScopeKind::Application => "application",
+            ScopeKind::Session => "session",
+            ScopeKind::Thread => "bxthread",
+            ScopeKind::Static => "static",
+            ScopeKind::Attributes => "attributes",
+            ScopeKind::Url => "url",
+            ScopeKind::Form => "form",
+            ScopeKind::Cgi => "cgi",
+            ScopeKind::Cookie => "cookie",
+        }
+    }
+
+    /// The scope kind named `name` (case-insensitive), if there is one.
+    pub fn from_name(name: &str) -> Option<ScopeKind> {
+        [
+            ScopeKind::Variables, ScopeKind::Local, ScopeKind::Arguments, ScopeKind::Request, ScopeKind::Server,
+            ScopeKind::This, ScopeKind::Application, ScopeKind::Session, ScopeKind::Thread, ScopeKind::Static,
+            ScopeKind::Attributes, ScopeKind::Url, ScopeKind::Form, ScopeKind::Cgi, ScopeKind::Cookie,
+        ]
+        .into_iter()
+        .find(|kind| kind.name().eq_ignore_ascii_case(name))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BxStruct {
+    /// Which scope this struct is, or `None` for an ordinary struct.
+    #[serde(skip)]
+    pub scope: Option<ScopeKind>,
     /// VM-interned names protected from rebinding. Only scopes declaring a final key allocate a set.
     #[serde(skip)]
     pub final_keys: Option<Box<std::collections::HashSet<u32>>>,

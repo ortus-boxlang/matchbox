@@ -2356,7 +2356,7 @@ fn component_output_policy_flags_fail_explicitly_without_running_descriptors() {
 fn unsupported_module_reflection_and_hot_reload_fail_instead_of_returning_placeholders() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("app.bxs"), r#"
-        for (operation in [() => getFunctionList(), () => getComponentList(), () => boxModuleReload()]) {
+        for (operation in [() => getComponentList(), () => boxModuleReload()]) {
             rejected = false;
             try { operation(); } catch(any error) { rejected = find("not supported", error.message) > 0; }
             if (!rejected) { throw "Unsupported module operation returned a placeholder"; }
