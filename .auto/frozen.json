@@ -1293,7 +1293,7 @@
   "tests/scripts/vm_repeat_string.bxs": "8b10e9889aa2a54882238c53d660504ef190e2c29c14ce208f61175a05fa130a",
   "tests/scripts/vm_required_arguments.bxs": "fc5b4294efd7f4093a1d6706e3dc92ead3436f39f039d142956215fa195b8724",
   "tests/scripts/vm_rethrow.bxs": "9e8e0f8ddc34c9b38b82392990ae5ff9db99393efccec296a606d1590aafbc12",
-  "tests/scripts/vm_runasync_closure_this.bxs": "78a13f2a8a087d9fc5790358424756c47269f2afcfbc55feed62b23353f6f8dd",
+  "tests/scripts/vm_runasync_closure_this.bxs": "8d2b04f1ab9d817bd7ecca11f06f1c1aedc487e2f04747b77135967fd2317b17",
   "tests/scripts/vm_safe_nav_elvis.bxs": "ca35e37a21109be2a4184136e3285387b0c2cc684d29b609ec36a5c417cd3698",
   "tests/scripts/vm_scope_bindings.bxs": "ab403b1c7a0f4343f39f29f9be3fe3a0ccb83daa21180673d4cacd70a58cd992",
   "tests/scripts/vm_set_bifs.bxs": "5b8c330de92ab69b28a7fd81698b3139994afae9fe0fb3f7254e0a901f0d863f",

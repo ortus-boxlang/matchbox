@@ -65,6 +65,20 @@ fn runtime_error_type(message: &str) -> &'static str {
     }
 }
 
+/// How many milliseconds one `unit` of a `get( timeout, unit )` call is: seconds, minutes and so on by name,
+/// and milliseconds when the unit is empty or unknown.
+pub(crate) fn timeout_unit_millis(unit: &str) -> f64 {
+    match unit.to_ascii_lowercase().trim_end_matches('s') {
+        "nanosecond" => 1e-6,
+        "microsecond" => 1e-3,
+        "second" => 1000.0,
+        "minute" => 60_000.0,
+        "hour" => 3_600_000.0,
+        "day" => 86_400_000.0,
+        _ => 1.0,
+    }
+}
+
 fn wait_until_instant(until: Instant) {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -604,6 +618,10 @@ pub struct VM {
     main_future: Option<usize>,
     /// Called once when the program fiber ends while other fibers (a scheduler's tasks) still run.
     main_end_hook: Option<fn(&mut dyn BxVM)>,
+    /// Whether the end of the main fiber drops the other fibers (see [`BxVM::set_exit_when_main_ends`]).
+    exit_when_main_ends: bool,
+    /// Deadlines of fibers waiting in `future.get( timeout )`, by the future of the waiting fiber.
+    get_deadlines: HashMap<usize, Instant>,
     #[cfg(not(target_os = "espidf"))]
     members: HashMap<String, HashMap<String, members::RegisteredMember>>,
     pub output_buffer: Option<String>,
@@ -616,6 +634,8 @@ pub struct VM {
     last_uncaught_exception: Option<(String, Rc<gc::RootedValue>)>,
     /// `asyncAll` and `asyncAny` futures waiting on their input futures, polled by the scheduler.
     combinators: Vec<Combinator>,
+    /// The deadlines of `orTimeout()` and `completeOnTimeout()`, checked by the scheduler on every pass.
+    future_timers: Vec<FutureTimer>,
     /// The `for ( row in query )` loops that are running, innermost last; see [`QueryLoop`].
     #[cfg(not(target_arch = "wasm32"))]
     query_loops: Vec<QueryLoop>,
@@ -674,6 +694,21 @@ struct Combinator {
     mode: CombineMode,
     inputs: Vec<BxValue>,
     handler: Option<BxValue>,
+}
+
+/// What a [`FutureTimer`] does to its future when its time is up.
+enum TimerAction {
+    /// Fail the future with a `TimeoutException` (`orTimeout`).
+    Timeout,
+    /// Complete the future with this value (`completeOnTimeout`).
+    Complete(BxValue),
+}
+
+/// A deadline on a pending future, set by `orTimeout()` or `completeOnTimeout()` and fired by the scheduler.
+struct FutureTimer {
+    deadline: Instant,
+    future: BxValue,
+    action: TimerAction,
 }
 
 /// A `for ( row in query )` loop that is running. While it runs the query's current row follows the
@@ -903,6 +938,50 @@ impl BxVM for VM {
             fiber.wait_until = Some(Instant::now());
             fiber.interrupt_armed = true;
         }
+        true
+    }
+
+    fn bind_scope(&mut self, func: &BxValue, scope: Vec<(String, BxValue)>) -> Result<BxValue, String> {
+        let Some(GcObject::CompiledFunction(function)) = func.as_gc_id().map(|id| self.heap.get(id)) else {
+            return Err("Value is not a callable function".to_string());
+        };
+        let mut function = (**function).clone();
+        let extra = self.scope_new(crate::types::ScopeKind::Local);
+        for (name, value) in scope {
+            self.struct_set(extra, &name, value);
+        }
+        // The new scope is the outermost one, so the function's own variables win over it.
+        function.captured_scopes.push(BxValue::new_ptr(extra));
+        Ok(BxValue::new_ptr(self.heap.alloc(GcObject::CompiledFunction(Rc::new(function)))))
+    }
+
+    fn future_wait_timeout(&mut self, future: BxValue, timeout_ms: u64) -> Result<bool, String> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let previous_fiber = self.current_fiber_idx;
+        let result = loop {
+            self.drain_native_completions();
+            if !matches!(self.future_status(future), Some(FutureStatus::Pending)) {
+                break Ok(true);
+            }
+            if Instant::now() >= deadline {
+                break Ok(false);
+            }
+            if let Err(error) = self.run_other_fibers() {
+                break Err(error.to_string());
+            }
+            wait_until_instant(Instant::now() + Duration::from_millis(1));
+        };
+        self.current_fiber_idx = previous_fiber;
+        result
+    }
+
+    fn terminate_fiber(&mut self, handle: usize, message: &str) -> bool {
+        let Some(idx) = self.fibers.iter().position(|f| f.future_id == handle && !f.finished && !f.running) else {
+            return false;
+        };
+        self.fibers[idx].finished = true;
+        let error = BxValue::new_ptr(self.string_new(message.to_string()));
+        let _ = BxVM::future_reject(self, BxValue::new_ptr(handle), error);
         true
     }
 
@@ -1812,6 +1891,20 @@ impl BxVM for VM {
         Ok(future)
     }
 
+    fn future_timer_add(&mut self, future: BxValue, timeout_ms: u64, complete_with: Option<BxValue>) -> Result<(), String> {
+        match self.future_status(future) {
+            None => return Err("Value is not a future".to_string()),
+            Some(FutureStatus::Pending) => {}
+            Some(_) => return Ok(()),
+        }
+        self.future_timers.push(FutureTimer {
+            deadline: Instant::now() + Duration::from_millis(timeout_ms),
+            future,
+            action: complete_with.map_or(TimerAction::Timeout, TimerAction::Complete),
+        });
+        Ok(())
+    }
+
     fn future_status(&self, future: BxValue) -> Option<FutureStatus> {
         future
             .as_gc_id()
@@ -1905,6 +1998,7 @@ impl BxVM for VM {
     fn announce_in(&mut self, pool: InterceptionPool, name: &str, data: BxValue) -> Result<(), String> { VM::announce_in(self, pool, name, data) }
     fn has_interceptors_in(&self, pool: InterceptionPool, name: &str) -> bool { self.has_interception_state_in(pool, name) }
     fn set_main_end_hook(&mut self, hook: fn(&mut dyn BxVM)) { self.main_end_hook = Some(hook); }
+    fn set_exit_when_main_ends(&mut self, exit: bool) { self.exit_when_main_ends = exit; }
     fn has_pending_exception(&self, message: &str) -> bool { self.native_callback_exception.as_ref().is_some_and(|(pending, _)| pending == message) }
     fn announce(&mut self, name: &str, data: BxValue) -> Result<(), String> { VM::announce(self, name, data) }
 
@@ -2756,7 +2850,38 @@ impl VM {
         }
     }
 
+    /// Settles the futures whose `orTimeout()` or `completeOnTimeout()` deadline passed, and forgets the
+    /// timers of futures that settled by themselves.
+    fn fire_future_timers(&mut self) {
+        if self.future_timers.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut i = 0;
+        while i < self.future_timers.len() {
+            if !matches!(self.future_status(self.future_timers[i].future), Some(FutureStatus::Pending)) {
+                self.future_timers.swap_remove(i);
+                continue;
+            }
+            if self.future_timers[i].deadline > now {
+                i += 1;
+                continue;
+            }
+            let timer = self.future_timers.swap_remove(i);
+            match timer.action {
+                TimerAction::Complete(value) => {
+                    let _ = self.future_resolve(timer.future, value);
+                }
+                TimerAction::Timeout => {
+                    let error = self.exception_from_message("TimeoutException", "Future timed out".to_string(), None);
+                    let _ = self.future_reject(timer.future, error);
+                }
+            }
+        }
+    }
+
     fn drain_native_completions(&mut self) {
+        self.fire_future_timers();
         self.poll_combinators();
         // Native senders remain counted/rooted until their terminal message is drained.
         if self.pending_native_futures.is_empty() && self.native_completions.is_empty() {
@@ -3160,6 +3285,8 @@ impl VM {
             runtime_services: None,
             main_future: None,
             main_end_hook: None,
+            exit_when_main_ends: false,
+            get_deadlines: HashMap::new(),
             #[cfg(not(target_os = "espidf"))]
             members: HashMap::new(),
             output_buffer: None,
@@ -3169,6 +3296,7 @@ impl VM {
             native_callback_exception: None,
             last_uncaught_exception: None,
             combinators: Vec::new(),
+            future_timers: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             query_loops: Vec::new(),
             function_events: HashMap::new(),
@@ -4003,7 +4131,9 @@ impl VM {
                         Some("futureiscompletedexceptionally".to_string())
                     }
                     "exceptionally" => Some("futureexceptionally".to_string()),
-                    "then" | "thenapply" => Some("futurethen".to_string()),
+                    "then" | "thenapply" | "thenasync" => Some("futurethen".to_string()),
+                    "cancel" => Some("futurecancel".to_string()),
+                    "complete" => Some("futurecomplete".to_string()),
                     "iscancelled" => Some("futureiscancelled".to_string()),
                     "getasattempt" => Some("futuregetasattempt".to_string()),
                     _ => None,
@@ -4752,11 +4882,17 @@ impl VM {
                         self.settle_future_success(fiber.future_id, result)?;
                         last_result = result;
                         // The program ended while other fibers still run: tell the host, once.
+                        // A host that registered an end hook (the scheduler) winds its fibers down itself, with a grace
+                        // period, so the program only drops the remaining fibers when there is no such hook.
+                        let hook_registered = self.main_end_hook.is_some();
                         if Some(fiber.future_id) == self.main_future && !self.fibers.is_empty() {
                             if let Some(hook) = self.main_end_hook.take() {
                                 self.current_fiber_idx = None;
                                 hook(self);
                             }
+                        }
+                        if Some(fiber.future_id) == self.main_future && self.exit_when_main_ends && !hook_registered {
+                            self.fibers.clear();
                         }
                         // No i += 1 here because swap_remove moved another fiber into index i
                     }
@@ -4767,11 +4903,15 @@ impl VM {
                         let fiber = self.fibers.swap_remove(i);
                         let is_main = Some(fiber.future_id) == self.main_future;
                         // A program that failed ends as well: tell the host so it can stop what still runs.
+                        let hook_registered = self.main_end_hook.is_some();
                         if Some(fiber.future_id) == self.main_future && !self.fibers.is_empty() {
                             if let Some(hook) = self.main_end_hook.take() {
                                 self.current_fiber_idx = None;
                                 hook(self);
                             }
+                        }
+                        if is_main && self.exit_when_main_ends && !hook_registered {
+                            self.fibers.clear();
                         }
                         let mut handler = None;
                         let err_val = self.failure_value(&e);
@@ -4805,6 +4945,10 @@ impl VM {
             }
 
             if all_waiting && !self.fibers.is_empty() {
+                // A future timeout may fall due before any sleeping fiber wakes.
+                if let Some(due) = self.future_timers.iter().map(|timer| timer.deadline).min() {
+                    earliest_wait = Some(earliest_wait.map_or(due, |until| until.min(due)));
+                }
                 if let Some(until) = earliest_wait {
                     wait_until_instant(until);
                 } else {
@@ -5137,6 +5281,10 @@ impl VM {
         // to avoid the ~20–50ns syscall cost on every loop iteration.
         // Skipped entirely (Option::None fast path) when only one fiber is running.
         let mut safe_point_count: u32 = 0;
+        // Counts loop back-edges for the time slice check only. It is separate from `safe_point_count`, which
+        // every instruction advances: sharing one counter let a loop body of some lengths never reach a multiple
+        // of 1024 at its back-edge, so a busy loop never gave the other fibers a turn.
+        let mut slice_ticks: u32 = 0;
         #[cfg(test)]
         if let Some(probe) = &self.composition_probe {
             safe_point_count = probe.initial_counter;
@@ -5375,8 +5523,8 @@ impl VM {
                         if crate::number::less(val.as_number(), limit.as_number()) {
                             ip -= offset as usize;
                             if let Some(end) = timeslice_end {
-                                safe_point_count = safe_point_count.wrapping_add(1);
-                                if safe_point_count & 1023 == 0 && Instant::now() >= end {
+                                slice_ticks = slice_ticks.wrapping_add(1);
+                                if slice_ticks & 1023 == 0 && Instant::now() >= end {
                                     break 'quantum;
                                 }
                             }
@@ -5385,8 +5533,8 @@ impl VM {
                         if val.as_int() < limit.as_int() {
                             ip -= offset as usize;
                             if let Some(end) = timeslice_end {
-                                safe_point_count = safe_point_count.wrapping_add(1);
-                                if safe_point_count & 1023 == 0 && Instant::now() >= end {
+                                slice_ticks = slice_ticks.wrapping_add(1);
+                                if slice_ticks & 1023 == 0 && Instant::now() >= end {
                                     break 'quantum;
                                 }
                             }
@@ -5467,8 +5615,8 @@ impl VM {
                                     }
                                     ip -= offset as usize;
                                     if let Some(end) = timeslice_end {
-                                        safe_point_count = safe_point_count.wrapping_add(1);
-                                        if safe_point_count & 1023 == 0 && Instant::now() >= end {
+                                        slice_ticks = slice_ticks.wrapping_add(1);
+                                        if slice_ticks & 1023 == 0 && Instant::now() >= end {
                                             break 'quantum;
                                         }
                                     }
@@ -5529,9 +5677,8 @@ impl VM {
                                                 jit_body_active = None;
                                                 jit_active = None;
                                                 if let Some(end) = timeslice_end {
-                                                    safe_point_count =
-                                                        safe_point_count.wrapping_add(1);
-                                                    if safe_point_count & 1023 == 0
+                                                    slice_ticks = slice_ticks.wrapping_add(1);
+                                                    if slice_ticks & 1023 == 0
                                                         && Instant::now() >= end
                                                     {
                                                         break 'quantum;
@@ -5612,8 +5759,8 @@ impl VM {
                                     // Not compiled yet — back-edge to loop header.
                                     ip -= offset as usize;
                                     if let Some(end) = timeslice_end {
-                                        safe_point_count = safe_point_count.wrapping_add(1);
-                                        if safe_point_count & 1023 == 0 && Instant::now() >= end {
+                                        slice_ticks = slice_ticks.wrapping_add(1);
+                                        if slice_ticks & 1023 == 0 && Instant::now() >= end {
                                             break 'quantum;
                                         }
                                     }
@@ -5623,8 +5770,8 @@ impl VM {
                                 // Non-float or unhandled: plain interpreter.
                                 ip -= offset as usize;
                                 if let Some(end) = timeslice_end {
-                                    safe_point_count = safe_point_count.wrapping_add(1);
-                                    if safe_point_count & 1023 == 0 && Instant::now() >= end {
+                                    slice_ticks = slice_ticks.wrapping_add(1);
+                                    if slice_ticks & 1023 == 0 && Instant::now() >= end {
                                         break 'quantum;
                                     }
                                 }
@@ -5636,8 +5783,8 @@ impl VM {
                             // Safe point: yield to scheduler if timeslice expired.
                             // Skipped entirely when timeslice_end is None (single-fiber case).
                             if let Some(end) = timeslice_end {
-                                safe_point_count = safe_point_count.wrapping_add(1);
-                                if safe_point_count & 1023 == 0 && Instant::now() >= end {
+                                slice_ticks = slice_ticks.wrapping_add(1);
+                                if slice_ticks & 1023 == 0 && Instant::now() >= end {
                                     break 'quantum; // ip flushed after the loop
                                 }
                             }
@@ -5739,8 +5886,8 @@ impl VM {
                         if crate::number::less(val.as_number(), limit.as_number()) {
                             ip -= offset as usize;
                             if let Some(end) = timeslice_end {
-                                safe_point_count = safe_point_count.wrapping_add(1);
-                                if safe_point_count & 1023 == 0 && Instant::now() >= end {
+                                slice_ticks = slice_ticks.wrapping_add(1);
+                                if slice_ticks & 1023 == 0 && Instant::now() >= end {
                                     break 'quantum;
                                 }
                             }
@@ -6382,8 +6529,8 @@ impl VM {
                     // Skipped entirely (None fast-path) when only one fiber is running.
                     // Throttled to every 1024 backward branches when active.
                     if let Some(end) = timeslice_end {
-                        safe_point_count = safe_point_count.wrapping_add(1);
-                        if safe_point_count & 1023 == 0 && Instant::now() >= end {
+                        slice_ticks = slice_ticks.wrapping_add(1);
+                        if slice_ticks & 1023 == 0 && Instant::now() >= end {
                             break 'quantum; // ip flushed after the loop
                         }
                     }
@@ -10092,11 +10239,25 @@ impl VM {
                 GcObject::Future(f) => {
                     let (status, value) = (f.status.clone(), f.value);
 
-                    if name == "get" {
+                    if name == "get" || name == "join" {
+                        let waiter = self.fibers[fiber_idx].future_id;
                         match status {
                             FutureStatus::Pending => {
                                 if arg_count > 0 {
-                                    return self.throw_error(fiber_idx, "Future get timed out");
+                                    // `get( timeout, [unit] )` waits until the deadline of its first try.
+                                    let start = self.fibers[fiber_idx].stack.len() - arg_count;
+                                    let timeout = self.fibers[fiber_idx].stack[start];
+                                    let unit = (arg_count > 1).then(|| self.fibers[fiber_idx].stack[start + 1]);
+                                    let unit = unit.map(|value| self.to_string(value)).unwrap_or_default();
+                                    let millis = timeout.as_number().max(0.0) * timeout_unit_millis(&unit);
+                                    let deadline = *self
+                                        .get_deadlines
+                                        .entry(waiter)
+                                        .or_insert_with(|| Instant::now() + Duration::from_secs_f64(millis / 1000.0));
+                                    if Instant::now() >= deadline {
+                                        self.get_deadlines.remove(&waiter);
+                                        return self.throw_error(fiber_idx, "Future get timed out");
+                                    }
                                 }
                                 // Suspend this fiber and return to the host loop.
                                 // We don't pop anything; we stay at the current instruction
@@ -10108,6 +10269,7 @@ impl VM {
                                 return Ok(());
                             }
                             FutureStatus::Completed => {
+                                self.get_deadlines.remove(&waiter);
                                 for _ in 0..arg_count {
                                     self.fibers[fiber_idx].stack.pop();
                                 }
@@ -10116,6 +10278,7 @@ impl VM {
                                 return Ok(());
                             }
                             FutureStatus::Failed(e) => {
+                                self.get_deadlines.remove(&waiter);
                                 return self.throw_value(fiber_idx, e);
                             }
                         }
@@ -10881,6 +11044,12 @@ impl VM {
         }
         for future_id in self.pending_native_futures.keys() {
             roots.push(BxValue::new_ptr(*future_id));
+        }
+        for timer in &self.future_timers {
+            roots.push(timer.future);
+            if let TimerAction::Complete(value) = timer.action {
+                roots.push(value);
+            }
         }
         for combinator in &self.combinators {
             roots.push(combinator.future);

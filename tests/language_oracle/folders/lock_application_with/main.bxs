@@ -11,25 +11,25 @@ lock scope="application" type="exclusive" timeout="2" { println( "locked applica
 println( "scope lock name is set: " & ( len( application.getLockName() ) > 0 ) );
 
 // Two locks on the application scope serialize.
-f1 = runAsync( () => worker( "A", 400 ) );
+f1 = asyncRun( () => worker( "A", 400 ) );
 sleep( 100 );
-f2 = runAsync( () => worker( "B", 10 ) );
+f2 = asyncRun( () => worker( "B", 10 ) );
 f1.get(); f2.get();
 println( "same scope: " & log.toList( "," ) );
 
 // A named lock spelled scope_lock_ + getLockName() is the same lock as the scope lock.
 log = [];
 lockName = "scope_lock_" & application.getLockName();
-f1 = runAsync( () => worker( "A", 400 ) );
+f1 = asyncRun( () => worker( "A", 400 ) );
 sleep( 100 );
-f2 = runAsync( () => { lock name=lockName timeout=1 throwOnTimeout=false { log.append( "named in" ); } } );
+f2 = asyncRun( () => { lock name=lockName timeout=1 throwOnTimeout=false { log.append( "named in" ); } } );
 f1.get(); f2.get();
 println( "scope versus its name: " & log.toList( "," ) );
 
 // The application lock does not block the request scope.
 log = [];
-f1 = runAsync( () => worker( "A", 400 ) );
+f1 = asyncRun( () => worker( "A", 400 ) );
 sleep( 100 );
-f2 = runAsync( () => { lock scope="request" timeout=5 { log.append( "request in" ); } } );
+f2 = asyncRun( () => { lock scope="request" timeout=5 { log.append( "request in" ); } } );
 f1.get(); f2.get();
 println( "different scope: " & log.toList( "," ) );

@@ -14,7 +14,7 @@ BoxLang defines how interceptors behave. Run a script on BoxLang, record what it
 | `crates/matchbox-vm/src/vm/interceptors.rs` | The pools: registries of points and listeners kept in VM globals, register, unregister, announce. `InterceptionPool` (`types/mod.rs`) names the pool. |
 | `crates/matchbox-vm/src/vm/events.rs` | The automatic events: function events, `call_native_bif` (BIF events). |
 | `crates/matchbox-vm/src/bifs/system.rs` | The BIFs: `boxAnnounce`, `boxRegister*`, `boxUnregister*`, `boxRegisterInterceptionPoints`, plus `__bxTemplateEvent`, `__bxClassEvents`, `__bxInterceptionHasState`. |
-| `crates/matchbox-compiler/src/prelude.bxs` | `boxAnnounceAsync` (a fiber through `runAsync`). |
+| `crates/matchbox-compiler/src/prelude.bxs` | `boxAnnounceAsync` (a fiber through `asyncRun`). |
 | `crates/matchbox-compiler/src/compiler/mod.rs` | Wraps every `new` of a BoxLang class in `__bxClassEvents` and every included template in `__bxTemplateEvent` calls. |
 | `crates/matchbox-vm/src/module_services.rs` | The module `interceptorService` object (`newAndRegister`, `register`, `announce`). |
 | `tests/interceptor_oracle/cases` and `expected` | Scripts that run unchanged on BoxLang and MatchBox, and what BoxLang printed. `pending.txt` is the ratchet. |

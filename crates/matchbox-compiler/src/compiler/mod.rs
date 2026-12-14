@@ -921,8 +921,33 @@ impl Compiler {
                 );
                 self.compile_statement(&guarded, false)
             }
-            StatementKind::Component { name, .. } if name.eq_ignore_ascii_case("thread") => {
-                bail!("The thread component is not supported yet in MatchBox")
+            StatementKind::Component { name, attributes, body } if name.eq_ignore_ascii_case("thread") => {
+                // `thread name="..." action="..." { body }` is the native function `__bxThreadComponent`, called with
+                // the attributes and the body as a function. The runtime gives the body its `attributes` and `thread`
+                // scopes; the actions `join`, `terminate` and `sleep` have no body.
+                let line = stmt.line;
+                let mut args = vec![crate::ast::Argument {
+                    name: None,
+                    value: Expression::new(ExpressionKind::Literal(Literal::Struct(attributes.to_vec())), line),
+                }];
+                if let Some(body) = body {
+                    args.push(crate::ast::Argument {
+                        name: None,
+                        value: Expression::new(
+                            ExpressionKind::Literal(Literal::Function {
+                                params: Vec::new(),
+                                body: FunctionBody::Block(body.clone()),
+                                is_lambda: false,
+                            }),
+                            line,
+                        ),
+                    });
+                }
+                let call = Expression::new(ExpressionKind::FunctionCall {
+                    base: Box::new(Expression::new(ExpressionKind::Identifier("__bxThreadComponent".into()), line)),
+                    args,
+                }, line);
+                self.compile_statement(&Statement::new(StatementKind::Expression(call), line), false)
             }
             StatementKind::Component { name, attributes, .. } if name.eq_ignore_ascii_case("schedule") => {
                 // `bx:schedule` is the prelude function `__bxScheduleComponent`, called with the attributes.

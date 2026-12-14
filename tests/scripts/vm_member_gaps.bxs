@@ -41,7 +41,7 @@ expect( [ 1, 2 ].isDefined( 2 ), true, "array isDefined" );
 expect( 3.max( 5 ), 5, "number max" );
 expect( 3.min( 5 ), 3, "number min" );
 
-f = runAsync( () => 42 );
+f = asyncRun( () => 42 );
 f.get();
 expect( f.isDone(), true, "future isDone" );
 println( "member gaps ok" );

@@ -198,9 +198,9 @@ fn vm_active_context_survives_nested_yields_and_owner_growth() {
         } else {
             var pending = [];
             for (var task = 0; task < 64; task++) {
-                pending.append(runAsync(() => 7));
+                pending.append(asyncRun(() => 7));
             }
-            var nested = [1, 2].map(a => [10, 20].map(b => runAsync(() => a + b).get()).toList());
+            var nested = [1, 2].map(a => [10, 20].map(b => asyncRun(() => a + b).get()).toList());
             assert nested.toList("|") == "11,21|12,22";
             assert pending.map(f => f.get()).toList() == arrayToList(arrayMap(pending, f => 7));
             result = seed + pending.len();
@@ -252,6 +252,7 @@ script_test!(vm_continue, "vm_continue.bxs");
 script_test!(vm_array_sparse, "vm_array_sparse.bxs");
 script_test!(vm_polymorphic_ic, "vm_polymorphic_ic.bxs");
 script_test!(vm_fiber_priority, "vm_fiber_priority.bxs");
+script_test!(vm_async_parity, "vm_async_parity.bxs");
 script_test!(vm_runasync_closure_this, "vm_runasync_closure_this.bxs");
 script_test!(bvm_features, "bvm_features.bxs");
 script_test!(vm_safe_nav_elvis, "vm_safe_nav_elvis.bxs");

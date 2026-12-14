@@ -218,7 +218,7 @@ fn detached_module_startup_work_is_rejected_before_accepting_requests_and_unload
         root,
         "boxlang_modules/background/ModuleConfig.bx",
         &format!(
-            "class {{ function onLoad() {{ runAsync(function() {{ sleep(10000); }}); }} function onUnload() {{ fileAppend(\"{}\",\"U\"); }} }}",
+            "class {{ function onLoad() {{ asyncRun(function() {{ sleep(10000); }}); }} function onUnload() {{ fileAppend(\"{}\",\"U\"); }} }}",
             literal(&log)
         ),
     );

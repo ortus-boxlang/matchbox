@@ -82,7 +82,7 @@ public string function greet(required string name, greeting = "Hello") {
 double = (x) => x * 2
 
 // Async
-future = runAsync(() => { sleep(100); return 42 })
+future = asyncRun(() => { sleep(100); return 42 })
 println(future.get())
 
 // Classes

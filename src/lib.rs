@@ -2363,6 +2363,8 @@ fn run_chunk_with_args(
     }
 
     let mut vm = vm::VM::new_with_bifs(external_bifs, native_classes);
+    // A script is a process: it ends when its main fiber does, whatever threads still run.
+    types::BxVM::set_exit_when_main_ends(&mut vm, true);
     vm.set_cli_args(args);
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     vm.set_path_mappings(runtime_mappings());
@@ -3029,6 +3031,7 @@ fn run_interpreted() -> anyhow::Result<()> {{
     let mut chunk: Chunk = matchbox_vm::types::shared::decode(&bytecode)?;
     chunk.reconstruct_functions();
     let mut vm = VM::new_with_bifs(bifs, classes);
+    vm.set_exit_when_main_ends(true);
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     vm.set_cli_args(std::env::args().collect());
     vm.interpret(chunk)?;

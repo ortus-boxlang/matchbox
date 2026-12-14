@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`runAsync()` is removed**: use `asyncRun()`.
+- **A script ends when its main fiber ends**, dropping the threads and futures still running.
+- **A busy loop no longer starves the other fibers**: the time slice check had its own counter, because sharing one with the instruction counter could skip it for some loop bodies.
+
 ### Added
+- **Async parity with BoxLang**: the `thread` component (`run`, `join`, `terminate`, `sleep`, with the `attributes` and `thread` scopes), `asyncRun( fn, [executor] )`, `executorList()`, `executorShutdown()`, `executorStatus()`, `threadCurrent()` (with the Thread methods ColdBox uses), the timeouts of `orTimeout()` and `completeOnTimeout()` (they settled the future at once), the future methods `join()`, `thenAsync()`, `complete()`, `cancel()` and `get( timeout, [unit] )`, executor types, `threadNew()` attributes, `threadJoin()` timeouts and name lists, a working `threadTerminate()`, and `isThreadInterrupted()` without a name.
 - **Interceptor parity with BoxLang**: `boxUnregisterInterceptor`, `boxRegisterInterceptionPoints`, `boxAnnounceAsync`, `boxRegisterRequestInterceptor` and `boxUnregisterRequestInterceptor`; the `global` and `request` pools; the `onBIFInvocation`, `postBIFInvocation`, `onBIFException`, `preTemplateInvoke`, `postTemplateInvoke`, `afterBoxClassCreation` and `afterBoxClassInit` events. `tests/interceptor_oracle` holds BoxLang's recorded output.
 - **Scheduled tasks**: `bx:schedule`, the `scheduler*` functions and `ScheduledTask` objects, scheduler classes, cron and calendar helpers, graceful shutdown, and persisted tasks with encrypted credentials,, as in BoxLang.
 - **Scheduler on every runtime**: native binaries and the web server start the scheduler, and `scheduler.log` records what it does.

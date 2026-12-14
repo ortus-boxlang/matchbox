@@ -9,48 +9,48 @@ function worker( label, scopeName, hold ) {
 }
 
 // Two locks on the same scope serialize.
-f1 = runAsync( () => worker( "A", "request", 400 ) );
+f1 = asyncRun( () => worker( "A", "request", 400 ) );
 sleep( 100 );
-f2 = runAsync( () => worker( "B", "request", 10 ) );
+f2 = asyncRun( () => worker( "B", "request", 10 ) );
 f1.get(); f2.get();
 println( "same scope: " & log.toList( "," ) );
 
 // Different scopes do not wait for each other.
 log = [];
-f1 = runAsync( () => worker( "A", "request", 400 ) );
+f1 = asyncRun( () => worker( "A", "request", 400 ) );
 sleep( 100 );
-f2 = runAsync( () => worker( "B", "server", 10 ) );
+f2 = asyncRun( () => worker( "B", "server", 10 ) );
 f1.get(); f2.get();
 println( "different scopes: " & log.toList( "," ) );
 
 // The scope's lock name is the one getLockName() returns, so a name lock does not collide with a scope lock.
 log = [];
-f1 = runAsync( () => worker( "A", "request", 400 ) );
+f1 = asyncRun( () => worker( "A", "request", 400 ) );
 sleep( 100 );
-f2 = runAsync( () => { lock name="request" timeout=5 { log.append( "named in" ); } } );
+f2 = asyncRun( () => { lock name="request" timeout=5 { log.append( "named in" ); } } );
 f1.get(); f2.get();
 println( "scope versus name: " & log.toList( "," ) );
 
 // A lock name is not case sensitive.
 log = [];
-f1 = runAsync( () => { lock name="Shared" timeout=5 { log.append( "A in" ); sleep( 400 ); log.append( "A out" ); } } );
+f1 = asyncRun( () => { lock name="Shared" timeout=5 { log.append( "A in" ); sleep( 400 ); log.append( "A out" ); } } );
 sleep( 100 );
-f2 = runAsync( () => { lock name="shared" timeout=5 { log.append( "B in" ); } } );
+f2 = asyncRun( () => { lock name="shared" timeout=5 { log.append( "B in" ); } } );
 f1.get(); f2.get();
 println( "name case: " & log.toList( "," ) );
 
 // Readonly locks share, an exclusive lock waits for them.
 log = [];
-f1 = runAsync( () => { lock name="rw" type="readonly" timeout=5 { log.append( "r1 in" ); sleep( 300 ); log.append( "r1 out" ); } } );
+f1 = asyncRun( () => { lock name="rw" type="readonly" timeout=5 { log.append( "r1 in" ); sleep( 300 ); log.append( "r1 out" ); } } );
 sleep( 50 );
-f2 = runAsync( () => { lock name="rw" type="readonly" timeout=5 { log.append( "r2 in" ); sleep( 10 ); log.append( "r2 out" ); } } );
+f2 = asyncRun( () => { lock name="rw" type="readonly" timeout=5 { log.append( "r2 in" ); sleep( 10 ); log.append( "r2 out" ); } } );
 sleep( 50 );
-f3 = runAsync( () => { lock name="rw" type="exclusive" timeout=5 { log.append( "w in" ); } } );
+f3 = asyncRun( () => { lock name="rw" type="exclusive" timeout=5 { log.append( "w in" ); } } );
 f1.get(); f2.get(); f3.get();
 println( "readers and writer: " & log.toList( "," ) );
 
 // A timeout raises a lock exception, or skips the body with throwOnTimeout=false.
-f1 = runAsync( () => { lock name="slow" timeout=5 { sleep( 2500 ); } } );
+f1 = asyncRun( () => { lock name="slow" timeout=5 { sleep( 2500 ); } } );
 sleep( 100 );
 try {
     lock name="slow" timeout=1 { println( "got it" ); }
