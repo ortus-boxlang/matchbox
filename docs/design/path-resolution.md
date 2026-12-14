@@ -64,3 +64,6 @@ To check by hand: `matchbox --target wasi --output app.wasm app/main.bxs`, then 
 folder that does not hold the views (`node --no-warnings run.mjs app.wasm` with `node:wasi`, as
 `tests/wasi_packed_templates.rs` does). The test skips itself when the runner was built without the `wasm32-wasip1`
 target.
+
+The packed store looks a resolved path up as it is, and then with the links of its existing folders resolved, because the
+keys were made from real folders while a task file or a script can name one through a link.

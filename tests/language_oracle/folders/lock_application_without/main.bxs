@@ -1,0 +1,6 @@
+// Without an Application.bx there is no application scope in the CLI, and lock scope="application" says so.
+try {
+    lock scope="application" type="exclusive" timeout="2" { println( "locked application" ); }
+} catch ( any e ) { println( "ERR " & e.type & ": " & e.message ); }
+println( "request scope lock: " );
+lock scope="request" timeout=2 { println( "locked request" ); }

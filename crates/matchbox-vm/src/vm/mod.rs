@@ -1554,6 +1554,13 @@ impl BxVM for VM {
         VM::scope_lock_name(self, id)
     }
 
+    fn named_scope(&mut self, name: &str) -> Option<usize> {
+        let kind = crate::types::ScopeKind::from_name(name)?;
+        let fiber = self.current_fiber_idx?;
+        let id = self.private_value(fiber, kind.name())?.as_gc_id()?;
+        VM::scope_lock_name(self, id).map(|_| id)
+    }
+
     fn struct_scope_name(&self, id: usize) -> &'static str {
         match self.heap.get_opt(id) {
             Some(GcObject::Struct(BxStruct { scope: Some(kind), .. })) => kind.name(),
@@ -1835,7 +1842,13 @@ impl BxVM for VM {
 
     fn global_function_descriptors(&self) -> Vec<crate::types::FunctionDescriptor> {
         use crate::types::{FunctionDescriptor, FunctionParameter, ParamDefault};
-        self.global_function_names()
+        // The native built-ins, and the built-ins written in BoxLang that the compiler named for the program
+        // (`__mb_prelude_functions`, present when the program mentions `getFunctionList`).
+        let mut names = self.global_function_names();
+        names.extend(self.prelude_function_names());
+        names.sort();
+        names.dedup();
+        names
             .into_iter()
             .map(|name| {
                 let parameters = match self.get_global(&name).and_then(|value| value.as_gc_id()).map(|id| self.heap.get(id)) {
@@ -1853,7 +1866,7 @@ impl BxVM for VM {
                         .iter()
                         .enumerate()
                         .map(|(index, param)| FunctionParameter {
-                            name: param.to_lowercase(),
+                            name: param.clone(),
                             required: index < function.min_arity as usize,
                             default: ParamDefault::None,
                         })
@@ -2261,6 +2274,25 @@ impl VM {
             return Some((Rc::clone(&proxy.variables), proxy.script));
         }
         None
+    }
+
+    /// The names (lower case) of the built-ins written in BoxLang that this program carries and the compiler listed
+    /// in `__mb_prelude_functions`; empty when the program does not mention `getFunctionList`. Only functions that
+    /// exist in the program are named.
+    fn prelude_function_names(&self) -> Vec<String> {
+        let Some(list) = self.get_global("__mb_prelude_functions").and_then(|value| value.as_gc_id()) else {
+            return Vec::new();
+        };
+        let GcObject::Array(items) = self.heap.get(list) else { return Vec::new() };
+        items
+            .iter()
+            .map(|item| BxVM::to_string(self, *item).to_lowercase())
+            .filter(|name| {
+                self.get_global(name)
+                    .and_then(|value| value.as_gc_id())
+                    .is_some_and(|id| matches!(self.heap.get(id), GcObject::CompiledFunction(_)))
+            })
+            .collect()
     }
 
     /// One key of a `variables` scope (null when absent), so the struct built-ins treat the scope like a struct.

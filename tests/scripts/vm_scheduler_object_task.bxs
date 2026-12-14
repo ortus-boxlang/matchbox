@@ -10,7 +10,13 @@ s = schedulerNew( "objecttasks", "UTC" );
 s.task( "default" ).call( byDefault ).every( 100, "milliseconds" );
 s.task( "named" ).call( named, "work" ).every( 100, "milliseconds" );
 s.startup();
-sleep( 450 );
+// A loaded runner can stall the scheduler thread, so wait (with a deadline) until the tasks have ticked
+// and measure the time that really passed, instead of sleeping a fixed time and assuming the clock kept up.
+began = getTickCount();
+while ( ( byDefault.count() < 3 || named.count() < 30 ) && getTickCount() - began < 10000 ) { sleep( 10 ); }
 s.shutdown();
-assert( byDefault.count() >= 3 && byDefault.count() <= 6 );
-assert( named.count() >= 30 && named.count() mod 10 == 0 );
+elapsed = getTickCount() - began;
+// A task every 100 ms cannot run more than elapsed / 100 times (plus a little slack for the first, immediate run).
+maxRuns = floor( elapsed / 100 ) + 2;
+assert( byDefault.count() >= 3 && byDefault.count() <= maxRuns );
+assert( named.count() >= 30 && named.count() <= maxRuns * 10 && named.count() mod 10 == 0 );

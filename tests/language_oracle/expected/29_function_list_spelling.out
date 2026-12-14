@@ -1,0 +1,17 @@
+Abs | value:numeric:true
+ArrayAppend | array:modifiableArray:true, value:any:true
+ArrayLen | array: no such argument
+StructKeyExists | struct:structloose:true, key:any:true
+StructCount | struct: no such argument
+Len | value:any:true
+UCase | string:string:true
+ListFind | list:string:true, value:string:true
+ListToArray | list:string:true
+Reverse | string:string:true
+IsNumeric | value: no such argument
+Now | 
+ArraySort | array:assignablearray:true
+ArrayMap | array:array:true, callback:function:Function:true
+StructMap | struct:structloose:true, callback:function:BiFunction:true
+own function listed: false
+keys are ordered: true

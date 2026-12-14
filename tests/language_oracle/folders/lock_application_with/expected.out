@@ -1,0 +1,5 @@
+locked application
+scope lock name is set: true
+same scope: A in,A out,B in,B out
+scope versus its name: A in,A out,named in
+different scope: A in,request in,A out

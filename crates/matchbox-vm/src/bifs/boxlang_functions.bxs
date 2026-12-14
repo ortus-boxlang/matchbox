@@ -1,0 +1,20 @@
+// Regenerates boxlang_functions.txt, the table of the BoxLang 1.20 global functions that getFunctionList() takes
+// its spelling and argument types from. Run it with the BoxLang 1.20 runner; it writes
+// `boxlang_functions.txt` next to itself:
+//
+//     boxlang boxlang_functions.bxs
+//
+// One line per function: `Name|argument:type:required;argument:type:required`, `required` being 1 or 0, sorted by name.
+functionList = getFunctionList();
+lines = [];
+for ( name in functionList.keyArray().sort( "textnocase" ) ) {
+    parts = [];
+    for ( argumentName in functionList[ name ].arguments ) {
+        argument = functionList[ name ].arguments[ argumentName ];
+        parts.append( argumentName & ":" & argument.type & ":" & ( argument.required ? "1" : "0" ) );
+    }
+    lines.append( name & "|" & parts.toList( ";" ) );
+}
+fileWrite( getDirectoryFromPath( getCurrentTemplatePath() ) & "boxlang_functions.txt", lines.toList( "
+" ) & "
+" );
