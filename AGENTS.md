@@ -37,6 +37,8 @@ Before preparing or running automated experiments, load `.pi/skills/matchbox-aut
 - `tests/cache_oracle/` — cache scripts with BoxLang's recorded output (`cargo test --test cache_oracle_tests`)
 - `crates/matchbox-vm/src/scheduler/` and `crates/matchbox-vm/src/bifs/scheduler.rs` — the BoxLang-compatible scheduler
 - `tests/scheduler_oracle/` — scheduler scripts with BoxLang's recorded output (`cargo test --test scheduler_oracle_tests`)
+- `crates/matchbox-vm/src/vm/interceptors.rs` and `vm/events.rs` — the interceptor pools and the automatic events
+- `tests/interceptor_oracle/` — interceptor scripts with BoxLang's recorded output (`cargo test --test interceptor_oracle_tests`)
 
 ## Adding BIFs
 
@@ -53,6 +55,10 @@ Load the `cache-oracle` skill before changing the cache. BoxLang's recorded outp
 ## Scheduler
 
 Load the `scheduler-oracle` skill before changing the scheduler. BoxLang's recorded output in `tests/scheduler_oracle/expected` defines the behavior.
+
+## Interceptors
+
+Load the `interceptor-oracle` skill before changing the interceptor service. BoxLang's recorded output in `tests/interceptor_oracle/expected` defines the behavior.
 
 ## BoxLang Reference
 
