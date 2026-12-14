@@ -2150,8 +2150,7 @@ fn process_file_with_args(
             }
 
             match t {
-                "wasi" => produce_wasi_binary(&chunk, source_path, output)?,
-                "wasm" => produce_wasi_binary(&chunk, source_path, output)?,
+                "wasi" | "wasm" => produce_wasi_binary(&chunk, source_path, output, packed_templates)?,
                 "js" => browser::packaging::produce_js_bundle(&chunk, source_path, &ast, output)?,
                 "esp32" => {
                     let esp32_config = read_esp32_box_config(&cwd)?;
@@ -2284,7 +2283,8 @@ pub fn run_chunk(chunk: Chunk, modules: &[modules::ModuleInfo]) -> Result<()> {
 }
 
 /// The templates a native build packs (every template under the entry script's folder and its mappings), compiled
-/// before the program so that `keep_symbols` can name the prelude functions they use. Empty for other targets.
+/// before the program so that `keep_symbols` can name the prelude functions they use. Native and WASI (`wasm`,
+/// `wasi`) programs have no compiler, so they pack; other targets get none.
 fn pack_templates(
     target: Option<&str>,
     entry_script: &Path,
@@ -2292,7 +2292,7 @@ fn pack_templates(
     keep_symbols: &mut Vec<String>,
 ) -> Result<matchbox_vm::templates::Templates> {
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-    if target == Some("native") {
+    if matches!(target, Some("native" | "wasm" | "wasi")) {
         let compiled = matchbox_compiler::templates::compile_dir(entry_script, &matchbox_compiler::mappings::current_mappings(), runtime_module_classes)?;
         keep_symbols.extend(compiled.keep_symbols);
         report_templates(&compiled.report, compiled.templates.chunks.len());
@@ -3351,10 +3351,20 @@ fn read_crate_name(cargo_toml_path: &Path) -> Result<String> {
     bail!("Could not find `name` in {}", cargo_toml_path.display())
 }
 
-fn produce_wasi_binary(chunk: &Chunk, source_path: &Path, output: Option<&Path>) -> Result<()> {
+fn produce_wasi_binary(chunk: &Chunk, source_path: &Path, output: Option<&Path>, templates: matchbox_vm::templates::Templates) -> Result<()> {
     let mut wasm_bytes = stubs::get_stub("wasi")?.to_vec();
 
-    let chunk_bytes = matchbox_vm::types::shared::encode(chunk)?;
+    // The program is the same envelope a native binary carries (here without modules and resources): the runner
+    // installs its mappings and packed templates, and `include` serves them through the one resolver.
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    let mappings = runtime_mappings();
+    #[cfg(any(target_family = "wasm", target_os = "espidf"))]
+    let mappings = Vec::new();
+    let application = matchbox_vm::bundle::Application {
+        chunk: chunk.clone(), modules: Vec::new(), resources: Default::default(), mappings,
+        modules_home: None, scheduler: None, templates,
+    };
+    let chunk_bytes = matchbox_vm::types::shared::encode(&application)?;
 
     // The runner stub contains a 1 MB sentinel region whose layout is:
     //   [0..8]  = magic "BXLG\x00\x00\x00\x01"
@@ -3376,7 +3386,7 @@ fn produce_wasi_binary(chunk: &Chunk, source_path: &Path, output: Option<&Path>)
 
     if chunk_bytes.len() > EMBED_DATA_CAPACITY {
         bail!(
-            "Bytecode ({} bytes) exceeds the WASI embed capacity ({} bytes). \
+            "The program ({} bytes: bytecode and packed templates) exceeds the WASI embed capacity ({} bytes). \
              Increase EMBED_CAPACITY in crates/matchbox-runner/src/main.rs and rebuild the stub.",
             chunk_bytes.len(),
             EMBED_DATA_CAPACITY

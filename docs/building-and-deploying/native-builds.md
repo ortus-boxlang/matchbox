@@ -75,7 +75,10 @@ A module folder may contain symbolic links (`models -> lib`): classes and BIFs a
   ship it in the entry script's folder (or a mapping) and include it from there.
 - A Rust-fusion build (an entry folder with a `native/` Rust module, see below) packs and serves its templates the same
   way: it is built from the same packed program, and its `include` is the one the runner has.
-- Not yet: the WebAssembly runner does not serve packed templates.
+- `--target wasi` and `--target wasm` (the WASI runner) pack and serve their templates the same way, and also take the
+  `boxlang.json` mappings. The program is patched into a fixed 1 MiB region of the runner, so the bytecode and the
+  packed templates together must fit in it: a larger program fails the build with a message that says so (leave views
+  out with a `box.json` `ignore` list). `--target js` (the browser bundle) has no file system and packs no templates.
 
 ---
 

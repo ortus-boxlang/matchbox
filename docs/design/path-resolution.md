@@ -53,3 +53,14 @@ it the packed store (`use_packed`). Two builds produce that program from the sam
 native runner and the Rust-fusion build (an entry folder with a `native/` module). The fusion program's generated
 `main.rs` registers `include_bif` next to the module's own BIFs and carries the envelope, so a fusion program resolves
 `include` in the order above and looks the resolved file up in the same packed store, with no second lookup.
+
+`matchbox_vm::templates::include_bif` is the one `include` of a program with no compiler, and
+`Application::install_packed` is the one place that hands it the packed store (and the mappings). The native runner
+calls it through `Application::run`; the WASI runner (`--target wasi` and `--target wasm`) calls it for the program
+patched into its embed region. Both decode the same `Application` envelope, so a WASI program resolves `include` in
+the order above and then asks the same store, with no second lookup.
+
+To check by hand: `matchbox --target wasi --output app.wasm app/main.bxs`, then run `app.wasm` with a WASI host from a
+folder that does not hold the views (`node --no-warnings run.mjs app.wasm` with `node:wasi`, as
+`tests/wasi_packed_templates.rs` does). The test skips itself when the runner was built without the `wasm32-wasip1`
+target.
