@@ -3101,8 +3101,35 @@ impl Compiler {
                 self.chunk.emit0(op::VIVIFY_INDEX, base.line);
                 Ok(())
             }
+            // `a.b = 1` with no `a` creates `a` as an empty struct, as BoxLang does.
+            ExpressionKind::Identifier(name) if self.vivifies_root(name) => {
+                let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(name.as_str()))) as u32;
+                let in_function = self.is_class || self.is_function;
+                self.chunk.emit1(if in_function { op::GET_PRIVATE_SAFE } else { op::GET_GLOBAL }, name_idx, base.line);
+                let if_null = self.chunk.code.len();
+                self.chunk.emit1(op::JUMP_IF_NULL, 0, base.line);
+                let skip = self.chunk.code.len();
+                self.chunk.emit1(op::JUMP, 0, base.line);
+                let create = self.chunk.code.len();
+                self.chunk.code[if_null] = op::JUMP_IF_NULL as u32 | (((create - if_null - 1) as u32) << 8);
+                self.chunk.emit0(op::POP, base.line);
+                self.compile_expression(&Expression::new(ExpressionKind::Literal(Literal::Struct(Vec::new())), base.line))?;
+                self.chunk.emit1(if in_function { op::SET_PRIVATE } else { op::SET_GLOBAL }, name_idx, base.line);
+                let end = self.chunk.code.len();
+                self.chunk.code[skip] = op::JUMP as u32 | (((end - skip - 1) as u32) << 8);
+                Ok(())
+            }
             _ => self.compile_expression(base),
         }
+    }
+
+    /// Whether the name at the root of an assignment target (`name.key = 1`) is created when it is not set:
+    /// a plain variable, not a local slot, `this`, `variables`, `static` or an import.
+    fn vivifies_root(&self, name: &str) -> bool {
+        let lower = name.to_lowercase();
+        !matches!(lower.as_str(), "this" | "variables" | "static")
+            && self.resolve_local(name).is_none()
+            && !self.imports.contains_key(&lower)
     }
 
     fn compile_index_base(&mut self, base: &Expression) -> Result<()> {

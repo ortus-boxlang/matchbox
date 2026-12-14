@@ -1,47 +1,71 @@
 // A shutdown interrupts a run that is still waiting after the grace period: the sleep raises, so the body's
 // catch and finally run and the run is recorded as failed.
-state = { caught: "", finished: 0, cleanup: 0, failures: 0 };
+// The script never trusts a fixed sleep: it polls a condition against a deadline, and every assertion runs
+// here on the main fiber after the wait (an assert raised inside a task would be swallowed by the scheduler).
+function must( ok, message ) { if ( !ok ) { throw( message ); } }
+function waitUntil( check, ms ) {
+    var began = getTickCount();
+    while ( !check() && getTickCount() - began < ms ) { sleep( 10 ); }
+    return check();
+}
+state = { started: 0, caught: "", finished: 0, cleanup: 0, failures: 0 };
 s = schedulerNew( "interrupt" );
 s.task( "waits" )
     .call( function() {
+        state.started = 1;
         try { sleep( 60000 ); state.finished++; }
         catch ( any e ) { state.caught = e.message; }
         finally { state.cleanup++; }
     } )
     .every( 10, "seconds" );
 s.startup();
-sleep( 100 );
-s.shutdown( false, 0 );
-sleep( 400 );
+began = waitUntil( function() { return state.started == 1; }, 10000 );
+s.shutdown( !began, 0 );
+must( began, "the task never started" );
+interrupted = waitUntil( function() { return state.cleanup == 1 && !s.hasStarted(); }, 10000 );
+if ( s.hasStarted() ) { s.shutdown( true ); }
+must( interrupted, "the run was not interrupted: " & serializeJSON( state ) );
 assert( state.caught == "sleep interrupted" );
 assert( state.finished == 0 );
 assert( state.cleanup == 1 );
 assert( !s.hasStarted() );
 
 // A forced shutdown interrupts at once and waits for nothing.
-forced = { caught: "", cleanup: 0 };
+forced = { started: 0, caught: "", cleanup: 0 };
 f = schedulerNew( "forcedInterrupt" );
 f.task( "waits" )
     .call( function() {
+        forced.started = 1;
         try { sleep( 60000 ); }
         catch ( any e ) { forced.caught = e.message; }
         finally { forced.cleanup++; }
     } )
     .every( 10, "seconds" );
 f.startup();
-sleep( 100 );
+forcedBegan = waitUntil( function() { return forced.started == 1; }, 10000 );
 f.shutdown( true );
+must( forcedBegan, "the forced task never started" );
 assert( !f.hasStarted() );
-sleep( 300 );
+forcedDone = waitUntil( function() { return forced.cleanup == 1; }, 10000 );
+must( forcedDone, "the forced run was not interrupted: " & serializeJSON( forced ) );
 assert( forced.caught == "sleep interrupted" );
 assert( forced.cleanup == 1 );
 
 // A run that is not waiting is not stopped, and a run that ends on its own is not interrupted.
-quick = { runs: 0, caught: "" };
+quick = { started: 0, runs: 0, caught: "" };
 q = schedulerNew( "quick" );
-q.task( "short" ).call( function() { sleep( 50 ); quick.runs++; } ).every( 10, "seconds" );
+q.task( "short" ).call( function() {
+    quick.started = 1;
+    try { sleep( 50 ); quick.runs++; }
+    catch ( any e ) { quick.caught = e.message; }
+} ).every( 10, "seconds" );
 q.startup();
-sleep( 300 );
-q.shutdown( false, 5 );
+quickBegan = waitUntil( function() { return quick.started == 1; }, 10000 );
+q.shutdown( !quickBegan, 5 );
+must( quickBegan, "the quick task never started" );
+quickStopped = waitUntil( function() { return !q.hasStarted(); }, 10000 );
+if ( q.hasStarted() ) { q.shutdown( true ); }
+must( quickStopped, "the quick scheduler did not stop" );
 assert( quick.runs == 1 );
+assert( quick.caught == "" );
 println( "interrupt OK" );

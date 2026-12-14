@@ -345,7 +345,7 @@ fn run_script_with_deadline(dir: &std::path::Path) -> String {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
@@ -557,7 +557,7 @@ fn run_native_with_deadline(dir: &std::path::Path) -> String {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
@@ -626,4 +626,35 @@ fn a_task_that_is_still_waiting_when_the_program_ends_is_interrupted_after_the_g
     let log = std::fs::read_to_string(dir.join("home/logs/scheduler.log")).unwrap_or_default();
     assert!(log.contains("task(s) still running after [1s], interrupting them"), "{log}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A program that fails while a scheduler still runs must fail: the error used to be printed as an
+/// "Async Task Error" and the process exited 0, so a failing assertion in a scheduler script passed.
+#[test]
+fn a_failing_program_exits_non_zero_while_a_scheduler_runs() {
+    let dir = std::env::temp_dir().join(format!("mb-main-fails-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("main_fails.bxs");
+    std::fs::write(
+        &script,
+        "class FailingJobs {\n function configure() { scheduler.task( \"tick\" ).call( function() { sleep( 50 ); } ).every( 100, \"milliseconds\" ); }\n}\ns = schedulerStart( \"FailingJobs\" );\nsleep( 250 );\ns.shutdown( true );\nthrow( \"main program failed\" );\n",
+    )
+    .unwrap();
+    let mut child = matchbox().arg(&script).current_dir(&dir).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let began = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if began.elapsed() > Duration::from_secs(30) {
+            child.kill().unwrap();
+            panic!("the failing program did not end");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut err = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(!status.success(), "exit status {status:?}, stderr: {err}");
+    assert!(err.contains("main program failed"), "{err}");
 }
