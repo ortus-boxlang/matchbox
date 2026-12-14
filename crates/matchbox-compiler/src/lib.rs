@@ -58,9 +58,17 @@ pub fn compile_with_treeshaking(
         all
     };
 
+    // `getFunctionList()` lists the functions written in BoxLang too, so a program that mentions it keeps them all.
+    let lists_functions = !no_shaking && {
+        let mut tracker = compiler::DependencyTracker::new();
+        tracker.track_statements(&tracked_ast);
+        tracker.used_symbols.contains("getfunctionlist")
+    };
+    let no_shaking_pool = no_shaking || lists_functions;
+
     let final_prelude_stmts = if no_std_lib {
         // Built-in prelude excluded, but module bifs are still injected.
-        if no_shaking {
+        if no_shaking_pool {
             module_prelude_stmts
         } else {
             tree_shake_stmts(&module_prelude_stmts, &tracked_ast, extra_keep_symbols)
@@ -69,7 +77,7 @@ pub fn compile_with_treeshaking(
         // Parse the built-in prelude.
         let prelude_ast = parser::parse(PRELUDE_SOURCE, Some("prelude.bxs"))?;
 
-        if no_shaking {
+        if no_shaking_pool {
             // All built-in + all module bifs, no shaking.
             let mut all = prelude_ast;
             all.extend(module_prelude_stmts);
@@ -83,8 +91,13 @@ pub fn compile_with_treeshaking(
         }
     };
 
+    // Tell the VM which functions are the built-ins written in BoxLang, so `getFunctionList()` can list them and
+    // leave the program's own functions out.
+    let builtin_names = lists_functions.then(|| builtin_function_names_statement(&final_prelude_stmts));
+
     // Combine prelude and user code.
     let mut combined_ast = final_prelude_stmts;
+    combined_ast.extend(builtin_names);
     let prelude_len = combined_ast.len();
     combined_ast.extend_from_slice(ast);
 
@@ -97,6 +110,31 @@ pub fn compile_with_treeshaking(
     let mut chunk = compiler.compile(&combined_ast, source)?;
     chunk.reconstruct_functions();
     Ok(chunk)
+}
+
+/// `__mb_prelude_functions = [ "name", ... ];`: the names of the built-in functions written in BoxLang that the
+/// program carries. Only a program that mentions `getFunctionList` has it.
+fn builtin_function_names_statement(stmts: &[Statement]) -> Statement {
+    use crate::ast::{AssignmentTarget, Expression, ExpressionKind, Literal, StringPart};
+    let names = stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StatementKind::FunctionDecl { name, .. } => Some(Expression::new(
+                ExpressionKind::Literal(Literal::String(vec![StringPart::Text(name.clone())])),
+                stmt.line,
+            )),
+            _ => None,
+        })
+        .collect();
+    let list = Expression::new(ExpressionKind::Literal(Literal::Array(names)), 1);
+    let assignment = Expression::new(
+        ExpressionKind::Assignment {
+            target: AssignmentTarget::Identifier("__mb_prelude_functions".into()),
+            value: Box::new(list),
+        },
+        1,
+    );
+    Statement::new(StatementKind::Expression(assignment), 1)
 }
 
 /// Tree-shake a pool of prelude/module statements against the user AST.

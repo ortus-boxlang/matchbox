@@ -121,6 +121,7 @@ mod conversion;
 mod crypto;
 mod array_callbacks;
 mod async_runtime;
+mod function_list;
 #[cfg(feature = "bif-datasource")]
 pub(crate) mod datasource;
 pub(crate) mod lock;
@@ -250,7 +251,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("__bxscopelockname".to_string(), NativeBif::positional(system::scope_lock_name));
     bifs.insert("getboxversioninfo".to_string(), NativeBif { func: system::get_box_version_info, params: params![] });
     bifs.insert("getcomponentlist".to_string(), NativeBif { func: system::get_component_list, params: params![] });
-    bifs.insert("getfunctionlist".to_string(), NativeBif { func: system::get_function_list, params: params![] });
+    bifs.insert("getfunctionlist".to_string(), NativeBif { func: function_list::get_function_list, params: params![] });
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     bifs.insert("getboxruntime".to_string(), NativeBif { func: system::get_box_runtime, params: params![] });
     bifs.insert("getmoduleinfo".to_string(), NativeBif { func: system::get_module_info, params: params!["module"] });
