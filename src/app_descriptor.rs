@@ -186,7 +186,7 @@ pub fn wrap_with_application(
     };
     let target = absolute.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     let lifecycle = format!(
-        r#"application = {{}};
+        r#"application = __bxScopeNew( "application" );
 __bxApp = __bxAppNew( "__BxApplication" );
 __bxAppNamed = false;
 try {{ __bxAppNamed = len( __bxApp.name ) > 0; }} catch ( any e ) {{ }}

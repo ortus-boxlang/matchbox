@@ -245,6 +245,23 @@ pub fn lock_held(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
     Ok(BxValue::new_bool(vm.struct_get(token, "state").as_number() == 1.0))
 }
 
+/// `__bxScopeNew( name )`: a new empty struct that is the scope `name` (`application`, `session`, ...), so `lock scope=`
+/// and `getLockName()` know it. A program wrapped by an `Application.bx` (CLI and native binaries) gets its
+/// `application` scope from this, the way the server's request scopes are made.
+///
+/// # Errors
+///
+/// When `name` is not a scope name.
+pub fn scope_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().map(|value| vm.to_string(*value)).unwrap_or_default();
+    if crate::types::ScopeKind::from_name(&name).is_none() {
+        return Err(format!("[{name}] is not a scope name"));
+    }
+    let id = vm.struct_new();
+    vm.struct_set_scope(id, &name);
+    Ok(BxValue::new_ptr(id))
+}
+
 /// `__bxLockEnd( token )`: gives the lock back once; does nothing for a token that never held it.
 pub fn lock_end(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let token = args.first().and_then(|value| value.as_gc_id()).ok_or("lock expects its token")?;

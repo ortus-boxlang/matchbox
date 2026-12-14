@@ -26,7 +26,7 @@ BoxLang scopes are structs. In `ortus.boxlang.runtime.scopes`, `IScope extends I
 
 The compiler writes the component as `__bxLockBegin( attributes )`, a `while ( !__bxLockTry( token ) )` loop, and a `try { if ( __bxLockHeld( token ) ) { body } } finally { __bxLockEnd( token ) }` (`bifs/lock.rs`). A fiber that has to wait yields to the other fibers on each failed try (a 1 ms sleep), so a holder that `sleep()`s lets the waiter run and be refused; `return`, `break`, `continue` and a thrown error in the body give the lock back. The table is shared by every VM of the process, so web requests on different threads exclude each other by name; a scope lock name holds the heap id of the scope, which differs from VM to VM, so `lock scope="application"` in two request VMs does not collide (use `name` for that).
 
-Differences: the `application` scope of the BoxLang CLI does not exist for `lock` (`The requested scope name [application] was not located in any context`); in MatchBox's web runtimes it does. `this` is not a scope that `lock scope="this"` finds.
+The `application` scope in the CLI: BoxLang's script context loads an `Application.bx` found in the script's folder, so `lock scope="application"` works there and throws `Application: The requested scope name [application] was not located in any context` only when there is none. MatchBox does the same: a program compiled next to an `Application.bx` that holds a class is wrapped (`src/app_descriptor.rs`), and the wrapper makes `application` with `__bxScopeNew( "application" )`, a tagged scope like the server's, so `lock scope="application"` and `application.getLockName()` work from source and in a `--target native` binary (the wrapper is compiled in, so the binary needs no `Application.bx` at run time). Without an `Application.bx` there is no `application` and the lock throws the exception above. `tests/language_oracle/folders/lock_application_with` and `lock_application_without` hold both cases, recorded from BoxLang 1.20 and run from source and as a native binary. `this` is not a scope that `lock scope="this"` finds.
 
 ## The `variables` scope stays a proxy
 
@@ -35,7 +35,7 @@ Every other scope is a heap struct with a `ScopeKind`. `variables` is not, and t
 ## Not ported
 
 - `getBoxMeta()` on a scope is the existing `$bx` support for structs and `variables`.
-- The `application` scope of the BoxLang CLI is a plain struct, so it has no `getLockName()` there; the web scope has one, and the web test checks MatchBox's.
+- In the BoxLang CLI the `application` scope exists only next to an `Application.bx`; there it has a `getLockName()`, and `scope_lock_` plus that name is what `lock scope="application"` takes (the `lock_application_with` folder case checks that a named lock of that name waits for the scope lock).
 - The script-level `variables` scope lists the prelude functions the program uses, as the VM keeps them with the script's functions.
 
 ## Checked against BoxLang 1.20

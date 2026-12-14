@@ -238,6 +238,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("__bxlockbegin".to_string(), NativeBif { func: lock::lock_begin, params: params!["attributes"] });
     bifs.insert("__bxlocktry".to_string(), NativeBif { func: lock::lock_try, params: params!["token"] });
     bifs.insert("__bxlockheld".to_string(), NativeBif { func: lock::lock_held, params: params!["token"] });
+    bifs.insert("__bxscopenew".to_string(), NativeBif { func: lock::scope_new, params: params!["name"] });
     bifs.insert("__bxlockend".to_string(), NativeBif { func: lock::lock_end, params: params!["token"] });
     bifs.insert("__supercall".to_string(), NativeBif::positional(system::super_call));
     bifs.insert("__mb_catch_matches".into(), NativeBif::positional(system::catch_matches));
