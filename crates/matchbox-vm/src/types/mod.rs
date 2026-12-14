@@ -437,6 +437,15 @@ pub trait BxVM {
     fn future_wait_timeout(&mut self, _future: BxValue, _timeout_ms: u64) -> Result<bool, String> {
         Ok(true)
     }
+    /// Settles the pending `future` once `timeout_ms` milliseconds have passed, counted from this call: with
+    /// `complete_with` the future completes with that value, without it the future fails with a
+    /// `TimeoutException`. A future that is settled by then is left alone.
+    ///
+    /// # Errors
+    /// Returns an error when `future` is not a future or the host has no timers.
+    fn future_timer_add(&mut self, _future: BxValue, _timeout_ms: u64, _complete_with: Option<BxValue>) -> Result<(), String> {
+        Err("Future timeouts are not supported by this host".to_string())
+    }
     /// Stops the fiber with `handle` for good and fails its future with `message`. Returns false when the
     /// fiber is not found, already finished, or is the one that runs now.
     fn terminate_fiber(&mut self, _handle: usize, _message: &str) -> bool { false }

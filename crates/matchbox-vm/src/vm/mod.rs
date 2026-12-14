@@ -67,7 +67,7 @@ fn runtime_error_type(message: &str) -> &'static str {
 
 /// How many milliseconds one `unit` of a `get( timeout, unit )` call is: seconds, minutes and so on by name,
 /// and milliseconds when the unit is empty or unknown.
-fn timeout_unit_millis(unit: &str) -> f64 {
+pub(crate) fn timeout_unit_millis(unit: &str) -> f64 {
     match unit.to_ascii_lowercase().trim_end_matches('s') {
         "nanosecond" => 1e-6,
         "microsecond" => 1e-3,
@@ -634,6 +634,8 @@ pub struct VM {
     last_uncaught_exception: Option<(String, Rc<gc::RootedValue>)>,
     /// `asyncAll` and `asyncAny` futures waiting on their input futures, polled by the scheduler.
     combinators: Vec<Combinator>,
+    /// The deadlines of `orTimeout()` and `completeOnTimeout()`, checked by the scheduler on every pass.
+    future_timers: Vec<FutureTimer>,
     /// The `for ( row in query )` loops that are running, innermost last; see [`QueryLoop`].
     #[cfg(not(target_arch = "wasm32"))]
     query_loops: Vec<QueryLoop>,
@@ -692,6 +694,21 @@ struct Combinator {
     mode: CombineMode,
     inputs: Vec<BxValue>,
     handler: Option<BxValue>,
+}
+
+/// What a [`FutureTimer`] does to its future when its time is up.
+enum TimerAction {
+    /// Fail the future with a `TimeoutException` (`orTimeout`).
+    Timeout,
+    /// Complete the future with this value (`completeOnTimeout`).
+    Complete(BxValue),
+}
+
+/// A deadline on a pending future, set by `orTimeout()` or `completeOnTimeout()` and fired by the scheduler.
+struct FutureTimer {
+    deadline: Instant,
+    future: BxValue,
+    action: TimerAction,
 }
 
 /// A `for ( row in query )` loop that is running. While it runs the query's current row follows the
@@ -1874,6 +1891,20 @@ impl BxVM for VM {
         Ok(future)
     }
 
+    fn future_timer_add(&mut self, future: BxValue, timeout_ms: u64, complete_with: Option<BxValue>) -> Result<(), String> {
+        match self.future_status(future) {
+            None => return Err("Value is not a future".to_string()),
+            Some(FutureStatus::Pending) => {}
+            Some(_) => return Ok(()),
+        }
+        self.future_timers.push(FutureTimer {
+            deadline: Instant::now() + Duration::from_millis(timeout_ms),
+            future,
+            action: complete_with.map_or(TimerAction::Timeout, TimerAction::Complete),
+        });
+        Ok(())
+    }
+
     fn future_status(&self, future: BxValue) -> Option<FutureStatus> {
         future
             .as_gc_id()
@@ -2819,7 +2850,38 @@ impl VM {
         }
     }
 
+    /// Settles the futures whose `orTimeout()` or `completeOnTimeout()` deadline passed, and forgets the
+    /// timers of futures that settled by themselves.
+    fn fire_future_timers(&mut self) {
+        if self.future_timers.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut i = 0;
+        while i < self.future_timers.len() {
+            if !matches!(self.future_status(self.future_timers[i].future), Some(FutureStatus::Pending)) {
+                self.future_timers.swap_remove(i);
+                continue;
+            }
+            if self.future_timers[i].deadline > now {
+                i += 1;
+                continue;
+            }
+            let timer = self.future_timers.swap_remove(i);
+            match timer.action {
+                TimerAction::Complete(value) => {
+                    let _ = self.future_resolve(timer.future, value);
+                }
+                TimerAction::Timeout => {
+                    let error = self.exception_from_message("TimeoutException", "Future timed out".to_string(), None);
+                    let _ = self.future_reject(timer.future, error);
+                }
+            }
+        }
+    }
+
     fn drain_native_completions(&mut self) {
+        self.fire_future_timers();
         self.poll_combinators();
         // Native senders remain counted/rooted until their terminal message is drained.
         if self.pending_native_futures.is_empty() && self.native_completions.is_empty() {
@@ -3234,6 +3296,7 @@ impl VM {
             native_callback_exception: None,
             last_uncaught_exception: None,
             combinators: Vec::new(),
+            future_timers: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             query_loops: Vec::new(),
             function_events: HashMap::new(),
@@ -4882,6 +4945,10 @@ impl VM {
             }
 
             if all_waiting && !self.fibers.is_empty() {
+                // A future timeout may fall due before any sleeping fiber wakes.
+                if let Some(due) = self.future_timers.iter().map(|timer| timer.deadline).min() {
+                    earliest_wait = Some(earliest_wait.map_or(due, |until| until.min(due)));
+                }
                 if let Some(until) = earliest_wait {
                     wait_until_instant(until);
                 } else {
@@ -10977,6 +11044,12 @@ impl VM {
         }
         for future_id in self.pending_native_futures.keys() {
             roots.push(BxValue::new_ptr(*future_id));
+        }
+        for timer in &self.future_timers {
+            roots.push(timer.future);
+            if let TimerAction::Complete(value) = timer.action {
+                roots.push(value);
+            }
         }
         for combinator in &self.combinators {
             roots.push(combinator.future);

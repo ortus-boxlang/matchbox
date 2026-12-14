@@ -241,11 +241,26 @@ fn future_complete_exceptionally(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<
     Ok(*future)
 }
 
+/// Reads the `timeout, [unit]` arguments of `orTimeout()` and `completeOnTimeout()` as milliseconds.
+fn timeout_millis(vm: &dyn BxVM, timeout: Option<&BxValue>, unit: Option<&BxValue>, function: &str) -> Result<u64, String> {
+    let timeout = timeout
+        .filter(|value| value.is_number() || value.is_int())
+        .ok_or_else(|| format!("{}() expects a timeout", function))?;
+    let unit = unit.filter(|value| !value.is_null()).map(|value| vm.to_string(*value)).unwrap_or_default();
+    Ok((timeout.as_number().max(0.0) * crate::vm::timeout_unit_millis(&unit)) as u64)
+}
+
+/// Implements `future.completeOnTimeout( value, timeout, [unit] )`: when the future is still pending after
+/// the timeout, counted from this call, it completes with `value`. Returns the future.
+///
+/// # Errors
+/// Returns an error when the timeout is missing or the receiver is not a future.
 fn future_complete_on_timeout(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("completeOnTimeout() expects a value and timeout".to_string());
+    if args.len() < 3 {
+        return Err("completeOnTimeout() expects a value and a timeout".to_string());
     }
-    vm.future_resolve(args[0], args[1])?;
+    let millis = timeout_millis(vm, args.get(2), args.get(3), "completeOnTimeout")?;
+    vm.future_timer_add(args[0], millis, Some(args[1]))?;
     Ok(args[0])
 }
 
@@ -267,12 +282,17 @@ fn future_value_or_default(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
     }
 }
 
+/// Implements `future.orTimeout( timeout, [unit] )`: when the future is still pending after the timeout,
+/// counted from this call, it fails with a `TimeoutException`. Returns the future.
+///
+/// # Errors
+/// Returns an error when the timeout is missing or the receiver is not a future.
 fn future_or_timeout(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("orTimeout() expects a timeout".to_string());
     }
-    let message = vm.string_new("Future timed out".to_string());
-    vm.future_reject(args[0], BxValue::new_ptr(message))?;
+    let millis = timeout_millis(vm, args.get(1), args.get(2), "orTimeout")?;
+    vm.future_timer_add(args[0], millis, None)?;
     Ok(args[0])
 }
 

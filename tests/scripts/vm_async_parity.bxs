@@ -119,3 +119,21 @@ expect( comp6.priority, 10, "getPriority of a high thread" );
 expect( comp6.alive, true, "isAlive in a thread" );
 expect( comp6.wasInterrupted, true, "interrupted() reads the flag" );
 expect( comp6.clearedFlag, true, "interrupted() clears the flag" );
+
+// orTimeout and completeOnTimeout wait for their deadline, counted from the call
+began = getTickCount();
+timedOut = asyncRun( () => { sleep( 2000 ); return 1; } ).orTimeout( 150 );
+caught = "";
+try { timedOut.get(); } catch ( any e ) { caught = e.type; }
+waited = getTickCount() - began;
+expect( caught, "TimeoutException", "orTimeout type" );
+expect( waited >= 140 && waited < 1500, true, "orTimeout waits for the timeout, took #waited# ms" );
+began = getTickCount();
+expect( asyncRun( () => { sleep( 2000 ); return 1; } ).completeOnTimeout( 77, 150 ).get(), 77, "completeOnTimeout value" );
+waited = getTickCount() - began;
+expect( waited >= 140 && waited < 1500, true, "completeOnTimeout waits for the timeout, took #waited# ms" );
+expect( asyncRun( () => { sleep( 20 ); return 5; } ).orTimeout( 2, "seconds" ).get(), 5, "a fast future is left alone" );
+quick = asyncRun( () => { sleep( 20 ); return 6; } ).completeOnTimeout( 0, 300 );
+sleep( 400 );
+expect( quick.get(), 6, "completeOnTimeout leaves a finished future" );
+expect( futureNew().orTimeout( 50 ).exceptionally( ex => ex.type ).get(), "TimeoutException", "exceptionally after orTimeout" );
