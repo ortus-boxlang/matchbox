@@ -72,13 +72,16 @@ mapping. The packed templates are a virtual disk behind that order, so they neve
   whether they were built into the program, installed as `.bxb` bundles in the modules home (see `--modules-home`), or
   loaded from source with `--module` when you run a script.
 
-A module folder may contain symbolic links (`models -> lib`): classes, BIFs and resources are found through links to files and folders, and a link that leads back into a folder already being walked is skipped. A link to a class file or class folder whose real path is outside the module's real folder is an error that names the link and its target (`Module class path escapes module package`).
+A module folder may contain symbolic links (`models -> lib`): classes and BIFs are found through links to files and folders, and a link that leads back into a folder already being walked is skipped. Resources are read the way `directoryList( folder, true )` reads a folder in BoxLang: a link to a file is that file, a link to a folder is not walked into. A link to a class file or class folder whose real path is outside the module's real folder is an error that names the link and its target (`Module class path escapes module package`).
 - `include name;` with a path that is only known while the program runs works when the template is one of the packed
   ones. A template the program writes or downloads while it runs is not: the runner has no parser or compiler, so
   ship it in the entry script's folder (or a mapping) and include it from there.
 - A Rust-fusion build (an entry folder with a `native/` Rust module, see below) packs and serves its templates the same
   way: it is built from the same packed program, and its `include` is the one the runner has.
-- Not yet: the WebAssembly runner does not serve packed templates.
+- `--target wasi` and `--target wasm` (the WASI runner) pack and serve their templates the same way, and also take the
+  `boxlang.json` mappings. The program is patched into a fixed 1 MiB region of the runner, so the bytecode and the
+  packed templates together must fit in it: a larger program fails the build with a message that says so (leave views
+  out with a `box.json` `ignore` list). `--target js` (the browser bundle) has no file system and packs no templates.
 
 ---
 

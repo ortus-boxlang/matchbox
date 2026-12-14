@@ -1,0 +1,51 @@
+// What a read does to an entry in each store. BoxLang's provider reads through the store's getQuiet and counts the
+// hit on the copy it got: an in-memory store hands out the entry it holds, so the count sticks, while a file store
+// hands out a copy of the file, so the hits, the last access time and a restarted lifetime are lost and the file is
+// never rewritten. BoxLang's FileSystemStore also adds the file to the metadata of the entries it writes.
+function p( label, value ) { println( label & " = " & value ); }
+function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
+svc = cacheService();
+base = getTempDirectory() & "/store_reads_" & createUUID();
+for ( store in [ "FileSystemStore", "ConcurrentStore" ] ) {
+	println( "--- " & store );
+	props = { objectStore: store };
+	if ( store == "FileSystemStore" ) { props.directory = base & "/plain"; }
+	c = svc.createCache( "reads33" & store, "BoxCacheProvider", props );
+	c.set( "Key One", "v", 100, 50 );
+	m = c.getCachedObjectMetadata( "key one" );
+	p( "metadata keys", ts( m.metadata.keyArray().sort( "text" ) ) );
+	if ( store == "FileSystemStore" ) {
+		p( "metadata path", right( replace( m.metadata.path, char( 92 ), "/", "all" ), 20 ) );
+		before = hash( fileReadBinary( props.directory & "/key one.cache" ) );
+	}
+	p( "hits at start", m.hits );
+	c.get( "key one" ); c.get( "KEY ONE" ); c.getQuiet( "key one" ); c.lookup( "key one" ); c.lookupQuiet( "key one" );
+	p( "hits after two gets", c.getCachedObjectMetadata( "key one" ).hits );
+	sleep( 1100 );
+	c.get( "key one" );
+	m = c.getCachedObjectMetadata( "key one" );
+	p( "hits after three gets", m.hits );
+	p( "seconds from created to last accessed", dateDiff( "s", m.created, m.lastAccessed ) );
+	report = c.getStoreMetadataReport();
+	p( "store report hits", report[ report.keyArray()[ 1 ] ].hits );
+	st = c.getStats();
+	p( "stats count every read", st.hits() & " hits, " & st.misses() & " misses" );
+	if ( store == "FileSystemStore" ) {
+		p( "the file is not rewritten by reads", hash( fileReadBinary( props.directory & "/key one.cache" ) ) == before );
+	}
+	// a new write starts the counters again
+	c.set( "key one", "w", 100, 50 );
+	p( "hits after a write", c.getCachedObjectMetadata( "key one" ).hits );
+	// a read does not keep an entry alive by its idle timeout when the store cannot save the access time
+	c.set( "idle", "v", 100, 2 );
+	sleep( 1200 ); c.get( "idle" ); sleep( 1200 );
+	p( "idle entry read in time is still there", c.get( "idle" ).isPresent() );
+	// resetTimeoutOnAccess restarts the lifetime only where the entry is kept
+	resetProps = { objectStore: store, resetTimeoutOnAccess: true };
+	if ( store == "FileSystemStore" ) { resetProps.directory = base & "/reset"; }
+	r = svc.createCache( "reset33" & store, "BoxCacheProvider", resetProps );
+	r.set( "t", "v", 2, 0 );
+	sleep( 1200 ); r.get( "t" ); sleep( 1200 );
+	p( "lifetime restarted by a read", r.get( "t" ).isPresent() );
+}
+directoryDelete( base, true );

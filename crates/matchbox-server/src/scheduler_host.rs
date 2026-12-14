@@ -65,7 +65,7 @@ fn host_main(inbox: matchbox_vm::bifs::scheduler::RemoteInbox) -> anyhow::Result
     // A task that runs a template (`path` and `file` in the tasks file) includes it with the same functions a program
     // run from source has, so it resolves the path with the one resolver and can include more templates.
     let mut bifs = std::collections::HashMap::new();
-    bifs.insert("include".to_string(), matchbox_compiler::include::include_bif as BxNativeFunction);
+    bifs.insert("__bxinclude".to_string(), matchbox_compiler::include::include_bif as BxNativeFunction);
     bifs.insert("__bxIncludeTemplate".to_string(), matchbox_compiler::include::include_disk_template_bif as BxNativeFunction);
     let mut vm = VM::new_with_bifs(bifs, std::collections::HashMap::new());
     if let Some((raw, home)) = services::process_config() {

@@ -215,6 +215,26 @@ impl<'a> Parser<'a> {
         self.kind(0) == Some(TokenKind::Function) && self.kind(1) == Some(TokenKind::LeftParen)
     }
 
+    /// Whether the cursor is on an operator spelled as a word (`and`, `or`, `eq`, `is`, `contains`, ...) that is
+    /// called as a function, as in `and( 1, 2 )`. In the position of an operand such a word cannot be the operator,
+    /// so BoxLang reads a call to the function of that name. `not` is left out: BoxLang rejects `not()`.
+    fn is_operator_word_call(&self) -> bool {
+        let is_operator = matches!(
+            self.kind(0),
+            Some(
+                TokenKind::AmpAmp | TokenKind::PipePipe | TokenKind::EqualEqual | TokenKind::BangEqual
+                    | TokenKind::Greater | TokenKind::GreaterEqual | TokenKind::Less | TokenKind::LessEqual
+                    | TokenKind::Xor | TokenKind::Eqv | TokenKind::InstanceOf | TokenKind::Contains
+                    | TokenKind::CastAs
+            )
+        );
+        is_operator
+            && self.kind(1) == Some(TokenKind::LeftParen)
+            && self.tokens.get(self.pos).is_some_and(|token| {
+                self.source[token.span.start..token.span.end].chars().all(|ch| ch.is_alphabetic() || ch == '_')
+            })
+    }
+
     fn statement_starts_with_name(&self) -> bool {
         let Some(keyword) = self.kind(0).filter(|kind| kind.is_soft_keyword() && *kind != TokenKind::Static) else {
             return false;
@@ -233,7 +253,10 @@ impl<'a> Parser<'a> {
             TokenKind::Assert | TokenKind::Throw | TokenKind::Include | TokenKind::Param | TokenKind::Import
                 | TokenKind::Var | TokenKind::Final | TokenKind::Rethrow | TokenKind::Case | TokenKind::Default
         );
+        // BoxLang reads `include(` as a call to a function named `include`, not as the statement.
+        let is_call = keyword == TokenKind::Include && self.kind(1) == Some(TokenKind::LeftParen);
         assigns
+            || is_call
             || (!takes_operand
                 && matches!(
                     self.kind(1),
@@ -977,6 +1000,9 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
+            if self.kind(0).is_some_and(|kind| matches!(kind, TokenKind::True | TokenKind::False | TokenKind::Null)) {
+                return Err(self.error_expected(TokenKind::Identifier).into());
+            }
             let name = self.declared_name()?;
             let default_value = if self.peek_is(TokenKind::Equal) {
                 self.pos += 1; // =
@@ -2058,7 +2084,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::RightParen)?;
                 Ok(Expression::new(ExpressionKind::New { class_path, args }, line))
             }
-            Some(kind) if kind == TokenKind::Identifier || (kind.is_soft_keyword() && !self.starts_function_literal()) => {
+            Some(kind) if kind == TokenKind::Identifier || (kind.is_soft_keyword() && !self.starts_function_literal()) || self.is_operator_word_call() => {
                 let name = self.advance_lexeme().unwrap_or_default();
                 if (name.eq_ignore_ascii_case("sb") || name.eq_ignore_ascii_case("stringbuilder"))
                     && self.peek_is(TokenKind::LeftBrace)
@@ -2818,6 +2844,33 @@ mod tests {
         parse("class { property name=\"include\" type=\"string\"; }\n", None).unwrap();
         parse("s = { include : 1, class : 2, if : 3 }; x = s.include + s.class + s.if;\n", None).unwrap();
         parse("try { x = 1; } catch ( any catch ) { y = catch.message; }\n", None).unwrap();
+    }
+
+    #[test]
+    fn an_operator_word_is_a_function_name_and_a_call() {
+        for word in ["and", "or", "eq", "neq", "is", "gt", "gte", "ge", "lt", "lte", "le", "contains", "xor", "eqv", "instanceof"] {
+            let source = format!("function {word}( a ) {{ return a; }}\nx = {word}( 1 );\ny = 1 + {word}( 2 );\n{word}( 3 );\n");
+            parse(&source, None).unwrap_or_else(|error| panic!("`{word}( 1 )` does not parse: {error}"));
+        }
+        // As an operator it still joins its operands, parenthesized or not.
+        let ast = parse("x = a and ( b );\ny = a eq ( b );\n", None).unwrap();
+        assert!(matches!(ast[0].kind, StatementKind::Expression(_)), "{:?}", ast[0].kind);
+    }
+
+    #[test]
+    fn true_false_and_null_are_not_parameter_names() {
+        for word in ["true", "false", "null"] {
+            let source = format!("function f( {word} ) {{ return 1; }}\n");
+            assert!(parse(&source, None).is_err(), "`function f( {word} )` parses");
+        }
+    }
+
+    #[test]
+    fn include_with_parentheses_is_a_call() {
+        let ast = parse("include( \"x.bxs\" );\n", None).unwrap();
+        assert!(matches!(ast[0].kind, StatementKind::Expression(_)), "{:?}", ast[0].kind);
+        let ast = parse("include \"x.bxs\";\n", None).unwrap();
+        assert!(matches!(ast[0].kind, StatementKind::Include(_)), "{:?}", ast[0].kind);
     }
 
     #[test]

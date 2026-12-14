@@ -20,15 +20,23 @@ pub trait ObjectStore<V: Clone> {
     /// True when the store keeps copies outside memory, so values must be plain data a store can write down.
     fn keeps_copies(&self) -> bool;
     /// Reads an entry and counts the access: hit counter, last access, and the created time when `resetTimeoutOnAccess` is on.
+    ///
+    /// An in-memory store counts on the entry it holds, so the count is kept. A store that writes
+    /// entries down counts on the copy it just read and does not write it back, which is what
+    /// BoxLang does: its provider reads through `getQuiet` and counts on that copy, so the hits,
+    /// the last access time and a restarted lifetime of a file or row entry are never saved.
     fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<CacheEntry<V>>;
     /// Reads an entry without touching it.
     fn get_quiet(&self, key: &CacheKey) -> Option<CacheEntry<V>>;
     /// Stores an entry. An existing key keeps its first spelling in [`ObjectStore::keys`].
     ///
+    /// The store may add to the entry's metadata, as BoxLang's `FileSystemStore` adds the file
+    /// `path`, so the entry is given by mutable reference and the caller keeps what it became.
+    ///
     /// # Errors
     ///
     /// Fails when a store that writes entries down cannot write.
-    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String>;
+    fn set(&mut self, key: CacheKey, entry: &mut CacheEntry<V>) -> Result<(), String>;
     /// Removes a key, true when it was present.
     ///
     /// # Errors
@@ -139,9 +147,9 @@ impl<V: Clone> ObjectStore<V> for ConcurrentStore<V> {
         self.pool.get(key).cloned()
     }
 
-    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String> {
+    fn set(&mut self, key: CacheKey, entry: &mut CacheEntry<V>) -> Result<(), String> {
         // HashMap::insert keeps the first key spelling when the key already exists.
-        self.pool.insert(key, entry);
+        self.pool.insert(key, entry.clone());
         Ok(())
     }
 
@@ -210,7 +218,7 @@ impl<V: Clone> ObjectStore<V> for BlackHoleStore {
     fn get_quiet(&self, _: &CacheKey) -> Option<CacheEntry<V>> {
         None
     }
-    fn set(&mut self, _: CacheKey, _: CacheEntry<V>) -> Result<(), String> {
+    fn set(&mut self, _: CacheKey, _: &mut CacheEntry<V>) -> Result<(), String> {
         Ok(())
     }
     fn clear(&mut self, _: &CacheKey) -> Result<bool, String> {
@@ -280,7 +288,7 @@ impl<V: Clone + Persist> ObjectStore<V> for AnyStore<V> {
     fn get_quiet(&self, key: &CacheKey) -> Option<CacheEntry<V>> {
         on_store!(self, s => s.get_quiet(key))
     }
-    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String> {
+    fn set(&mut self, key: CacheKey, entry: &mut CacheEntry<V>) -> Result<(), String> {
         on_store!(self, s => s.set(key, entry))
     }
     fn clear(&mut self, key: &CacheKey) -> Result<bool, String> {
@@ -366,7 +374,7 @@ mod tests {
     }
 
     fn put(store: &mut ConcurrentStore<i32>, key: &str, at: i64, timeout: i64) {
-        store.set(CacheKey::new(key), CacheEntry::new("c", key, 0, 0, timeout, 0, t(at)).unwrap()).unwrap();
+        store.set(CacheKey::new(key), &mut CacheEntry::new("c", key, 0, 0, timeout, 0, t(at)).unwrap()).unwrap();
     }
 
     fn names(store: &ConcurrentStore<i32>) -> Vec<String> {
@@ -478,7 +486,7 @@ mod tests {
     #[test]
     fn black_hole_keeps_nothing() {
         let mut s = BlackHoleStore;
-        ObjectStore::<i32>::set(&mut s, CacheKey::new("a"), CacheEntry::new("c", "a", 1, 0, 10, 0, t(0)).unwrap()).unwrap();
+        ObjectStore::<i32>::set(&mut s, CacheKey::new("a"), &mut CacheEntry::new("c", "a", 1, 0, 10, 0, t(0)).unwrap()).unwrap();
         assert_eq!(ObjectStore::<i32>::size(&s), 0);
         assert!(!ObjectStore::<i32>::lookup(&s, &CacheKey::new("a")));
         assert!(ObjectStore::<i32>::clear(&mut s, &CacheKey::new("a")).unwrap());
