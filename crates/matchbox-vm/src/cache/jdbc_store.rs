@@ -167,20 +167,6 @@ impl<V: Clone + Persist> JdbcStore<V> {
         })
     }
 
-    /// Writes the counters and times of an entry that is already stored.
-    fn write_counters(&self, key: &str, entry: &CacheEntry<V>) -> Result<(), String> {
-        self.run(
-            &format!("UPDATE {} SET hits = ?, created = ?, lastAccessed = ? WHERE objectKey = ?", self.table),
-            vec![
-                SqlValue::Int(entry.hits as i64),
-                SqlValue::Int(entry.created.timestamp_millis()),
-                SqlValue::Int(entry.last_accessed.timestamp_millis()),
-                SqlValue::Text(key.to_string()),
-            ],
-        )
-        .map(|_| ())
-    }
-
     /// The row key of a cache key.
     fn row_key(key: &CacheKey) -> String {
         key.name().to_lowercase()
@@ -202,8 +188,9 @@ impl<V: Clone + Persist> ObjectStore<V> for JdbcStore<V> {
         if self.settings.reset_timeout_on_access {
             entry.reset_created(now);
         }
-        // The counters live in the row, so write them back. A failed write still returns the entry.
-        let _ = self.write_counters(&Self::row_key(key), &entry);
+        // The counts stay on this copy. BoxLang's JDBCStore.get writes them to the row, but BoxLang
+        // never calls it: a cache reads through getQuiet and counts on that copy, so a cache read
+        // leaves the row alone and so must this.
         Some(entry)
     }
 
@@ -211,7 +198,7 @@ impl<V: Clone + Persist> ObjectStore<V> for JdbcStore<V> {
         self.select(" WHERE objectKey = ?", vec![SqlValue::Text(Self::row_key(key))]).pop()
     }
 
-    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String> {
+    fn set(&mut self, key: CacheKey, entry: &mut CacheEntry<V>) -> Result<(), String> {
         let body = postcard::to_allocvec(&Body {
             cache_name: entry.cache_name.clone(),
             key: entry.key.clone(),
@@ -350,7 +337,7 @@ mod tests {
     }
 
     fn put(s: &mut JdbcStore<i32>, key: &str, value: i32, at: i64, timeout: i64) {
-        s.set(CacheKey::new(key), CacheEntry::new("c", key, value, 0, timeout, 0, t(at)).unwrap()).unwrap();
+        s.set(CacheKey::new(key), &mut CacheEntry::new("c", key, value, 0, timeout, 0, t(at)).unwrap()).unwrap();
     }
 
     #[test]
@@ -365,16 +352,18 @@ mod tests {
         assert_eq!(s.keys(None).iter().map(|k| k.name().to_string()).collect::<Vec<_>>(), ["key one"]);
     }
 
+    /// A read counts on its own copy and the row keeps its counters, as every read of a BoxLang cache does.
     #[test]
-    fn a_get_writes_the_counters_back() {
+    fn a_get_counts_on_its_copy_and_writes_nothing() {
         let mut s = store(EvictionPolicy::Lru, 1);
         put(&mut s, "k", 5, 0, 3600);
         let key = CacheKey::new("k");
         assert_eq!(s.get_quiet(&key).unwrap().hits, 0);
         s.get(&key, t(10));
         let e = s.get(&key, t(20)).unwrap();
-        assert_eq!((e.hits, e.last_accessed, e.value), (2, t(20), 5));
-        assert_eq!(s.get_quiet(&key).unwrap().hits, 2);
+        assert_eq!((e.hits, e.last_accessed, e.value), (1, t(20), 5));
+        let stored = s.get_quiet(&key).unwrap();
+        assert_eq!((stored.hits, stored.last_accessed), (0, t(0)));
     }
 
     #[test]
@@ -456,7 +445,7 @@ mod tests {
             put(&mut s, "c", 4, 3, 3600);
             assert_eq!(s.size(), 4, "{engine}");
             assert_eq!(s.get(&CacheKey::new("C"), t(10)).unwrap().value, 4, "{engine}");
-            assert_eq!(s.get_quiet(&CacheKey::new("c")).unwrap().hits, 1, "{engine}");
+            assert_eq!(s.get_quiet(&CacheKey::new("c")).unwrap().hits, 0, "{engine}");
             assert_eq!(s.evict().unwrap(), 2, "{engine}");
             let mut keys: Vec<String> = s.keys(None).iter().map(|k| k.name().to_string()).collect();
             keys.sort();

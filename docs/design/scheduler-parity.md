@@ -216,4 +216,4 @@ VM values cannot cross threads, so the call crosses as text. The scheduler threa
 
 ## Cluster record reads
 
-A node only reads the records of its peers and never rewrites them. `__bxClusterRead` is the one function that reads a cluster record and it uses `getQuiet`: MatchBox's file store writes the access counters back on `get`, which could recreate a record its owner had just withdrawn. BoxLang's file store does not write on a read.
+A node only reads the records of its peers and never rewrites them. `__bxClusterRead` is the one function that reads a cluster record and it uses `getQuiet`. MatchBox's file store used to write the access counters back on `get`, which could recreate a record its owner had just withdrawn; like BoxLang's, it no longer writes on a read (`tests/cache_file_store_race.rs` holds it to that). The quiet read stays, because a plain `get` still counts a hit or a miss in the coordination cache's statistics, and removes (and announces the removal of) a record that has expired, which is the owner's and the reaper's business, not a reader's.

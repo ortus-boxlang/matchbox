@@ -301,8 +301,10 @@ impl Application {
         bytes.extend_from_slice(MAGIC);
         Ok(bytes)
     }
-    /// Trusted native modules execute arbitrary machine code in the host process.
-    pub fn run(mut self, vm: &mut VM, cache: &Path) -> Result<BxValue> {
+    /// Gives the program what it carries besides its code: the packed resource files, the `expandPath` mappings
+    /// and the packed templates `include` serves (see [`crate::templates`]). Every runner that has no compiler
+    /// (native, WASI, Rust fusion) calls this once, so they all serve the same store through the one resolver.
+    pub fn install_packed(&mut self, vm: &mut VM) {
         // a program run from source keeps reading its resource folders; a native one gets its packed files
         if !self.resources.files.is_empty() {
             crate::resources::use_packed(std::mem::take(&mut self.resources));
@@ -311,6 +313,10 @@ impl Application {
         if !self.templates.chunks.is_empty() {
             crate::templates::use_packed(std::mem::take(&mut self.templates));
         }
+    }
+    /// Trusted native modules execute arbitrary machine code in the host process.
+    pub fn run(mut self, vm: &mut VM, cache: &Path) -> Result<BxValue> {
+        self.install_packed(vm);
         // Module interceptors register while the modules load, so the lifecycle events must be known first.
         crate::services::register_events(vm);
         let mut modules = self.modules;

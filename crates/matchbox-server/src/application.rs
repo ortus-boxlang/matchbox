@@ -246,7 +246,7 @@ fn render_request(
     let include_templates = templates.clone();
     let include_scope = job.scope_id.clone();
     vm.register_callback(
-        "include",
+        "__bxinclude",
         NativeCallback {
             parameters: vec!["template".into()],
             callback: Rc::new(move |vm, args| {

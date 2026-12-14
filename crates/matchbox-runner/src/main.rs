@@ -210,8 +210,8 @@ mod wasi_embed {
         arr
     };
 
-    /// The patched-in bytecode, or `None` for an unpatched stub.
-    pub fn load() -> Result<Option<Chunk>> {
+    /// The patched-in program (its bytecode, mappings and packed templates), or `None` for an unpatched stub.
+    pub fn load() -> Result<Option<matchbox_vm::bundle::Application>> {
         // Safety: WASI modules run single-threaded and nothing writes to the region at run time.
         let embed: &[u8] =
             unsafe { std::slice::from_raw_parts((&raw const BOXLANG_EMBED) as *const u8, EMBED_CAPACITY) };
@@ -225,16 +225,18 @@ mod wasi_embed {
         if 12 + len > EMBED_CAPACITY {
             anyhow::bail!("Embedded bytecode length {} exceeds the embed capacity", len);
         }
-        let mut chunk: Chunk = matchbox_vm::types::shared::decode(&embed[12..12 + len])?;
-        chunk.reconstruct_functions();
-        Ok(Some(chunk))
+        Ok(Some(matchbox_vm::types::shared::decode(&embed[12..12 + len])?))
     }
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-fn load_embedded_bytecode() -> Result<Chunk> {
+fn load_embedded_bytecode(_vm: &mut VM) -> Result<Chunk> {
+    // The WASI program carries its packed templates and mappings, which `include` serves from now on.
     #[cfg(target_os = "wasi")]
-    if let Some(chunk) = wasi_embed::load()? {
+    if let Some(mut application) = wasi_embed::load()? {
+        application.install_packed(_vm);
+        let mut chunk = application.chunk;
+        chunk.reconstruct_functions();
         return Ok(chunk);
     }
     let exe_path = std_env::current_exe()?;
@@ -290,7 +292,7 @@ fn new_vm() -> VM {
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn external_bifs() -> std::collections::HashMap<String, matchbox_vm::types::BxNativeFunction> {
     let mut bifs = std::collections::HashMap::new();
-    bifs.insert("include".to_string(), matchbox_vm::templates::include_bif as matchbox_vm::types::BxNativeFunction);
+    bifs.insert("__bxinclude".to_string(), matchbox_vm::templates::include_bif as matchbox_vm::types::BxNativeFunction);
     bifs
 }
 
@@ -323,7 +325,7 @@ fn main() -> Result<()> {
     }
 
     // 1. Try to load embedded bytecode from the executable itself
-    let chunk = match load_embedded_bytecode() {
+    let chunk = match load_embedded_bytecode(&mut vm) {
         Ok(c) => c,
         Err(_) => {
             // 2. Fallback: Check for an external 'app.bxb' in the same directory
