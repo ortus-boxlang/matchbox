@@ -3007,7 +3007,7 @@ use std::collections::HashMap;
 fn run_interpreted() -> anyhow::Result<()> {{
     let mut bifs = HashMap::new();
     let mut classes = HashMap::new();
-    bifs.insert("include".to_string(), matchbox_vm::templates::include_bif as BxNativeFunction);
+    bifs.insert("__bxinclude".to_string(), matchbox_vm::templates::include_bif as BxNativeFunction);
 {registration_calls}
     let bytes = vec!{bytes:?};
     let application = matchbox_vm::bundle::Application::from_executable(&bytes)?;
