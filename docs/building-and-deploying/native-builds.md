@@ -76,7 +76,9 @@ A module folder may contain symbolic links (`models -> lib`): classes, BIFs and 
 - `include name;` with a path that is only known while the program runs works when the template is one of the packed
   ones. A template the program writes or downloads while it runs is not: the runner has no parser or compiler, so
   ship it in the entry script's folder (or a mapping) and include it from there.
-- Not yet: the WebAssembly runner and Rust-fusion builds do not serve packed templates.
+- A Rust-fusion build (an entry folder with a `native/` Rust module, see below) packs and serves its templates the same
+  way: it is built from the same packed program, and its `include` is the one the runner has.
+- Not yet: the WebAssembly runner does not serve packed templates.
 
 ---
 
