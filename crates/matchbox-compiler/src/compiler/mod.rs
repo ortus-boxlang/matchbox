@@ -2693,7 +2693,7 @@ impl Compiler {
                         self.chunk.emit1(op::SET_MEMBER, name_idx as u32, expr.line);
                     }
                     crate::ast::AssignmentTarget::Index { base, index } => {
-                        self.compile_assignment_base(base)?;
+                        self.compile_index_assignment_base(base, index)?;
                         self.compile_expression(index)?;
                         self.compile_expression(value)?;
                         self.chunk.emit0(op::SET_INDEX, expr.line);
@@ -3121,6 +3121,15 @@ impl Compiler {
             }
             _ => self.compile_expression(base),
         }
+    }
+
+    /// The base of `base[ index ] = value`. A plain variable that is not set is created as a struct only
+    /// for a string key (`a[ "b" ] = 1`); `a[ 2 ] = 1` on a null `a` keeps raising `Invalid indexed assignment`.
+    fn compile_index_assignment_base(&mut self, base: &Expression, index: &Expression) -> Result<()> {
+        if matches!(&base.kind, ExpressionKind::Identifier(_)) && !matches!(&index.kind, ExpressionKind::Literal(Literal::String(_))) {
+            return self.compile_expression(base);
+        }
+        self.compile_assignment_base(base)
     }
 
     /// Whether the name at the root of an assignment target (`name.key = 1`) is created when it is not set:
@@ -3763,7 +3772,7 @@ impl Compiler {
                         self.chunk.emit0(op::POP, expr.line as u32);
                     }
                     crate::ast::AssignmentTarget::Index { base, index } => {
-                        self.compile_assignment_base(base)?;
+                        self.compile_index_assignment_base(base, index)?;
                         self.compile_expression(index)?;
                         self.compile_expression(value)?;
                         self.chunk.emit0(op::SET_INDEX, expr.line);
