@@ -1019,6 +1019,13 @@ fn call_target(vm: &mut dyn BxVM, scheduler: &Shared, hook: &str, args: Vec<BxVa
     vm.call_method_by_value(instance, hook, args, chunk).map(|_| ())
 }
 
+/// Whether the class a scheduler runs for defines the method `hook`.
+fn target_has(vm: &mut dyn BxVM, scheduler: &Shared, hook: &str) -> bool {
+    let key = Rc::as_ptr(scheduler) as usize;
+    let Some(rooted) = TARGETS.with(|t| t.borrow().iter().find(|(n, _)| *n == key).map(|(_, r)| r.clone())) else { return false };
+    vm.read_retained_value(&rooted).is_ok_and(|instance| vm.has_method_by_value(instance, hook))
+}
+
 /// How [`run_begin`] decided.
 enum Begin {
     /// The tick does not run.
@@ -1143,6 +1150,11 @@ fn run_end(vm: &mut dyn BxVM, scheduler: &Shared, name: &str, outcome: RunOutcom
         RunOutcome::Failure => {
             let error = error.unwrap_or_else(BxValue::new_null);
             let _ = call_hook(vm, &on_failure, vec![task, error]);
+            // BoxLang's default `onAnyTaskError` logs the failure; a scheduler class that defines its own replaces it.
+            if !target_has(vm, scheduler, "onAnyTaskError") {
+                let message = error.as_gc_id().map(|id| vm.struct_get(id, "message")).map_or_else(String::new, |m| vm.to_string(m));
+                log_line("error", &format!("Task [{}.{name}] has failed with {message}", scheduler.borrow().name()));
+            }
             let _ = call_target(vm, scheduler, "onAnyTaskError", vec![task, error]);
             if let Ok(attempt) = attempt_of(vm, Some(error)) {
                 let _ = call_hook(vm, &after, vec![task, attempt]);

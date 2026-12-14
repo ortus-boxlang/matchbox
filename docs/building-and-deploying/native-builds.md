@@ -62,6 +62,9 @@ mapping. The packed templates are a virtual disk behind that order, so they neve
 - The entry script's folder is not `/`. Built from the folder that holds `examples/`, the entry script `examples/app/run.bxs` includes `examples/app/views/x.bxm` as `/examples/app/views/x.bxm` (from any working folder, in the binary) or as `views/x.bxm` (relative to the entry script). `/views/x.bxm` is `Include file not found`, from source and in the binary.
 - A packed template is named by its key, not by the folder it was built in. A relative include inside it starts from
   its key, so the binary runs from any folder, on any machine, and the folders it was built from do not have to exist.
+- A persisted scheduled task that runs a template (`path` and `file` in the tasks file, see `bx:schedule`) runs the
+  packed template, so the task works in the binary as it does from source. A task that fails is logged to
+  `scheduler.log` as `Task [bxschedule.name] has failed with <message>`.
 - A file that is not a template (`.txt`, `.html`) is read from disk and written to the output.
 - A template that was not packed (it is outside the entry folder and the mappings, or it did not compile) fails with an
   error that says so. `Include file not found: <path>` is the error for a path that resolves to nothing.
