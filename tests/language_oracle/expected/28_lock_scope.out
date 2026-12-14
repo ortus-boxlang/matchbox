@@ -1,0 +1,20 @@
+same scope: A in,A out,B in,B out
+different scopes: A in,B in,B out,A out
+scope versus name: A in,named in,A out
+name case: A in,A out,B in
+readers and writer: r1 in,r2 in,r2 out,r1 out,w in
+timeout: lock | Timeout of [1] seconds reached while waiting to acquire lock [slow]
+after a lock that gave up
+reentrant
+from the lock
+from the lock
+i=1
+caught boom
+free again after a throw
+no name: Application | Lock requires either a 'name' or 'scope' attribute to be provided.
+empty name: BoxValidationException | Input [name] for component [Lock] cannot be shorter than [1] character(s).
+bad type: BoxValidationException | Input [type] for component [Lock] must be one of the following values: readonly, exclusive
+bad timeout: BoxValidationException | Input [timeout] for component [Lock] cannot be less than [0].
+unknown scope: Application | The requested scope name [nosuchscope] was not located in any context
+variables scope
+server scope

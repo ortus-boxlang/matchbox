@@ -123,6 +123,7 @@ mod array_callbacks;
 mod async_runtime;
 #[cfg(feature = "bif-datasource")]
 pub(crate) mod datasource;
+pub(crate) mod lock;
 #[cfg(feature = "bif-datasource")]
 pub(crate) mod transaction;
 #[cfg(feature = "bif-io")]
@@ -234,6 +235,11 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("getboxcontext".to_string(), NativeBif { func: system::get_box_context, params: params![] });
     bifs.insert("runthreadincontext".to_string(), NativeBif { func: system::run_thread_in_context, params: params!["applicationname", "sessionid", "context", "callback"] });
     bifs.insert("lock".to_string(), NativeBif { func: system::lock, params: params!["name", "timeout", "type"] });
+    bifs.insert("__bxlockbegin".to_string(), NativeBif { func: lock::lock_begin, params: params!["attributes"] });
+    bifs.insert("__bxlocktry".to_string(), NativeBif { func: lock::lock_try, params: params!["token"] });
+    bifs.insert("__bxlockheld".to_string(), NativeBif { func: lock::lock_held, params: params!["token"] });
+    bifs.insert("__bxscopenew".to_string(), NativeBif { func: lock::scope_new, params: params!["name"] });
+    bifs.insert("__bxlockend".to_string(), NativeBif { func: lock::lock_end, params: params!["token"] });
     bifs.insert("__supercall".to_string(), NativeBif::positional(system::super_call));
     bifs.insert("__mb_catch_matches".into(), NativeBif::positional(system::catch_matches));
     bifs.insert("__supercallnamed".to_string(), NativeBif::positional(system::super_call_named));
