@@ -4819,13 +4819,16 @@ impl VM {
                         self.settle_future_success(fiber.future_id, result)?;
                         last_result = result;
                         // The program ended while other fibers still run: tell the host, once.
+                        // A host that registered an end hook (the scheduler) winds its fibers down itself, with a grace
+                        // period, so the program only drops the remaining fibers when there is no such hook.
+                        let hook_registered = self.main_end_hook.is_some();
                         if Some(fiber.future_id) == self.main_future && !self.fibers.is_empty() {
                             if let Some(hook) = self.main_end_hook.take() {
                                 self.current_fiber_idx = None;
                                 hook(self);
                             }
                         }
-                        if Some(fiber.future_id) == self.main_future && self.exit_when_main_ends {
+                        if Some(fiber.future_id) == self.main_future && self.exit_when_main_ends && !hook_registered {
                             self.fibers.clear();
                         }
                         // No i += 1 here because swap_remove moved another fiber into index i
@@ -4837,13 +4840,14 @@ impl VM {
                         let fiber = self.fibers.swap_remove(i);
                         let is_main = Some(fiber.future_id) == self.main_future;
                         // A program that failed ends as well: tell the host so it can stop what still runs.
+                        let hook_registered = self.main_end_hook.is_some();
                         if Some(fiber.future_id) == self.main_future && !self.fibers.is_empty() {
                             if let Some(hook) = self.main_end_hook.take() {
                                 self.current_fiber_idx = None;
                                 hook(self);
                             }
                         }
-                        if is_main && self.exit_when_main_ends {
+                        if is_main && self.exit_when_main_ends && !hook_registered {
                             self.fibers.clear();
                         }
                         let mut handler = None;
