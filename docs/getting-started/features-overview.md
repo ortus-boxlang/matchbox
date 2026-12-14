@@ -25,7 +25,7 @@ function example() {
 }
 ```
 
-Most keywords are ordinary names where a name goes, as in BoxLang. `var include = 1;`, `function f( class, default )`, `default = 2;`, `s.include`, `{ if : 1 }` and `catch ( any catch )` all work, and `include "x.bxs";` is still the include statement. Only `true`, `false`, `null`, `new`, `return` and the operator words (`not`, `and`, `or`, `eq`, `is`, `contains`, `instanceof` and the like) stay reserved.
+Most keywords are ordinary names where a name goes, as in BoxLang. `var include = 1;`, `function f( class, default )`, `default = 2;`, `s.include`, `{ if : 1 }` and `catch ( any catch )` all work, and `include "x.bxs";` is still the include statement. The operator words are function names too (`function and( a ) { ... }` and `and( 1 )`; as an operator `a and b` is unchanged), `static` is a variable outside a class (inside a class it is the static scope), and `include( "x.bxs" )` is a call to a function named `include`, which fails unless you define one, as in BoxLang. Only `true`, `false`, `null`, `new` and `return` cannot be a parameter or variable name, and `not` cannot be called as `not()`.
 
 ---
 

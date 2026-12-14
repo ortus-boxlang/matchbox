@@ -2344,7 +2344,7 @@ fn run_chunk_with_args(
     #[allow(unused_mut)]
     let mut native_classes = HashMap::new();
     external_bifs.insert(
-        "include".to_string(),
+        "__bxinclude".to_string(),
         include_bif as types::BxNativeFunction,
     );
     external_bifs.insert(
@@ -2406,7 +2406,7 @@ fn run_repl() -> Result<()> {
     let args: Vec<String> = std_env::args().collect();
     let mut external_bifs = HashMap::new();
     external_bifs.insert(
-        "include".to_string(),
+        "__bxinclude".to_string(),
         include_bif as types::BxNativeFunction,
     );
     let mut vm = vm::VM::new_with_bifs(external_bifs, HashMap::new());

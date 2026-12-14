@@ -290,7 +290,7 @@ fn new_vm() -> VM {
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn external_bifs() -> std::collections::HashMap<String, matchbox_vm::types::BxNativeFunction> {
     let mut bifs = std::collections::HashMap::new();
-    bifs.insert("include".to_string(), matchbox_vm::templates::include_bif as matchbox_vm::types::BxNativeFunction);
+    bifs.insert("__bxinclude".to_string(), matchbox_vm::templates::include_bif as matchbox_vm::types::BxNativeFunction);
     bifs
 }
 
