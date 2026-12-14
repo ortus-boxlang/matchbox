@@ -175,7 +175,7 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
             }
             Some(quiet) => {
                 self.stats.hits += 1;
-                // The store records the access. One that keeps entries in a file writes the counters back.
+                // The store counts the access. One that writes entries down counts on its copy and keeps nothing.
                 Ok(Some(self.store.get(&k, now).unwrap_or(quiet).value))
             }
         }
@@ -237,7 +237,7 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
         now: DateTime<Utc>,
     ) -> Result<SetOutcome, String> {
         let old = self.store.get_quiet(&CacheKey::new(key));
-        let entry = CacheEntry::new(
+        let mut entry = CacheEntry::new(
             &self.name,
             key,
             value,
@@ -246,7 +246,7 @@ impl<V: Clone + Persist> BoxCacheProvider<V> {
             last_access_timeout.unwrap_or(self.default_last_access_timeout),
             now,
         )?;
-        self.store.set(CacheKey::new(key), entry.clone())?;
+        self.store.set(CacheKey::new(key), &mut entry)?;
         Ok(match old {
             Some(old) => {
                 self.events.push(CacheEvent::Updated { key: key.to_string(), old_value: Some(old.value), entry });

@@ -254,3 +254,117 @@ fn paths_that_differ_only_by_case_are_an_error() {
     assert!(!ok);
     assert!(err.contains("differ only by case"), "{err}");
 }
+
+/// The folder of the link tests, `src/resources` of a program, with a symbolic link of every kind:
+/// to a file, to a folder, back up to a folder being walked, to itself, to a folder and a file outside it,
+/// and to nothing.
+#[cfg(unix)]
+fn links_app() -> PathBuf {
+    use std::os::unix::fs::symlink;
+    let dir = project(&[
+        ("src/main.bxs", LINKS.as_bytes()),
+        ("src/dirs.bxs", LINKS_DIRECTORY_LIST.as_bytes()),
+        ("src/resources/a.txt", b"a\n"),
+        ("src/resources/real/b.txt", b"b\n"),
+        ("src/resources/real/sub/c.txt", b"c\n"),
+        ("src/outside/o.txt", b"o\n"),
+    ]);
+    let resources = dir.join("src/resources");
+    symlink("a.txt", resources.join("link_file.txt")).unwrap();
+    symlink("real", resources.join("link_dir")).unwrap();
+    symlink("..", resources.join("real/sub/loop")).unwrap();
+    symlink("../outside", resources.join("out_dir")).unwrap();
+    symlink("../outside/o.txt", resources.join("out_file.txt")).unwrap();
+    symlink("missing", resources.join("dangling")).unwrap();
+    symlink(".", resources.join("self")).unwrap();
+    dir
+}
+
+/// The listing of `resourceList()` over the link folder.
+#[cfg(unix)]
+const LINKS: &str = r#"
+    function names( list ) { return list.sort( "text" ).toList( "," ); }
+    println( "files=" & names( resourceList( "", true, "path", "", "name", "file" ) ) );
+    println( "dirs=" & names( resourceList( "", true, "path", "", "name", "dir" ) ) );
+    println( "top=" & names( resourceList() ) );
+    q = resourceList( "", true, "query", "", "name", "file" );
+    sizes = "";
+    for ( row in q ) { sizes &= row.name & ":" & row.size & ";"; }
+    println( "sizes=" & sizes );
+    println( "read=" & resourceRead( "link_file.txt" ).trim() & resourceRead( "out_file.txt" ).trim() );
+    println( "link_dir=" & resourceExists( "link_dir" ) & resourceExists( "link_dir/b.txt" ) & resourceExists( "out_dir/o.txt" ) & resourceExists( "dangling" ) );
+"#;
+
+/// The same folder through `directoryList()`, a script that runs unchanged on BoxLang.
+#[cfg(unix)]
+const LINKS_DIRECTORY_LIST: &str = r#"
+    base = getDirectoryFromPath( getCurrentTemplatePath() ) & "resources";
+    function rel( paths ) {
+        var out = [];
+        for ( var p in paths ) { out.append( replace( p, base & "/", "" ) ); }
+        return out.sort( "text" ).toList( "," );
+    }
+    println( "files=" & rel( directoryList( base, true, "path", "", "name", "file" ) ) );
+    println( "dirs=" & rel( directoryList( base, true, "path", "", "name", "dir" ) ) );
+    println( "top=" & rel( directoryList( base ) ) );
+    println( "sizes=" & directoryList( base, true, "query", "", "name", "file" ).reduce( ( acc, row ) => acc & row.name & ":" & row.size & ";", "" ) );
+"#;
+
+/// What `directoryList( folder, true )` prints for the link folder on BoxLang 1.20 (recorded with `boxlang-1.20`, and
+/// MatchBox's `directoryList()` prints the same). The files are the ones `resourceList()` must find; the folders are
+/// there to show what it leaves out.
+#[cfg(unix)]
+const LINKS_BOXLANG_FILES: &str = "files=a.txt,link_file.txt,out_file.txt,real/b.txt,real/sub/c.txt";
+/// The sizes of those files on BoxLang 1.20: a link to a file has the size of its target.
+#[cfg(unix)]
+const LINKS_BOXLANG_SIZES: &str = "sizes=a.txt:2;b.txt:2;c.txt:2;link_file.txt:2;out_file.txt:2;";
+
+/// The lines of `out` that start with `prefix`.
+#[cfg(unix)]
+fn line<'a>(out: &'a str, prefix: &str) -> &'a str {
+    out.lines().find(|l| l.starts_with(prefix)).unwrap_or_else(|| panic!("no {prefix} line in {out}"))
+}
+
+/// `resourceList()` finds the files `directoryList()` finds, with its `followLinks = false` default: a link to a
+/// file is a file (even one outside the folder), a link to a folder (inside, outside, back up the tree or to itself)
+/// is not walked into, a link to nothing is not a file.
+#[cfg(unix)]
+#[test]
+fn resource_list_follows_links_like_directory_list() {
+    let dir = links_app();
+    let (ok, directory_list, err) = matchbox(&dir, &["src/dirs.bxs"]);
+    assert!(ok, "{err}");
+    // the oracle: BoxLang 1.20 prints these two lines for directoryList() on this tree
+    assert_eq!(line(&directory_list, "files="), LINKS_BOXLANG_FILES);
+    assert_eq!(line(&directory_list, "sizes="), LINKS_BOXLANG_SIZES);
+
+    let (ok, out, err) = matchbox(&dir, &["src/main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(line(&out, "files="), LINKS_BOXLANG_FILES, "the same files as directoryList()");
+    assert_eq!(line(&out, "sizes="), LINKS_BOXLANG_SIZES, "with the size of the target");
+    // BoxLang lists the linked folders as empty folders; a resource folder is only the files under it, so they are not there
+    assert_eq!(line(&out, "dirs="), "dirs=real,real/sub");
+    assert_eq!(line(&out, "top="), "top=a.txt,link_file.txt,out_file.txt,real");
+    assert_eq!(line(&out, "read="), "read=ao", "a link to a file reads as the file, one outside the folder too");
+    assert_eq!(line(&out, "link_dir="), "link_dir=falsefalsefalsefalse");
+}
+
+/// A native build packs the same files the source run lists: nothing from a linked folder, nothing from outside.
+#[cfg(unix)]
+#[test]
+fn a_native_binary_packs_what_directory_list_finds() {
+    let dir = links_app();
+    let exe = dir.join("app");
+    let (ok, _, err) = matchbox(&dir, &["--target", "native", "--output", exe.to_str().unwrap(), "src/main.bxs"]);
+    assert!(ok, "{err}");
+    let app = matchbox_vm::bundle::Application::from_executable(&fs::read(&exe).unwrap()).unwrap();
+    let packed: Vec<&str> = app.resources.files.keys().map(String::as_str).collect();
+    assert_eq!(packed, ["a.txt", "link_file.txt", "out_file.txt", "real/b.txt", "real/sub/c.txt"]);
+    // the folders are gone: the binary serves the files itself, and lists them the same
+    fs::remove_dir_all(dir.join("src")).unwrap();
+    let output = Command::new(&exe).current_dir(std::env::temp_dir()).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(line(&out, "files="), LINKS_BOXLANG_FILES);
+    assert_eq!(line(&out, "dirs="), "dirs=real,real/sub");
+}

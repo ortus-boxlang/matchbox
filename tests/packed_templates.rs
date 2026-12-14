@@ -219,6 +219,45 @@ fn an_entry_script_outside_the_working_folder_still_packs_its_templates() {
     assert_eq!(text.trim(), "page(part)", "{text}");
 }
 
+/// A Rust-fusion build (an entry folder with a `native/` Rust module) packs the templates like a plain native
+/// build: `include` finds the views, with the app folder gone, and a native BIF of the module still works.
+#[test]
+fn a_rust_fusion_program_runs_its_packed_templates() {
+    let root = project(
+        "fusion",
+        &[
+            ("app/main.bxs", "println( twice( 21 ) );\ninclude \"views/page.bxm\";\nprintln( \"\" );\nv = \"/Views/PAGE.bxm\"; include v;\nprintln( \"\" );\ntry { include \"views/nope.bxm\"; } catch ( any e ) { println( \"missing=\" & e.message ); }\n"),
+            ("app/views/page.bxm", "<bx:set total = arraySum( [ 1, 2, 3 ] )><bx:output>page total=#total# </bx:output><bx:script>include 'part.bxm';</bx:script>"),
+            ("app/views/part.bxm", "<bx:output>part</bx:output>"),
+            (
+                "app/native/twice.rs",
+                "use matchbox_vm::types::{BxValue, BxVM, BxNativeFunction};\nuse std::collections::HashMap;\npub fn twice(_vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> { Ok(BxValue::new_number(args[0].as_number() * 2.0)) }\npub fn register_bifs() -> HashMap<String, BxNativeFunction> { let mut m = HashMap::new(); m.insert(\"twice\".to_string(), twice as BxNativeFunction); m }\n",
+            ),
+        ],
+    );
+    let exe = root.join("out").join(if cfg!(windows) { "program.exe" } else { "program" });
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_matchbox"))
+        .current_dir(root.join("app"))
+        .args(["--target", "native", "--output", exe.to_str().unwrap(), "main.bxs"])
+        .output()
+        .unwrap();
+    let built = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && built.contains("Native Fusion detected"), "{built}");
+
+    let elsewhere = project("fusion-elsewhere", &[("keep.txt", "")]);
+    let moved = elsewhere.join(exe.file_name().unwrap());
+    fs::copy(&exe, &moved).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let (ok, text) = run(&moved, &elsewhere, &[]);
+    assert!(ok, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "42", "{text}");
+    assert_eq!(lines[1], "page total=6 part", "{text}");
+    assert_eq!(lines[2], "page total=6 part", "a path chosen at run time, case-insensitive: {text}");
+    assert!(lines[3].starts_with("missing=Include file not found: "), "{text}");
+}
+
 /// The shape of a framework that bakes its views next to the entry script: the build runs in the repository root,
 /// the entry script and its `baked/` folder are one level down.
 fn baked_app(name: &str) -> PathBuf {
@@ -228,8 +267,8 @@ fn baked_app(name: &str) -> PathBuf {
             (
                 "examples/app/run.bxs",
                 "include \"/examples/app/baked/views/main.bxm\";\nprintln( \"\" );\ninclude \"baked/views/main.bxm\";\nprintln( \"\" );\nv = \"/examples/app/baked/views/main.bxm\"; include v;\nprintln( \"\" );\n\
-                 try { include \"/baked/views/main.bxm\"; } catch ( any e ) { println( \"entry-rooted=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" ) ); }\n\
-                 try { w = \"/baked/views/main.bxm\"; include w; } catch ( any e ) { println( \"entry-rooted-var=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" ) ); }\n",
+                 try { include \"/baked/views/main.bxm\"; } catch ( any e ) { println( \"entry-rooted=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" & chr( 92 ) ) ); }\n\
+                 try { w = \"/baked/views/main.bxm\"; include w; } catch ( any e ) { println( \"entry-rooted-var=\" & e.message.listLast( \":\" ).trim().listLast( \"/\" & chr( 92 ) ) ); }\n",
             ),
             ("examples/app/baked/views/main.bxm", "<bx:output>main(<bx:script>include 'part.bxm';</bx:script>)</bx:output>"),
             ("examples/app/baked/views/part.bxm", "<bx:output>part</bx:output>"),

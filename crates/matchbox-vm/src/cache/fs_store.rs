@@ -51,7 +51,9 @@ struct EntryRecord {
 /// Keeps every entry in its own file, named after the lower-cased key.
 ///
 /// Reading an entry reads its file again, so a value is always a fresh copy. Keys come back in
-/// lower case because the file name is all the store keeps of them.
+/// lower case because the file name is all the store keeps of them. A read never writes: the hit
+/// counter and the access times are counted on the copy that was read and are lost with it, as in
+/// BoxLang. Writing an entry adds the file's absolute `path` to the entry's metadata.
 #[derive(Debug)]
 pub struct FileSystemStore<V> {
     /// The absolute directory that holds the entry files.
@@ -200,14 +202,13 @@ impl<V: Clone + Persist> ObjectStore<V> for FileSystemStore<V> {
     }
 
     fn get(&mut self, key: &CacheKey, now: DateTime<Utc>) -> Option<CacheEntry<V>> {
-        let path = self.path_of(key.name());
-        let mut entry = self.read(&path)?;
+        let mut entry = self.read(&self.path_of(key.name()))?;
         entry.touch(now);
         if self.settings.reset_timeout_on_access {
             entry.reset_created(now);
         }
-        // The counters live in the file, so write them back. A failed write still returns the entry.
-        let _ = self.write(&path, &entry);
+        // The counts stay on this copy and are never written back, as in BoxLang's FileSystemStore:
+        // a read must not rewrite a file another process may be clearing or replacing.
         Some(entry)
     }
 
@@ -215,8 +216,11 @@ impl<V: Clone + Persist> ObjectStore<V> for FileSystemStore<V> {
         self.read(&self.path_of(key.name()))
     }
 
-    fn set(&mut self, key: CacheKey, entry: CacheEntry<V>) -> Result<(), String> {
-        self.write(&self.path_of(key.name()), &entry)
+    fn set(&mut self, key: CacheKey, entry: &mut CacheEntry<V>) -> Result<(), String> {
+        let path = self.path_of(key.name());
+        // BoxLang puts the file into the metadata of the entry it writes.
+        entry.metadata = entry.metadata.clone().with_path(&path.to_string_lossy());
+        self.write(&path, entry)
     }
 
     fn clear(&mut self, key: &CacheKey) -> Result<bool, String> {
@@ -287,7 +291,7 @@ impl<V: Clone + Persist> ObjectStore<V> for FileSystemStore<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::EvictionPolicy;
+    use crate::cache::{EvictionPolicy, PortableValue};
     use chrono::TimeZone;
 
     fn t(s: i64) -> DateTime<Utc> {
@@ -309,8 +313,8 @@ mod tests {
         }
 
         fn put(&mut self, key: &str, value: i32, at: i64, timeout: i64) {
-            let entry = CacheEntry::new("c", key, value, 0, timeout, 0, t(at)).unwrap();
-            self.store.set(CacheKey::new(key), entry).unwrap();
+            let mut entry = CacheEntry::new("c", key, value, 0, timeout, 0, t(at)).unwrap();
+            self.store.set(CacheKey::new(key), &mut entry).unwrap();
         }
 
         fn files(&self) -> Vec<String> {
@@ -342,16 +346,38 @@ mod tests {
         assert_eq!(decode_key("100%"), "100%");
     }
 
+    /// A read counts on its own copy and writes nothing: the file keeps its bytes and its counters
+    /// (oracle case 21, recorded from BoxLang 1.20, where the hits stay 0).
     #[test]
-    fn a_get_writes_the_counters_back() {
+    fn a_get_counts_on_its_copy_and_writes_nothing() {
         let mut f = Fixture::new(EvictionPolicy::Lru, 1);
         f.put("k", 5, 0, 3600);
         let key = CacheKey::new("k");
+        let before = fs::read(f.dir.join("k.cache")).unwrap();
         assert_eq!(f.store.get_quiet(&key).unwrap().hits, 0);
         f.store.get(&key, t(10));
         let e = f.store.get(&key, t(20)).unwrap();
-        assert_eq!((e.hits, e.last_accessed, e.value), (2, t(20), 5));
-        assert_eq!(f.store.get_quiet(&key).unwrap().hits, 2);
+        assert_eq!((e.hits, e.last_accessed, e.value), (1, t(20), 5), "the copy that was read is counted");
+        assert_eq!(fs::read(f.dir.join("k.cache")).unwrap(), before, "the file is byte for byte the same");
+        let stored = f.store.get_quiet(&key).unwrap();
+        assert_eq!((stored.hits, stored.last_accessed), (0, t(0)));
+    }
+
+    /// BoxLang adds the file to the metadata of what it writes (case 21 and the probe on 1.20).
+    #[test]
+    fn a_write_puts_the_file_in_the_metadata() {
+        let dir = std::env::temp_dir().join(format!("matchbox-fs-meta-{}", std::process::id()));
+        let settings = StoreSettings { evict_count: 1, policy: Ok(EvictionPolicy::Lru), reset_timeout_on_access: false };
+        let mut store = FileSystemStore::<PortableValue>::new(settings, dir.to_str()).unwrap();
+        let empty = || PortableValue::Struct { ordered: false, case_sensitive: false, entries: Vec::new() };
+        let mut entry = CacheEntry::new("c", "K", PortableValue::Int(1), empty(), 3600, 0, t(0)).unwrap();
+        store.set(CacheKey::new("K"), &mut entry).unwrap();
+        let file = dir.join("k.cache").to_string_lossy().into_owned();
+        let PortableValue::Struct { entries, .. } = &entry.metadata else { panic!("metadata is a struct") };
+        assert_eq!(entries, &[("path".to_string(), PortableValue::Str(file.clone()))], "the caller's entry has it too");
+        let stored = store.get_quiet(&CacheKey::new("k")).unwrap();
+        assert_eq!(stored.metadata, entry.metadata, "and so does the file");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

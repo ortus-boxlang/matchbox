@@ -147,6 +147,13 @@ impl Persist for Held {
     fn decode(bytes: &[u8]) -> Result<Self, String> {
         PortableValue::decode(bytes).map(Held::Copy)
     }
+
+    fn with_path(self, path: &str) -> Self {
+        match self {
+            Held::Copy(value) => Held::Copy(value.with_path(path)),
+            reference => reference,
+        }
+    }
 }
 
 /// Reference mode: the cache keeps a rooted handle to the very object that was stored.

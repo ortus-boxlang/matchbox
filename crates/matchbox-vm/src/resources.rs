@@ -12,6 +12,10 @@
 //! spelling the file has (`Catalog/Apps.json` is found as `catalog/apps.json`). Two files, or two
 //! folders, whose paths differ only by case are an error, like two folders holding the same path.
 //!
+//! A folder on disk is read the way `directoryList( folder, true )` reads it in BoxLang: a symbolic link to a
+//! file is that file, and a symbolic link to a folder is not walked into (BoxLang's default `followLinks = false`),
+//! so a link can neither pull in files from outside the folder nor loop. See [`walk`].
+//!
 //! Folders are not stored: they are the directories implied by the paths (`catalog` exists because
 //! `catalog/apps.json` does), so an empty folder on disk is not a resource. Everything is read
 //! through one [`Index`] of those paths, built from the folders on disk or from the packed files,
@@ -173,7 +177,7 @@ impl Index {
         let mut items = Vec::new();
         for folder in folders.iter().filter(|f| f.is_dir()) {
             let mut found = Vec::new();
-            walk(folder, folder, &mut Vec::new(), &mut found)?;
+            walk(folder, folder, &mut found)?;
             for (rel, file) in found {
                 let metadata = std::fs::metadata(&file).map_err(|e| format!("Cannot read resource {}: {e}", file.display()))?;
                 items.push(Item { rel, size: metadata.len(), modified: metadata.modified().ok(), source: Some(file), folder: Some(folder.clone()) });
@@ -257,7 +261,7 @@ fn clear_modules() {
 /// Returns an error when a file cannot be listed or read, or when two paths differ only by case.
 pub fn collect_folder(folder: &Path) -> Result<Resources, String> {
     let mut found = Vec::new();
-    walk(folder, folder, &mut Vec::new(), &mut found)?;
+    walk(folder, folder, &mut found)?;
     let mut files = BTreeMap::new();
     for (rel, file) in found {
         let bytes = std::fs::read(&file).map_err(|e| format!("Cannot read resource {}: {e}", file.display()))?;
@@ -363,14 +367,18 @@ pub fn collect() -> Result<Resources, String> {
     Ok(Resources { files })
 }
 
-/// Adds the files under `dir` to `out`, following symbolic links to files and folders. A link that leads back into
-/// a folder being walked (`ancestors` holds their real paths) is skipped, so a loop ends.
-fn walk(root: &Path, dir: &Path, ancestors: &mut Vec<PathBuf>, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
-    let real = dir.canonicalize().map_err(|e| format!("Cannot list {}: {e}", dir.display()))?;
-    if ancestors.contains(&real) {
-        return Ok(());
-    }
-    ancestors.push(real);
+/// Adds the files under `dir` to `out`, finding what `directoryList( dir, true )` lists as a file in BoxLang
+/// (its default `followLinks = false`).
+///
+/// - A real folder is walked.
+/// - A symbolic link to a file counts as that file, wherever the file is, with the size and time of its target.
+/// - A symbolic link to a folder is not walked into. BoxLang lists the link itself as an empty folder; a resource
+///   folder is only ever implied by the files under it, so the link is simply not there. That keeps a link to a
+///   folder outside `root`, or back up to a folder being walked, from adding files or looping.
+/// - A link to nothing is not a file and is left out.
+///
+/// `root` itself may be a symbolic link: the folder a link names is always resolved, as in BoxLang.
+fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("Cannot list {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
@@ -378,15 +386,16 @@ fn walk(root: &Path, dir: &Path, ancestors: &mut Vec<PathBuf>, out: &mut Vec<(St
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();
-        if path.is_dir() {
-            walk(root, &path, ancestors, out)?;
-        } else if path.is_file() {
+        // `file_type` does not follow a link, so a linked folder is neither walked nor taken for a file.
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            walk(root, &path, out)?;
+        } else if kind.is_file() || (kind.is_symlink() && path.is_file()) {
             let rel = path.strip_prefix(root).unwrap_or(&path);
             let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
             out.push((rel, path));
         }
     }
-    ancestors.pop();
     Ok(())
 }
 

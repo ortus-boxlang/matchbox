@@ -70,7 +70,7 @@ fn test_include_executes_nested_relative_files() {
 
     let mut bifs = HashMap::new();
     bifs.insert(
-        "include".to_string(),
+        "__bxinclude".to_string(),
         matchbox::include_bif as BxNativeFunction,
     );
     let mut vm = VM::new_with_bifs(bifs, HashMap::new());
