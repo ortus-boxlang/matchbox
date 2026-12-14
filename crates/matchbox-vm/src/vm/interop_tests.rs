@@ -480,6 +480,7 @@ mod tests {
             constructor: BxCompiledFunction {
                 name: "init".to_string(),
                 bif: None,
+                builtin: false,
                 kind: crate::types::FunctionKind::Udf,
                 arity: 0,
                 min_arity: 0,

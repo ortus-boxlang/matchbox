@@ -17,6 +17,7 @@ fn fixture() -> VM {
         captured_receiver: None,
         captured_scopes: Vec::new(),
         bif: None,
+        builtin: false,
         chunk: Chunk::default(),
     });
     vm.fibers.push(BxFiber {

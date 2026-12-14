@@ -312,7 +312,7 @@ impl Compiler {
     /// # Errors
     /// Fails when the function body does not compile.
     fn compile_function_decl(&mut self, stmt: &Statement, is_last: bool) -> Result<()> {
-        let StatementKind::FunctionDecl { name, modifiers, params, body, .. } = &stmt.kind else {
+        let StatementKind::FunctionDecl { name, modifiers, params, body, attributes, .. } = &stmt.kind else {
             return Ok(());
         };
         if let FunctionBody::Abstract = body {
@@ -320,7 +320,9 @@ impl Compiler {
             return Ok(());
         }
         let kind = if self.is_function { FunctionKind::Nested } else { FunctionKind::Udf };
-        let func = self.compile_function(name, params, body, modifiers.clone(), kind)?;
+        let mut func = self.compile_function(name, params, body, modifiers.clone(), kind)?;
+        // The library tags its own functions (see `matchbox_compiler::BUILTIN_ATTRIBUTE`).
+        func.builtin = !self.is_function && attributes.iter().any(|attribute| attribute.name == crate::BUILTIN_ATTRIBUTE);
         let func_idx = self.chunk.add_constant(Constant::CompiledFunction(func));
         if self.is_repl && is_last {
             self.chunk.emit1(op::CONSTANT, func_idx, stmt.line as u32);
@@ -629,6 +631,7 @@ impl Compiler {
                             let func = BxCompiledFunction {
                                 name: format!("{}.{}", name, getter_name),
                                 bif: None,
+                                builtin: false,
                                 kind: FunctionKind::Udf,
                                 arity: 0,
                                 min_arity: 0,
@@ -661,6 +664,7 @@ impl Compiler {
                             let func = BxCompiledFunction {
                                 name: format!("{}.{}", name, setter_name),
                                 bif: None,
+                                builtin: false,
                                 kind: FunctionKind::Udf,
                                 arity: 1,
                                 min_arity: 1,
@@ -726,6 +730,7 @@ impl Compiler {
                 let constructor = BxCompiledFunction {
                     name: BxClass::constructor_name(name),
                     bif: None,
+                    builtin: false,
                     kind: FunctionKind::Udf,
                     arity: 0,
                     min_arity: 0,
@@ -3427,6 +3432,7 @@ impl Compiler {
         Ok(BxCompiledFunction {
             name: name.to_string(),
             bif: None,
+            builtin: false,
             kind,
             arity: (params.len() + 1) as u32, // +1 for the implicit `arguments` local
             min_arity,
