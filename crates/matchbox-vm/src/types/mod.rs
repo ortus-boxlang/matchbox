@@ -303,6 +303,11 @@ pub trait BxVM {
     fn native_future_new(&mut self) -> NativeFutureHandle;
     fn future_on_error(&mut self, id: usize, handler: BxValue);
     fn future_on_success(&mut self, _id: usize, _handler: BxValue) {}
+    /// Creates a future settled by the scheduler once `inputs` finish: all of them in order
+    /// (`any` false) or the first one (`any` true).
+    fn future_combine(&mut self, _inputs: Vec<BxValue>, _any: bool) -> Result<BxValue, String> {
+        Err("Combining futures is not supported by this VM".to_string())
+    }
     fn future_status(&self, _future: BxValue) -> Option<FutureStatus> {
         None
     }

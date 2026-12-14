@@ -393,14 +393,34 @@ result = future.get()
 println(result)   // done
 ```
 
-Chain `.onError()` for async error handling:
+Chain `.onError()` (or `.exceptionally()`) for async error handling. The handler receives the exception, and what it returns becomes the value of the future:
 
 ```boxlang
 future = runAsync(() => {
-    throw "async error"
+    throw( type = "AsyncException", message = "async error" )
 })
-.onError((e) => println("Caught async error: " & e))
+.onError((e) => "Caught async error: " & e.message)
+
+println(future.get())   // Caught async error: async error
 ```
+
+Use `asyncAll()` to run several futures or functions together and `asyncAny()` to take the first result:
+
+```boxlang
+all = asyncAll([
+    () => { sleep(100); return "a" },
+    () => { sleep(50); return "b" }
+]).get()                       // ["a", "b"], in input order
+
+first = asyncAny([
+    () => { sleep(100); return "slow" },
+    () => { sleep(50); return "fast" }
+]).get()                       // "fast"
+```
+
+Both take an array of futures (from `futureNew()` or `runAsync()`) and functions, and an optional executor name that must exist. They return a future at once; `get()` waits. If an input fails, `asyncAll()` fails with that error and `asyncAny()` fails when the first input to finish failed. An empty array gives `[]` (`asyncAll`) or `null` (`asyncAny`). A value that is not a future or a function raises `Invalid future type: <type>. Expected BoxFuture, CompletableFuture, or Function`.
+
+Future methods: `get()`, `getOrDefault()`, `joinOrDefault()`, `isDone()`, `isCancelled()`, `isCompletedExceptionally()`, `completeExceptionally()`, `completeOnTimeout()`, `orTimeout()`, `then()` / `thenApply()`, `onError()` / `exceptionally()` and `getAsAttempt()`. A handler added to a future that has already finished runs at once.
 
 ---
 
@@ -591,6 +611,9 @@ MatchBox includes a small standard library of BIFs compiled into every program. 
 | `max(a, b)` | Maximum of two numbers |
 | `sleep(ms)` | Pause for `ms` milliseconds |
 | `runAsync(fn)` | Run function on the fiber scheduler |
+| `futureNew(value)` | A future completed with a value, or started from a function |
+| `asyncAll(futures, executor)` | Future of the results of all futures or functions, in order |
+| `asyncAny(futures, executor)` | Future of the first result of the futures or functions |
 | `systemExecute(name, arguments, timeout, terminateOnTimeout, directory, output, error, inheritEnvironment, environment, inheritIO, input)` | Execute a native process with BoxLang-compatible output, timeout, directory, environment, terminal inheritance, and optional stdin content (native hosts only) |
 | `systemOutput(obj, addNewLine, doErrorStream)` | Write to the process output or error stream |
 | `cliReadPassword(prompt)` | Read terminal input with echo disabled (`bif-cli`, native terminals only) |

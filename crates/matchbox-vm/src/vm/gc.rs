@@ -1,6 +1,6 @@
 use crate::types::{
     BxClass, BxCompiledFunction, BxFuture, BxInstance, BxInterface, BxNativeFunction,
-    BxNativeObject, BxRange, BxStruct, BxValue, box_string::BoxString,
+    BxNativeObject, BxRange, BxStruct, BxValue, FutureStatus, box_string::BoxString,
 };
 use chrono::{DateTime, Utc};
 use std::cell::RefCell;
@@ -450,7 +450,13 @@ impl Heap {
             }
             GcObject::Future(f) => {
                 self.add_to_worklist(&f.value, worklist);
+                if let FutureStatus::Failed(error) = &f.status {
+                    self.add_to_worklist(error, worklist);
+                }
                 if let Some(h) = &f.error_handler {
+                    self.add_to_worklist(h, worklist);
+                }
+                if let Some(h) = &f.success_handler {
                     self.add_to_worklist(h, worklist);
                 }
             }
@@ -509,7 +515,13 @@ impl Heap {
             }
             GcObject::Future(f) => {
                 self.add_to_worklist_young(&f.value, worklist);
+                if let FutureStatus::Failed(error) = &f.status {
+                    self.add_to_worklist_young(error, worklist);
+                }
                 if let Some(h) = &f.error_handler {
+                    self.add_to_worklist_young(h, worklist);
+                }
+                if let Some(h) = &f.success_handler {
                     self.add_to_worklist_young(h, worklist);
                 }
             }
