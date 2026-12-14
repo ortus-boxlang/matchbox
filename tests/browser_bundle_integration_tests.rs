@@ -1570,7 +1570,7 @@ function getThrownException() {
     try {
         throw("Boom");
     } catch (e) {
-        return e.name & "|" & e.type & "|" & e.message;
+        return e.type & "|" & e.message;
     }
 }
 "#;
@@ -1597,7 +1597,7 @@ try {
   await ready;
 
   const result = await getThrownException();
-  if (result !== "CustomException|CustomException|Boom") {
+  if (result !== "Custom|Boom") {
     report(`fail-${result}`);
     throw new Error(result);
   }

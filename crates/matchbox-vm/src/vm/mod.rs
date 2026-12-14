@@ -8829,10 +8829,16 @@ impl VM {
         }
     }
 
+    /// Turns a thrown value into an exception object: an exception passes through, `throw( object = e )` throws
+    /// `e` itself, and anything else becomes a `Custom` exception whose message is the value.
     fn normalize_thrown_value(&mut self, val: BxValue, stack_trace: &str) -> BxValue {
         if self.is_exception_object(val) {
             if let Some(id) = val.as_gc_id() {
                 if let GcObject::Struct(_) = self.heap.get(id) {
+                    let wrapped = self.struct_get(id, "object");
+                    if !wrapped.is_null() && self.is_exception_object(wrapped) {
+                        return self.normalize_thrown_value(wrapped, stack_trace);
+                    }
                     let stack_trace_id = self.string_new(stack_trace.to_string());
                     self.struct_set(id, "stackTrace", BxValue::new_ptr(stack_trace_id));
                 }
@@ -8841,7 +8847,7 @@ impl VM {
         }
 
         self.exception_from_message(
-            "CustomException",
+            "Custom",
             self.to_string(val),
             Some(stack_trace.to_string()),
         )

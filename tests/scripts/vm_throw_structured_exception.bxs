@@ -21,11 +21,7 @@ try {
     throw("Boom");
     throw "expected throw() to stop execution";
 } catch (e) {
-    if (e.name != "CustomException") {
-        throw "unexpected exception name: " & e.name;
-    }
-
-    if (e.type != "CustomException") {
+    if (e.type != "Custom") {
         throw "unexpected exception type: " & e.type;
     }
 
