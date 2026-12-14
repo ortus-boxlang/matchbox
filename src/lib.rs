@@ -2145,6 +2145,7 @@ fn process_file_with_args(
                     is_flash,
                     orig_chip,
                     esp32_web,
+                    packed_templates,
                 );
             }
 
@@ -2635,6 +2636,9 @@ fn lock_fusion_target_dir(dir: &Path) -> Result<fs::File> {
     Ok(lock)
 }
 
+/// Builds a Native Fusion program: a Cargo project made of the entry folder's `native/` Rust code and the compiled
+/// script. For `--target native` the script travels as the same packed `Application` a plain native binary carries
+/// (`templates` are its packed templates, served by `matchbox_vm::templates::include_bif`).
 fn produce_fusion_artifact(
     chunk: &Chunk,
     source_path: &Path,
@@ -2647,6 +2651,7 @@ fn produce_fusion_artifact(
     is_flash: bool,
     chip: Option<&str>,
     esp32_web: bool,
+    templates: matchbox_vm::templates::Templates,
 ) -> Result<()> {
     println!(
         "Native Fusion detected! Target: {}. Building hybrid artifact...",
@@ -2983,22 +2988,26 @@ use std::collections::HashMap;
             &registration_calls,
             &bytecode,
         ));
-    } else if target == "native" && !modules.is_empty() {
+    } else if target == "native" {
+        // A native fusion program is packed like any native binary (modules, resources, mappings, the
+        // scheduler's code and the templates), and `include` serves the packed templates.
         #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
         {
+            let prepared = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, matchbox_vm::bundle::TARGET)? };
             let application = matchbox_vm::bundle::Application {
-                chunk: chunk.clone(), modules: module_programs::prepare(modules, matchbox_vm::bundle::TARGET)?,
+                chunk: chunk.clone(), modules: prepared,
                 resources: matchbox_vm::resources::collect().map_err(|e| anyhow::anyhow!(e))?,
                 mappings: runtime_mappings(),
                 modules_home: None,
                 scheduler: Some(scheduler_boot_chunk()?),
-                templates: Default::default(),
+                templates,
             };
             let bytes = application.append_to(&[])?;
             code.push_str(&format!(r#"
 fn run_interpreted() -> anyhow::Result<()> {{
     let mut bifs = HashMap::new();
     let mut classes = HashMap::new();
+    bifs.insert("include".to_string(), matchbox_vm::templates::include_bif as BxNativeFunction);
 {registration_calls}
     let bytes = vec!{bytes:?};
     let application = matchbox_vm::bundle::Application::from_executable(&bytes)?;
