@@ -1,0 +1,5 @@
+try { throw "plain"; } catch ( any e ) { println( "statement|" & e.type & "|" & e.message ); }
+try { throw( "Boom" ); } catch ( any e ) { println( "call|" & e.type & "|" & e.message ); }
+try {
+	try { throw "inner"; } catch ( any e ) { throw( object = e ); }
+} catch ( any e2 ) { println( "rethrow|" & e2.type & "|" & e2.message ); }
