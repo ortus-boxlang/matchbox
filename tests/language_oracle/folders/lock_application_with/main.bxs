@@ -1,0 +1,35 @@
+// With an Application.bx next to the script, the CLI has an application scope and lock scope="application" takes its lock.
+log = [];
+function worker( label, hold ) {
+    lock scope="application" type="exclusive" timeout=5 {
+        log.append( label & " in" );
+        sleep( hold );
+        log.append( label & " out" );
+    }
+}
+lock scope="application" type="exclusive" timeout="2" { println( "locked application" ); }
+println( "scope lock name is set: " & ( len( application.getLockName() ) > 0 ) );
+
+// Two locks on the application scope serialize.
+f1 = runAsync( () => worker( "A", 400 ) );
+sleep( 100 );
+f2 = runAsync( () => worker( "B", 10 ) );
+f1.get(); f2.get();
+println( "same scope: " & log.toList( "," ) );
+
+// A named lock spelled scope_lock_ + getLockName() is the same lock as the scope lock.
+log = [];
+lockName = "scope_lock_" & application.getLockName();
+f1 = runAsync( () => worker( "A", 400 ) );
+sleep( 100 );
+f2 = runAsync( () => { lock name=lockName timeout=1 throwOnTimeout=false { log.append( "named in" ); } } );
+f1.get(); f2.get();
+println( "scope versus its name: " & log.toList( "," ) );
+
+// The application lock does not block the request scope.
+log = [];
+f1 = runAsync( () => worker( "A", 400 ) );
+sleep( 100 );
+f2 = runAsync( () => { lock scope="request" timeout=5 { log.append( "request in" ); } } );
+f1.get(); f2.get();
+println( "different scope: " & log.toList( "," ) );

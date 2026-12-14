@@ -293,6 +293,8 @@ fn new_vm() -> VM {
 fn external_bifs() -> std::collections::HashMap<String, matchbox_vm::types::BxNativeFunction> {
     let mut bifs = std::collections::HashMap::new();
     bifs.insert("__bxinclude".to_string(), matchbox_vm::templates::include_bif as matchbox_vm::types::BxNativeFunction);
+    // a scheduled task that runs a template (`__bxScheduleFetcher`) includes it through the same packed store
+    bifs.insert("__bxIncludeTemplate".to_string(), matchbox_vm::templates::include_template_bif as matchbox_vm::types::BxNativeFunction);
     bifs
 }
 
