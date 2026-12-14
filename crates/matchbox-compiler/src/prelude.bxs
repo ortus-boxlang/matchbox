@@ -1575,8 +1575,8 @@ function __bxClusterDelay(info) {
 /**
  * Reads a cluster record from the coordination cache, null when there is none. Every read of a cluster
  * record goes through here and is quiet: the record belongs to the node that wrote it, and a plain `get`
- * on a file store writes the access counters back, which can bring a record its owner just withdrew
- * back to life and overwrite a fresher heartbeat with a stale copy.
+ * counts a hit or a miss in the cache's statistics and removes a record that has expired, which is for
+ * its owner and the reaper to do, not a peer that only reads.
  */
 function __bxClusterRead(store, key) {
     var found = store.getQuiet(key);
