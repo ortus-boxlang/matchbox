@@ -1,0 +1,24 @@
+--- FileSystemStore
+metadata keys = [path]
+metadata path = /plain/key one.cache
+hits at start = 0
+hits after two gets = 0
+hits after three gets = 0
+seconds from created to last accessed = 0
+store report hits = 0
+stats count every read = 4 hits, 0 misses
+the file is not rewritten by reads = true
+hits after a write = 0
+idle entry read in time is still there = false
+lifetime restarted by a read = false
+--- ConcurrentStore
+metadata keys = []
+hits at start = 0
+hits after two gets = 2
+hits after three gets = 3
+seconds from created to last accessed = 1
+store report hits = 3
+stats count every read = 4 hits, 0 misses
+hits after a write = 0
+idle entry read in time is still there = true
+lifetime restarted by a read = true

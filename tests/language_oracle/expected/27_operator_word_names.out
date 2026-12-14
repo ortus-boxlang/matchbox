@@ -1,0 +1,12 @@
+and:1
+or:2
+eq:3
+is:4
+contains:5
+gt:6
+true false true true true
+static variable: 6
+static argument: 8
+static local: local!
+a variable
+include( ... ) is a function call that fails

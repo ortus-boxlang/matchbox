@@ -1,4 +1,4 @@
-// FileSystemStore: file names, lower-cased keys, copies, persisted access counters and what clearAll removes.
+// FileSystemStore: file names, lower-cased keys, copies, access counters that are not written back (see 33) and what clearAll removes.
 function p( label, value ) { println( label & " = " & value ); }
 function ts( a ) { return "[" & a.toList( ", " ) & "]"; }
 svc = cacheService();
@@ -16,7 +16,7 @@ got = c.get( "key one" ).get();
 got.a = 99;
 p( "value is a copy", c.get( "key one" ).get().a );
 p( "entry keeps its own spelling", c.getCachedObjectMetadata( "key one" ).key );
-p( "hits are persisted", c.getCachedObjectMetadata( "key one" ).hits );
+p( "hits stay 0 because a read writes nothing", c.getCachedObjectMetadata( "key one" ).hits );
 p( "size", c.getSize() );
 p( "lookup", c.lookup( "WEIRD/KEY:NAME?" ) );
 p( "clear", c.clear( "100%" ) );
