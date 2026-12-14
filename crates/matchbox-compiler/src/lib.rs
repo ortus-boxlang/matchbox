@@ -91,6 +91,17 @@ pub fn compile_with_treeshaking(
         }
     };
 
+    // Tag the built-ins written in BoxLang, so the VM announces them as BIFs like BoxLang's Java ones.
+    let final_prelude_stmts: Vec<Statement> = final_prelude_stmts
+        .into_iter()
+        .map(|mut stmt| {
+            if let StatementKind::FunctionDecl { attributes, .. } = &mut stmt.kind {
+                attributes.push(crate::ast::Attribute { name: BUILTIN_ATTRIBUTE.into(), args: Vec::new() });
+            }
+            stmt
+        })
+        .collect();
+
     // Tell the VM which functions are the built-ins written in BoxLang, so `getFunctionList()` can list them and
     // leave the program's own functions out.
     let builtin_names = lists_functions.then(|| builtin_function_names_statement(&final_prelude_stmts));
@@ -111,6 +122,9 @@ pub fn compile_with_treeshaking(
     chunk.reconstruct_functions();
     Ok(chunk)
 }
+
+/// The attribute the compiler puts on every function of the prelude, so that the function it compiles is a built-in.
+pub(crate) const BUILTIN_ATTRIBUTE: &str = "matchbox-builtin";
 
 /// `__mb_prelude_functions = [ "name", ... ];`: the names of the built-in functions written in BoxLang that the
 /// program carries. Only a program that mentions `getFunctionList` has it.

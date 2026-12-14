@@ -891,6 +891,9 @@ pub struct BxCompiledFunction {
     /// Runtime registration context, never part of compiled bytecode or the plugin ABI.
     #[serde(skip)]
     pub bif: Option<(String, bool)>,
+    /// True for a function of the built-in library that MatchBox writes in BoxLang (the prelude). It is announced
+    /// as a BIF, and the calls it makes inside are not announced, as in BoxLang where a BIF is Java.
+    pub builtin: bool,
     pub modifiers: FunctionModifiers,
     /// Captured `this` for class closures and bound method references.
     #[serde(skip)]

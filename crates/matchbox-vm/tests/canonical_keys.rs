@@ -72,7 +72,7 @@ fn repeated_local_bindings_and_member_writes_do_not_allocate_operand_strings() {
             body.emit0(op::RETURN, 1);
             let function = BxCompiledFunction {
                 name: "keyOperands".into(), kind: FunctionKind::Udf,
-                arity: 1, min_arity: 0, params: Vec::new(), bif: None,
+                arity: 1, min_arity: 0, params: Vec::new(), bif: None, builtin: false,
                 modifiers: Default::default(), captured_receiver: None,
                 captured_scopes: Vec::new(), chunk: body,
             };
@@ -110,7 +110,7 @@ fn local_operand_folding_preserves_presentation_through_gc() {
         body.emit1(op::GET_PRIVATE, local, 1); body.emit0(op::RETURN, 1);
         let function = BxCompiledFunction {
             name: "localSpelling".into(), kind: FunctionKind::Udf,
-            arity: 1, min_arity: 0, params: Vec::new(), bif: None,
+            arity: 1, min_arity: 0, params: Vec::new(), bif: None, builtin: false,
             modifiers: Default::default(), captured_receiver: None,
             captured_scopes: Vec::new(), chunk: body,
         };
@@ -383,6 +383,7 @@ fn warmed_members_do_not_renormalize_operand_names() {
             min_arity: 1,
             params: vec!["record".into()],
             bif: None,
+            builtin: false,
             modifiers: Default::default(),
             captured_receiver: None,
             captured_scopes: Vec::new(),
@@ -433,6 +434,7 @@ fn repeated_parameter_writes_do_not_allocate_binding_names() {
             min_arity: 1,
             params: vec!["VaLuE".into()],
             bif: None,
+            builtin: false,
             modifiers: Default::default(),
             captured_receiver: None,
             captured_scopes: Vec::new(),
@@ -481,6 +483,7 @@ fn numeric_parameter_bindings_keep_the_incoming_spelling() {
                 min_arity: 1,
                 params: vec![spelling.into()],
                 bif: None,
+                builtin: false,
                 modifiers: Default::default(),
                 captured_receiver: None,
                 captured_scopes: Vec::new(),
@@ -561,6 +564,7 @@ fn warmed_function_calls_do_not_reallocate_instruction_sized_buffers() {
             min_arity: 0,
             params: Vec::new(),
             bif: None,
+            builtin: false,
             modifiers: Default::default(),
             captured_receiver: None,
             captured_scopes: Vec::new(),
@@ -646,6 +650,7 @@ fn copied_function_metadata_does_not_reuse_another_vms_global_indices() {
         min_arity: 0,
         params: Vec::new(),
         bif: None,
+        builtin: false,
         modifiers: Default::default(),
         captured_receiver: None,
         captured_scopes: Vec::new(),

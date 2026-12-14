@@ -640,6 +640,8 @@ pub struct VM {
     #[cfg(not(target_arch = "wasm32"))]
     query_loops: Vec<QueryLoop>,
     function_events: HashMap<usize, BxValue>,
+    /// When each function that is announced was entered, by its context, for the `elapsedNanos` of BIF events.
+    function_event_started: HashMap<usize, std::time::Instant>,
     automatic_event_depth: usize,
     /// The BoxLang name of each native BIF, found by its function, for the BIF events.
     bif_names: HashMap<usize, Rc<str>>,
@@ -2743,6 +2745,7 @@ impl VM {
             captured_scopes: Vec::new(),
             chunk: chunk_for_func,
             bif: None,
+            builtin: false,
         });
 
         let future = self.spawn(
@@ -3300,6 +3303,7 @@ impl VM {
             #[cfg(not(target_arch = "wasm32"))]
             query_loops: Vec::new(),
             function_events: HashMap::new(),
+            function_event_started: HashMap::new(),
             automatic_event_depth: 0,
             bif_names: HashMap::new(),
             thread_futures: HashSet::new(),
@@ -4286,6 +4290,7 @@ impl VM {
             captured_receiver: None,
             captured_scopes: Vec::new(),
             bif: None,
+            builtin: false,
             chunk: chunk_for_func,
         });
 
@@ -4345,6 +4350,7 @@ impl VM {
     ) -> Result<BxValue> {
         let function = Rc::new(BxCompiledFunction {
             bif: None,
+            builtin: false,
             name: "script".to_string(),
             kind: crate::types::FunctionKind::Udf,
             arity: 0,
@@ -4515,6 +4521,7 @@ impl VM {
         let chunk_rc = Rc::new(RefCell::new(chunk));
         let function = Rc::new(BxCompiledFunction {
             bif: None,
+            builtin: false,
             name: "script".to_string(),
             kind: crate::types::FunctionKind::Udf,
             arity: 0,

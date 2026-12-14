@@ -29,6 +29,10 @@ Recorded in `expected/` and ported as is.
   `postBIFInvocation`), with `arguments` holding `message`, `type`, `detail`, `errorcode`, `extendedinfo` and `object`.
   The statement `throw "x"` is not announced. MatchBox's parser wraps the arguments of the call form in
   `__bxThrowCall( ... )`, which announces and hands the fields to the `throw` statement.
+- A built-in written in BoxLang (the prelude, for example `arrayToList`) is announced as a BIF too, with
+  `onBIFInvocation` and `postBIFInvocation`, and a listener may replace `result`. The compiler tags every prelude
+  function (`BxCompiledFunction.builtin`). What a built-in calls inside is not announced, and the prelude's internal
+  `__bx...` helpers are not announced at all.
 - `boxRegisterInterceptor` does **not** call `configure()` and injects nothing. `newAndRegister`, used for module
   interceptors, does. The oracle cannot reach it, the module tests do.
 

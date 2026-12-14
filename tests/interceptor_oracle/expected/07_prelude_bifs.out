@@ -1,0 +1,6 @@
+arrayToList = onBIFInvocation:arraytolist[arguments,bif,context,name] postBIFInvocation:arraytolist[arguments,bif,context,elapsedNanos,name,result] => 
+arraySum = onBIFInvocation:arraysum[arguments,bif,context,name] postBIFInvocation:arraysum[arguments,bif,context,elapsedNanos,name,result] => 
+arrayFirst = onBIFInvocation:arrayfirst[arguments,bif,context,name] postBIFInvocation:arrayfirst[arguments,bif,context,elapsedNanos,name,result] => 
+arraySlice = onBIFInvocation:arrayslice[arguments,bif,context,name] postBIFInvocation:arrayslice[arguments,bif,context,elapsedNanos,name,result] => 
+result seen = 9
+result replaced = changed

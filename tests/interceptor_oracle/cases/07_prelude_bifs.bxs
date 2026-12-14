@@ -1,0 +1,39 @@
+// MatchBox writes some built in functions in BoxLang. They are still BIFs: the BIF events see them, with the data BoxLang gives.
+function p( label, value ) { println( label & " = " & value ); }
+fired = [];
+state = { on : false, busy : false };
+function listen( name ) {
+	boxRegisterInterceptor( ( data ) => {
+		if ( state.on && !state.busy ) {
+			state.busy = true;
+			fired.append( name & ":" & data.name.lcase() & "[" & data.keyList().listSort( "text" ) & "]" );
+			state.busy = false;
+		}
+	}, name );
+}
+for ( point in "onBIFInvocation,postBIFInvocation,onBIFException".listToArray() ) { listen( point ); }
+function act( label, fn ) {
+	fired.clear();
+	state.on = true;
+	var caught = "";
+	try { fn(); } catch ( any e ) { caught = "error"; }
+	state.on = false;
+	p( label, fired.toList( " " ) & " => " & caught );
+}
+act( "arrayToList", () => arrayToList( [ 1, 2 ] ) );
+act( "arraySum", () => arraySum( [ 1, 2 ] ) );
+act( "arrayFirst", () => arrayFirst( [ 1, 2 ] ) );
+act( "arraySlice", () => arraySlice( [ 1, 2, 3 ], 2 ) );
+// the result seen by postBIFInvocation, and replaced by a listener. The flag keeps the listener's own BIF calls out.
+seen = [];
+boxRegisterInterceptor( ( data ) => {
+	if ( !state.busy ) {
+		state.busy = true;
+		if ( data.name.lcase() == "arraysum" ) { seen.append( data.result ); }
+		if ( data.name.lcase() == "arrayfirst" ) { data.result = "changed"; }
+		state.busy = false;
+	}
+}, "postBIFInvocation" );
+x = arraySum( [ 4, 5 ] );
+p( "result seen", seen.toList() );
+p( "result replaced", arrayFirst( [ 1 ] ) );
