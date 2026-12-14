@@ -653,9 +653,6 @@ pub struct VM {
 #[cfg(all(target_arch = "wasm32", feature = "js"))]
 const JS_INTEROP_MAX_DEPTH: usize = 32;
 
-/// A `for ( row in query )` loop that is running. While it runs the query's current row follows the
-/// loop; when it is left, by running out, `break`, `return` or an exception, the row it found is put back.
-#[cfg(not(target_arch = "wasm32"))]
 /// How a [`Combinator`] settles its future from its inputs.
 #[derive(Clone, Copy, PartialEq)]
 enum CombineMode {
@@ -677,6 +674,9 @@ struct Combinator {
     handler: Option<BxValue>,
 }
 
+/// A `for ( row in query )` loop that is running. While it runs the query's current row follows the
+/// loop; when it is left, by running out, `break`, `return` or an exception, the row it found is put back.
+#[cfg(not(target_arch = "wasm32"))]
 struct QueryLoop {
     /// Fiber the loop runs on.
     fiber: usize,
