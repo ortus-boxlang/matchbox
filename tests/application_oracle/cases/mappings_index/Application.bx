@@ -1,0 +1,6 @@
+class {
+	this.name = "mapindex";
+	this.mappings[ "/sp" ] = getDirectoryFromPath( getCurrentTemplatePath() );
+	this.mappings[ "/lib" ] = { path = "libx" };
+	this.mappings[ "/plain" ] = "libx";
+}

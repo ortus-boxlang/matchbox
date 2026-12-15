@@ -19,6 +19,7 @@ macro_rules! params {
     (@default $variant:ident($value:expr)) => { $crate::types::ParamDefault::$variant($value) };
 }
 
+mod application;
 mod ast_visit;
 use crate::types::{NativeBif, BxNativeObject, BxVM, BxValue, Tracer};
 use chrono::{
@@ -240,6 +241,8 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("trace".to_string(), NativeBif { func: system::trace, params: params!["text", "category" = Str(""), "type" = Str("Information"), "extrainfo" = Str(""), "abort" = Bool(false)] });
     bifs.insert("__bxlogwrite".to_string(), NativeBif::positional(system::log_write));
     bifs.insert("__bxlogapplication".to_string(), NativeBif::positional(system::log_application));
+    bifs.insert("__bxapplicationsettings".to_string(), NativeBif::positional(application::settings));
+    bifs.insert("getapplicationmetadata".to_string(), NativeBif { func: application::metadata, params: params![] });
     bifs.insert("getfunctioncalledname".to_string(), NativeBif { func: system::get_function_called_name, params: params![] });
     bifs.insert("getboxcontext".to_string(), NativeBif { func: system::get_box_context, params: params![] });
     bifs.insert("runthreadincontext".to_string(), NativeBif { func: system::run_thread_in_context, params: params!["applicationname", "sessionid", "context", "callback"] });
@@ -5310,9 +5313,12 @@ pub fn application_datasources_end(vm: &mut dyn BxVM, datasources: Option<BxValu
     }
 }
 
-/// `__bxDatasourceApplicationStart( datasources )`, called by the application wrapper of a program.
+/// `__bxDatasourceApplicationStart( datasources, datasource )`, called by the application wrapper of a program.
+/// `datasource` is the optional `this.datasource` setting: the default datasource.
 fn application_datasources_start_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     application_datasources_start(vm, args.first().copied())?;
+    #[cfg(feature = "bif-datasource")]
+    datasource::application_default_datasource(vm, args.get(1).copied())?;
     Ok(BxValue::new_null())
 }
 
@@ -5334,5 +5340,7 @@ fn application_queries_start_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<
 /// `__bxDatasourceApplicationEnd( datasources )`.
 fn application_datasources_end_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     application_datasources_end(vm, args.first().copied())?;
+    #[cfg(feature = "bif-datasource")]
+    datasource::application_default_datasource_end(vm, args.get(1).copied());
     Ok(BxValue::new_null())
 }

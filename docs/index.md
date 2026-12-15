@@ -36,6 +36,7 @@ Welcome to the MatchBox documentation. MatchBox is a native Rust implementation 
 
 | | |
 | :--- | :--- |
+| [Application.bx](application-bx.md) | Settings, mappings, class paths, datasources and the lifecycle of a script run. |
 | [HTTP Requests](http.md) | Native HTTP requests, deadlines, proxy bypass, IPv4-only probes, and downloads. |
 | [HTML Encoding](html-encoding.md) | `encodeForHTML()` and `htmlEditFormat()` for showing untrusted text safely in HTML. |
 | [Differences from BoxLang (JVM)](differences-from-boxlang.md) | What is and isn't supported compared to the main BoxLang runtime. |

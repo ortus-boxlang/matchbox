@@ -9,7 +9,10 @@ use matchbox_compiler::{
     mappings::{self, Mapping},
     parser,
 };
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// True when both paths name the same file (relative or absolute spellings of one path included).
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -35,9 +38,13 @@ pub fn collect(source_path: &Path) -> Result<Vec<Mapping>> {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| cwd.clone());
     let application = dir.join("Application.bx");
+    let mut class_paths = Vec::new();
     if application.is_file() && !same_file(&application, source_path) {
-        all.extend(from_application(&application)?);
+        let declared = from_application(&application)?;
+        all.extend(declared.mappings);
+        class_paths = declared.class_paths;
     }
+    mappings::set_class_paths(class_paths);
     Ok(all)
 }
 
@@ -71,14 +78,25 @@ fn expand_placeholders(value: &serde_json::Value, user_dir: &str) -> serde_json:
     }
 }
 
+/// What an `Application.bx` declares for compiling: its mappings and class paths.
+#[derive(Debug, Default)]
+pub struct Declared {
+    /// `this.mappings`.
+    pub mappings: Vec<Mapping>,
+    /// `this.classPaths` then `this.customComponentPaths`, as absolute directories.
+    pub class_paths: Vec<PathBuf>,
+}
+
 /// Runs the pseudo-constructor of `Application.bx` (without `init()`, like BoxLang) and reads
-/// `this.mappings`. Relative paths resolve against the directory of the Application.bx.
-pub fn from_application(file: &Path) -> Result<Vec<Mapping>> {
+/// `this.mappings`, `this.classPaths` and `this.customComponentPaths`. Relative paths resolve against
+/// the directory of the Application.bx.
+pub fn from_application(file: &Path) -> Result<Declared> {
     let source = fs::read_to_string(file)?;
     // The pseudo-constructor runs again at run time (as in BoxLang, once per run), so do not run it a
-    // second time just to find mappings it cannot declare.
-    if !source.to_ascii_lowercase().contains("mappings") {
-        return Ok(Vec::new());
+    // second time just to find settings it cannot declare.
+    let lower = source.to_ascii_lowercase();
+    if !lower.contains("mappings") && !lower.contains("paths") {
+        return Ok(Declared::default());
     }
     let mut statements = parser::parse(&source, file.to_str())
         .map_err(|e| anyhow::anyhow!("Parse Error in {}: {e}", file.display()))?;
@@ -89,7 +107,7 @@ pub fn from_application(file: &Path) -> Result<Vec<Mapping>> {
             }
             let class_name = name.clone();
             let tail = format!(
-                "function __bxReadMappings( app ) {{ try {{ return serializeJSON( app.mappings ); }} catch ( any e ) {{ return \"{{}}\"; }} }}\n__bxMappings = __bxReadMappings( __bxAppNew( \"{class_name}\" ) );\n"
+                "__bxApplicationInstance = __bxAppNew( \"{class_name}\" );\n__bxSettings = {{}};\ntry {{ __bxSettings.mappings = __bxApplicationInstance.mappings; }} catch ( any e ) {{ }}\ntry {{ __bxSettings.classPaths = __bxApplicationInstance.classPaths; }} catch ( any e ) {{ }}\ntry {{ __bxSettings.customComponentPaths = __bxApplicationInstance.customComponentPaths; }} catch ( any e ) {{ }}\n__bxSettings = serializeJSON( __bxSettings );\n"
             );
             let mut extra = parser::parse(&tail, file.to_str())
                 .map_err(|e| anyhow::anyhow!("Parse Error: {e}"))?;
@@ -97,12 +115,12 @@ pub fn from_application(file: &Path) -> Result<Vec<Mapping>> {
             return evaluate(file, &statements, &source);
         }
     }
-    Ok(Vec::new())
+    Ok(Declared::default())
 }
 
-/// Compiles and runs the generated program that instantiates the Application class and serializes
-/// `this.mappings` to JSON, then turns that JSON into mappings relative to the Application.bx directory.
-fn evaluate(file: &Path, statements: &[ast::Statement], source: &str) -> Result<Vec<Mapping>> {
+/// Compiles and runs the generated program that instantiates the Application class and serializes its
+/// settings to JSON, then turns that JSON into mappings and class paths relative to the Application.bx directory.
+fn evaluate(file: &Path, statements: &[ast::Statement], source: &str) -> Result<Declared> {
     use matchbox_vm::types::BxVM;
     let chunk = matchbox_compiler::compile_with_treeshaking(
         file.to_str().unwrap_or("Application.bx"),
@@ -116,31 +134,36 @@ fn evaluate(file: &Path, statements: &[ast::Statement], source: &str) -> Result<
     )?;
     let mut vm = matchbox_vm::vm::VM::new_with_args(Vec::new());
     vm.interpret(chunk)
-        .with_context(|| format!("Error while reading mappings from {}", file.display()))?;
+        .with_context(|| format!("Error while reading the settings of {}", file.display()))?;
     // The program ends by storing the JSON in a top-level variable (a VM global).
-    let value = BxVM::get_global_value(&vm, "__bxMappings")
-        .or_else(|| BxVM::get_global_value(&vm, "__bxmappings"));
+    let value = BxVM::get_global_value(&vm, "__bxSettings")
+        .or_else(|| BxVM::get_global_value(&vm, "__bxsettings"));
     let Some(value) = value else {
-        return Ok(Vec::new());
+        return Ok(Declared::default());
     };
     let text = BxVM::to_string(&mut vm, value);
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
     let base = file.parent().unwrap_or(Path::new("."));
-    let mut found = Vec::new();
-    if let Some(object) = json.as_object() {
+    let mut declared = Declared::default();
+    if let Some(object) = json.get("mappings").and_then(|m| m.as_object()) {
         for (name, value) in object {
-            found.push(mappings::from_json(name, value, base).map_err(anyhow::Error::msg)?);
+            declared.mappings.push(mappings::from_json(name, value, base).map_err(anyhow::Error::msg)?);
         }
     }
-    Ok(found)
+    for key in ["classPaths", "customComponentPaths"] {
+        if let Some(paths) = json.get(key) {
+            declared.class_paths.extend(mappings::class_paths_from_json(paths, base));
+        }
+    }
+    Ok(declared)
 }
 
 /// Runs the program inside the lifecycle of the `Application.bx` next to it, like `boxlang` does for
 /// scripts and classes (docs: Application.bx, "Multi-Runtime Support"):
 ///
 /// `onApplicationStart` once (only when `this.name` is set; `false` stops the run), `onRequestStart(
-/// targetPage )` (`false` stops the run), the program, `onError( exception, "" )` for an uncaught
-/// error (`true` means handled, otherwise the error propagates), `onRequestEnd()` always, and
+/// targetPage )` (`false` stops the run), the program, `onRequestEnd()` always, then `onError( exception, "" )`
+/// for an uncaught error (`true` means handled, otherwise the error propagates), and
 /// `onApplicationEnd( application )` at the end. `onRequest` is not used for scripts. Session
 /// hooks never fire in the CLI. The class is created without calling `init()`.
 ///
@@ -184,22 +207,26 @@ pub fn wrap_with_application(
     } else {
         std::env::current_dir()?.join(source_path)
     };
+    let application_path = absolute_path(&application_file).replace('\\', "\\\\").replace('"', "\\\"");
     let target = absolute.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     let lifecycle = format!(
         r#"application = __bxScopeNew( "application" );
 __bxApp = __bxAppNew( "__BxApplication" );
-__bxAppNamed = false;
-try {{ __bxAppNamed = len( __bxApp.name ) > 0; }} catch ( any e ) {{ }}
-if ( __bxAppNamed ) {{ __bxLogApplication( __bxApp.name ); }}
+__bxAppSettings = __bxApplicationSettings( __bxApp, "{application_path}" );
+__bxAppNamed = len( __bxAppSettings.name ) > 0;
+if ( __bxAppNamed ) {{ application.applicationName = __bxAppSettings.name; __bxLogApplication( __bxApp.name ); }}
 __bxAppCaches = nullValue();
 try {{ __bxAppCaches = __bxApp.caches; }} catch ( any e ) {{ }}
 __bxAppDatasources = nullValue();
 try {{ __bxAppDatasources = __bxApp.datasources; }} catch ( any e ) {{ }}
+__bxAppDefaultDatasource = nullValue();
+try {{ __bxAppDefaultDatasource = __bxApp.datasource; }} catch ( any e ) {{ }}
 __bxAppQueryOptions = nullValue();
 try {{ __bxAppQueryOptions = __bxApp.queryOptions; }} catch ( any e ) {{ }}
 __bxAppQueryTransformers = nullValue();
 try {{ __bxAppQueryTransformers = __bxApp.queryTransformers; }} catch ( any e ) {{ }}
-if ( __bxAppNamed ) {{ __bxQueryApplicationStart( __bxAppQueryOptions, __bxAppQueryTransformers ); __bxDatasourceApplicationStart( __bxAppDatasources ); __bxCacheApplicationStart( __bxApp.name, __bxAppCaches ); }}
+if ( __bxAppNamed ) {{ __bxQueryApplicationStart( __bxAppQueryOptions, __bxAppQueryTransformers ); __bxDatasourceApplicationStart( __bxAppDatasources, __bxAppDefaultDatasource ); __bxCacheApplicationStart( __bxApp.name, __bxAppCaches ); }}
+__bxAppFailure = nullValue();
 try {{
     try {{
         __bxAppProceed = true;
@@ -208,14 +235,16 @@ try {{
             __bxBody();
         }}
     }} catch ( any __bxError ) {{
-        if ( !__bxAppHook( __bxApp, "onError", [ __bxError, "" ], false ) ) {{ rethrow; }}
+        __bxAppFailure = __bxError;
     }} finally {{
         __bxAppHook( __bxApp, "onRequestEnd", [], true );
     }}
+    // As on the JVM, `onError` hears the failure after `onRequestEnd`.
+    if ( !isNull( __bxAppFailure ) && !__bxAppHook( __bxApp, "onError", [ __bxAppFailure, "" ], false ) ) {{ throw __bxAppFailure; }}
 }} finally {{
     if ( __bxAppNamed ) {{
         try {{ __bxAppHook( __bxApp, "onApplicationEnd", [ application ], true ); }}
-        finally {{ __bxCacheApplicationEnd( __bxApp.name, __bxAppCaches ); __bxDatasourceApplicationEnd( __bxAppDatasources ); }}
+        finally {{ __bxCacheApplicationEnd( __bxApp.name, __bxAppCaches ); __bxDatasourceApplicationEnd( __bxAppDatasources, __bxAppDefaultDatasource ); }}
     }}
 }}
 "#
@@ -247,6 +276,12 @@ try {{
     all.extend(declarations);
     all.extend(generated);
     Ok(all)
+}
+
+/// `file` as an absolute path, the spelling `getApplicationMetadata().source` shows.
+fn absolute_path(file: &Path) -> String {
+    let absolute = if file.is_absolute() { file.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(file) };
+    absolute.to_string_lossy().into_owned()
 }
 
 /// Replaces the `__bxBody();` placeholder statement with the program body.

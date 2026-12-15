@@ -1,0 +1,3 @@
+main args=0
+applicationName=launcherapp
+helper=helper

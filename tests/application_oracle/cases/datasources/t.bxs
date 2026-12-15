@@ -1,0 +1,3 @@
+meta = getApplicationMetadata();
+println( "datasources=" & structKeyList( meta.datasources ) );
+println( "datasource=" & meta.datasource );

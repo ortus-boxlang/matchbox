@@ -1,0 +1,1 @@
+class { this.name = "launcherapp"; this.mappings = { "/app" = getDirectoryFromPath( getCurrentTemplatePath() ) }; }

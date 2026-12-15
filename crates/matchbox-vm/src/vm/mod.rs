@@ -2191,6 +2191,19 @@ impl BxVM for VM {
             .map_err(|e| e.to_string())
     }
 
+    fn instance_properties(&self, receiver: BxValue) -> Vec<(String, BxValue)> {
+        let Some(GcObject::Instance(instance)) = receiver.as_gc_id().and_then(|id| self.heap.get_opt(id)) else {
+            return Vec::new();
+        };
+        let shape = &self.shapes.shapes[instance.shape_id as usize];
+        shape
+            .names
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, name)| Some((self.interner.resolve(*name).to_string(), *instance.properties.get(slot)?)))
+            .collect()
+    }
+
     fn instance_variables_json(&self, receiver: BxValue) -> Result<serde_json::Value, String> {
         self.instance_variables_json(receiver)
             .map_err(|e| e.to_string())

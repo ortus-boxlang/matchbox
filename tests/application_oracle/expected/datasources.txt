@@ -1,0 +1,2 @@
+datasources=other,main
+datasource=main

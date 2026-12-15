@@ -1,0 +1,9 @@
+class {
+	this.name = "lifecycle";
+	function onApplicationStart() { println( "onApplicationStart" ); return true; }
+	function onRequestStart( target ) { println( "onRequestStart " & listLast( target, "/\" ) ); return true; }
+	function onRequest( target ) { println( "onRequest" ); include target; }
+	function onRequestEnd() { println( "onRequestEnd" ); }
+	function onError( exception, event ) { println( "onError " & exception.message ); return true; }
+	function onApplicationEnd( app ) { println( "onApplicationEnd" ); }
+}

@@ -83,7 +83,8 @@ fn on_error_that_returns_true_handles_the_error() {
     let dir = project("handled", &[("Application.bx", app), ("main.bxs", "throw( message = \"boom\" );")]);
     let (ok, out, err) = run(&dir, &["main.bxs"]);
     assert!(ok, "{err}");
-    assert_eq!(lines(&out), ["handled: boom", "request end"], "{out}");
+    // As on the JVM, `onRequestEnd` runs before `onError`.
+    assert_eq!(lines(&out), ["request end", "handled: boom"], "{out}");
 }
 
 #[test]
@@ -197,7 +198,7 @@ fn an_error_in_on_application_start_reaches_on_error_and_request_end() {
     let dir = project("start-error", &[("Application.bx", app), ("main.bxs", "println( \"script\" );")]);
     let (ok, out, err) = run(&dir, &["main.bxs"]);
     assert!(ok, "{err}");
-    assert_eq!(lines(&out), ["handled: cannot start", "request end", "app end"], "{out}");
+    assert_eq!(lines(&out), ["request end", "handled: cannot start", "app end"], "{out}");
 }
 
 #[test]
@@ -217,4 +218,22 @@ fn the_pseudo_constructor_runs_once_when_it_declares_no_mappings() {
     let (ok, out, err) = run(&dir, &["main.bxs"]);
     assert!(ok, "{err}");
     assert_eq!(out.matches("created").count(), 1, "{out}");
+}
+
+#[test]
+fn this_datasource_is_the_default_datasource_of_a_query() {
+    let app = r#"class { this.name = "ds"; this.datasource = "main"; this.datasources = { main = { driver = "sqlite", database = ":memory:" } }; }"#;
+    let script = r#"queryExecute( "create table t( a int )" ); queryExecute( "insert into t values ( 1 )" ); println( queryExecute( "select * from t" ).recordCount );"#;
+    let dir = project("default-datasource", &[("Application.bx", app), ("main.bxs", script)]);
+    let (ok, out, err) = run(&dir, &["main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(lines(&out), ["1"], "{out}");
+}
+
+#[test]
+fn an_unknown_default_datasource_fails_the_run() {
+    let app = r#"class { this.name = "ds"; this.datasource = "nowhere"; }"#;
+    let dir = project("unknown-datasource", &[("Application.bx", app), ("main.bxs", "println( 1 );")]);
+    let (ok, _, err) = run(&dir, &["main.bxs"]);
+    assert!(!ok && err.contains("nowhere"), "{err}");
 }

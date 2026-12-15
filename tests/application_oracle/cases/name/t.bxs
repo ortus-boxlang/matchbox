@@ -1,0 +1,2 @@
+println( "applicationName=" & application.applicationName );
+println( "metadata.name=" & getApplicationMetadata().name );

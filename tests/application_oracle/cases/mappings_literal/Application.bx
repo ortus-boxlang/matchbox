@@ -1,0 +1,1 @@
+class { this.name = "maplit"; this.mappings = { "/sp" = getDirectoryFromPath( getCurrentTemplatePath() ) }; }

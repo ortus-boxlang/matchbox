@@ -198,6 +198,8 @@ pub struct Compiler {
     /// Mappings (`/models` -> directory) from boxlang.json and Application.bx, set per thread by
     /// the front end. Searched after the working directory and sibling lookups.
     mappings: Vec<crate::mappings::Mapping>,
+    /// Class paths (directories) from the `Application.bx`, searched after the mappings.
+    class_paths: Vec<PathBuf>,
     /// Parent classes of classes loaded from other files, to be defined as globals before the
     /// child class is used (the VM resolves `extends` by global name).
     pending_parent_defs: Vec<(String, Constant)>,
@@ -248,6 +250,7 @@ impl Compiler {
             root_dir: source_dir.clone(),
             interface_stack: Vec::new(),
             mappings: crate::mappings::current_mappings(),
+            class_paths: crate::mappings::current_class_paths(),
             pending_parent_defs: Vec::new(),
             source_dir,
             class_has_init_map: HashMap::new(),
@@ -2132,7 +2135,7 @@ impl Compiler {
                 }
 
                 let mut class_has_init = false;
-                if resolved_path.contains('.') {
+                if resolved_path.contains('.') || self.class_path_file(&resolved_path)? {
                     let class_val = self.load_class_from_path(&resolved_path)?;
                     if let Constant::Class(ref cls) = class_val {
                         if cls.modifiers.is_abstract {
@@ -3147,6 +3150,32 @@ impl Compiler {
     /// not have is created as an empty struct, as BoxLang does; compound assignments (`a.b.c += 1`) do not use this.
     fn compile_assignment_base(&mut self, base: &Expression) -> Result<()> {
         match &base.kind {
+            // `this.a.b = 1` with no `this.a` creates `this.a` as an empty struct, as BoxLang does. The
+            // generic vivify step writes the `variables` scope of an instance, so `this` has its own steps.
+            ExpressionKind::MemberAccess { base: inner, member }
+                if matches!(&inner.kind, ExpressionKind::Identifier(name) if name.eq_ignore_ascii_case("this")) =>
+            {
+                let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(member.as_str()))) as u32;
+                self.compile_expression(inner)?;
+                self.chunk.emit0(op::DUP, base.line);
+                self.chunk.emit1(op::MEMBER_SAFE, name_idx, base.line);
+                let if_null = self.chunk.code.len();
+                self.chunk.emit1(op::JUMP_IF_NULL, 0, base.line);
+                // Set: drop `this`, keep the value.
+                self.chunk.emit0(op::SWAP, base.line);
+                self.chunk.emit0(op::POP, base.line);
+                let skip = self.chunk.code.len();
+                self.chunk.emit1(op::JUMP, 0, base.line);
+                // Not set: drop the null, store an empty struct in `this.a`, keep it.
+                let create = self.chunk.code.len();
+                self.chunk.code[if_null] = op::JUMP_IF_NULL as u32 | (((create - if_null - 1) as u32) << 8);
+                self.chunk.emit0(op::POP, base.line);
+                self.compile_expression(&Expression::new(ExpressionKind::Literal(Literal::Struct(Vec::new())), base.line))?;
+                self.chunk.emit1(op::SET_MEMBER, name_idx, base.line);
+                let end = self.chunk.code.len();
+                self.chunk.code[skip] = op::JUMP as u32 | (((end - skip - 1) as u32) << 8);
+                Ok(())
+            }
             ExpressionKind::MemberAccess { base: inner, member } => {
                 self.compile_assignment_base(inner)?;
                 let name_idx = self.chunk.add_constant(Constant::String(BoxString::new(member.as_str())));
@@ -3684,6 +3713,20 @@ impl Compiler {
     /// # Returns
     /// The shared class, if one is defined in this chunk or can be loaded from a file. A class file
     /// that fails to load is treated as not found.
+    /// Whether a plain class name (no dots) is a file under a class path of the `Application.bx`
+    /// and no class of that name is defined in the program itself.
+    fn class_path_file(&mut self, class_name: &str) -> Result<bool> {
+        if self.class_paths.is_empty() || self.class_has_init_map.contains_key(&class_name.to_lowercase()) {
+            return Ok(false);
+        }
+        if self.find_class_constant(class_name)?.is_some() {
+            return Ok(false);
+        }
+        Ok(crate::mappings::class_path_candidates(&self.class_paths, class_name)
+            .iter()
+            .any(|base| ["bxs", "bx"].iter().any(|extension| base.with_extension(extension).exists())))
+    }
+
     fn find_class_constant(&mut self, class_name: &str) -> Result<Option<Shared<BxClass>>> {
         let lower_name = class_name.to_lowercase();
         for constant in &self.chunk.constants {
@@ -4120,6 +4163,16 @@ impl Compiler {
             let with_bx = base.with_extension("bx");
             if with_bx.exists() {
                 return Ok(with_bx);
+            }
+        }
+
+        // Class paths of the Application.bx (`this.classPaths`, `this.customComponentPaths`).
+        for base in crate::mappings::class_path_candidates(&self.class_paths, dotted_path) {
+            for extension in ["bxs", "bx"] {
+                let found = base.with_extension(extension);
+                if found.exists() {
+                    return Ok(found);
+                }
             }
         }
 

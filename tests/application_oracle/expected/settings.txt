@@ -1,0 +1,12 @@
+name=settingsapp
+invokeImplicitAccessor=false
+timezone=Asia/Tokyo
+locale=de_DE
+scriptProtect=all
+custom=kept
+setClientCookies=false
+sessionManagement=false
+secureJson=false
+class=Application.bx
+source=Application.bx
+mappings=0

@@ -1,0 +1,3 @@
+root include
+class=from src
+expandPath=<dir>/src/part.bxs

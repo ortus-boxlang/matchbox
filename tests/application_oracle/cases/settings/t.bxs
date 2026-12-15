@@ -1,0 +1,7 @@
+meta = getApplicationMetadata();
+for ( key in [ "name", "invokeImplicitAccessor", "timezone", "locale", "scriptProtect", "custom", "setClientCookies", "sessionManagement", "secureJson" ] ) {
+	println( key & "=" & meta[ key ] );
+}
+println( "class=" & listLast( meta.class, "/\" ) );
+println( "source=" & listLast( meta.source, "/\" ) );
+println( "mappings=" & structCount( meta.mappings ) );
