@@ -42,6 +42,7 @@ In a native binary the mappings and classes are fixed when the binary is built. 
 
 - `this.javaSettings` is stored and returned by `getApplicationMetadata()`, and does nothing (no JVM, no jars).
 - `this.timezone` and `this.locale` are stored and returned, and do not change the default time zone or locale yet.
+- An error thrown by `onApplicationStart` reaches `onError` here. On the JVM it ends the run without calling `onError`.
 - The session scope and `this.sessionManagement` are not implemented, so `onSessionStart` and `onSessionEnd` never fire.
 - `getCurrentTemplatePath()` inside the `Application.bx` returns the path of the running script, which is in the same folder.
 - Nested defaults such as `queryOptions` and `XMLSettings` are empty structs in `getApplicationMetadata()`.

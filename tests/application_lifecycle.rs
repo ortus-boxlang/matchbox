@@ -83,7 +83,8 @@ fn on_error_that_returns_true_handles_the_error() {
     let dir = project("handled", &[("Application.bx", app), ("main.bxs", "throw( message = \"boom\" );")]);
     let (ok, out, err) = run(&dir, &["main.bxs"]);
     assert!(ok, "{err}");
-    assert_eq!(lines(&out), ["handled: boom", "request end"], "{out}");
+    // As on the JVM, `onRequestEnd` runs before `onError`.
+    assert_eq!(lines(&out), ["request end", "handled: boom"], "{out}");
 }
 
 #[test]
@@ -197,7 +198,7 @@ fn an_error_in_on_application_start_reaches_on_error_and_request_end() {
     let dir = project("start-error", &[("Application.bx", app), ("main.bxs", "println( \"script\" );")]);
     let (ok, out, err) = run(&dir, &["main.bxs"]);
     assert!(ok, "{err}");
-    assert_eq!(lines(&out), ["handled: cannot start", "request end", "app end"], "{out}");
+    assert_eq!(lines(&out), ["request end", "handled: cannot start", "app end"], "{out}");
 }
 
 #[test]
