@@ -158,6 +158,17 @@ cross build --release --target x86_64-unknown-linux-gnu
 
 ---
 
+## Executable Modules
+
+A module whose `ModuleConfig.bx` has a `main( args )` method can be the program of a native binary of [MatchBox](https://matchbox.boxlang.io) (RUST):
+
+```bash
+matchbox --target native --module mods/sampleapp --output sampleapp module:sampleapp
+./sampleapp a b    # runs configure(), onLoad(), then ModuleConfig.main( [ "a", "b" ] )
+```
+
+The module is built into the binary. Put the options before `module:<name>`: everything after it is kept for `main`. The binary passes its own arguments to `main` untouched, `--help` included, and exits with the integer `main` returns (0 for anything else). The build fails when a source module has no `main`. See [Differences from BoxLang](../differences-from-boxlang.md#executable-modules) for the run-from-source form.
+
 ## Resources
 
 Files a program reads at run time (data, templates, pictures) go in a `resources/` folder next to the program,

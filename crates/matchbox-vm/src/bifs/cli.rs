@@ -144,6 +144,55 @@ pub fn run_class_main(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, St
     vm.call_method_by_value(instance, "main", vec![BxValue::new_ptr(array_id)], chunk)
 }
 
+/// Runs `main( args )` on a module's `ModuleConfig`, like `boxlang module:<name> a b`.
+/// Compiler-inserted: `__bxRunModuleMain( moduleName )`.
+///
+/// `args` holds the raw command line words after the module name. An integer result becomes the
+/// process exit code, anything else exits with 0.
+///
+/// # Errors
+/// Fails when the module is not loaded, or its `ModuleConfig` has no `main` method.
+#[cfg(feature = "bif-cli")]
+pub fn run_module_main(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let name = args.first().map(|a| vm.to_string(*a)).unwrap_or_default();
+    let registry = super::system::module_registry(vm)?;
+    let record = match registry {
+        Some(registry) if vm.struct_key_exists(registry, &name) => vm.struct_get(registry, &name),
+        _ => {
+            let loaded = registry.map(|registry| vm.struct_key_array(registry)).unwrap_or_default();
+            return Err(format!(
+                "Can't execute module [{name}] as it does not exist. Loaded modules are: [{}]",
+                loaded.join(", ")
+            ));
+        }
+    };
+    let record_id = record.as_gc_id().ok_or("Invalid module record")?;
+    let details = vm.native_object_call_method(record_id, "asStruct", &[])?;
+    let details_id = details.as_gc_id().ok_or("Invalid module record")?;
+    let config = vm.struct_get(details_id, "moduleConfig");
+    if !vm.has_method_by_value(config, "main") {
+        return Err("Module is not executable. It must have a 'main' method in its ModuleConfig.bx descriptor.".to_string());
+    }
+    let array_id = vm.array_new();
+    // The first entry is the executable.
+    for argument in vm.get_cli_args().into_iter().skip(1) {
+        let value = BxValue::new_ptr(vm.string_new(argument));
+        vm.array_push(array_id, value);
+    }
+    let chunk = vm
+        .current_chunk()
+        .ok_or_else(|| "No chunk is executing".to_string())?;
+    let result = vm.call_method_by_value(config, "main", vec![BxValue::new_ptr(array_id)], chunk)?;
+    if result.is_number() && result.as_number().fract() == 0.0 && result.as_number() != 0.0 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = io::stdout().flush();
+            std::process::exit(result.as_number() as i32);
+        }
+    }
+    Ok(BxValue::new_null())
+}
+
 /// `__bxAppNew( className )`: instance of the Application class, `init()` not called.
 #[cfg(feature = "bif-cli")]
 pub fn app_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
