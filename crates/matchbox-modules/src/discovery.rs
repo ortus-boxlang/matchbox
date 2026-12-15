@@ -605,6 +605,23 @@ fn literal_configuration(
         ),
     })
 }
+/// Whether a module's descriptor class has a `main` method, which is what makes the module executable.
+///
+/// # Errors
+/// Returns an error when the descriptor cannot be read or parsed.
+pub fn has_main(descriptor: &Path) -> Result<bool> {
+    use matchbox_compiler::ast::*;
+    let source = std::fs::read_to_string(descriptor).with_context(|| format!("Cannot read {}", descriptor.display()))?;
+    Ok(matchbox_compiler::parser::parse(&source, Some("ModuleConfig.bx"))?.into_iter().any(|statement| {
+        let StatementKind::ClassDecl { members, .. } = statement.kind else {
+            return false;
+        };
+        members.iter().any(|member| {
+            matches!(member, ClassMember::Statement(Statement { kind: StatementKind::FunctionDecl { name, .. }, .. })
+                if name.eq_ignore_ascii_case("main"))
+        })
+    }))
+}
 fn descriptor_metadata(source: &str) -> Result<DescriptorMetadata> {
     use matchbox_compiler::ast::*;
     fn string(expression: &Expression) -> Option<String> {

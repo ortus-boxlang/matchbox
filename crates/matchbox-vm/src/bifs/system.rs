@@ -785,7 +785,8 @@ pub fn get_box_runtime(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, 
     vm.box_runtime()
 }
 
-fn module_registry(vm: &mut dyn BxVM) -> Result<Option<usize>, String> {
+/// The struct of registered module records keyed by module name, or `None` when no module service runs.
+pub(crate) fn module_registry(vm: &mut dyn BxVM) -> Result<Option<usize>, String> {
     let Some(service) = vm.get_global_value("__mb_moduleservice") else { return Ok(None); };
     vm.native_object_call_method(service.as_gc_id().ok_or("Invalid module service")?, "getRegistry", &[])?
         .as_gc_id().map(Some).ok_or("Invalid module registry".into())

@@ -368,8 +368,8 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, settings: Settings) -> 
         })
         .collect()
 }
-/// The `.bx` and `.bxs` files of a module package, in path order, except `ModuleConfig.bx` and the module root's
-/// build folders. Symbolic links to files and folders are followed like a normal directory walk, as long as their real
+/// The `.bx` and `.bxs` files of a module package, in path order, and the module root's
+/// build folders (`ModuleConfig.bx` is included: it is instantiable like any class). Symbolic links to files and folders are followed like a normal directory walk, as long as their real
 /// path stays inside the module's real root; a link that leads back into a folder being walked is skipped.
 ///
 /// # Errors
@@ -395,7 +395,7 @@ fn class_files(root: &Path) -> Result<Vec<std::path::PathBuf>> {
                 inside(&path, real_root)?;
                 visit(root, real_root, &path, ancestors, files)?;
             }
-            else if path.extension().is_some_and(|extension| extension == "bx" || extension == "bxs") && path != root.join("ModuleConfig.bx") {
+            else if path.extension().is_some_and(|extension| extension == "bx" || extension == "bxs") {
                 inside(&path, real_root)?;
                 files.push(path);
             }
