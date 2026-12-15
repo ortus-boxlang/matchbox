@@ -161,7 +161,7 @@ const GATED: &[(&str, &[&str])] = &[
     ]),
     ("bif-cli", &[
         "cliclear", "cliconfirm", "cliexit", "cligetargs", "cliisterminal", "cliread",
-        "clireadkey", "clireadpassword", "cliselect", "exit", "__bxrunclassmain", "__bxappnew", "__bxapphook",
+        "clireadkey", "clireadpassword", "cliselect", "exit", "__bxrunclassmain", "__bxrunmodulemain", "__bxappnew", "__bxapphook",
     ]),
     ("bif-io", &[
         "contractpath", "createtempdirectory", "createtempfile", "directorycopy", "directorycreate", "directorydelete",
@@ -512,6 +512,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
         bifs.insert("exit".to_string(), NativeBif::positional(cli::cli_exit));
         bifs.insert("cligetargs".to_string(), NativeBif { func: cli::cli_get_args, params: params![] });
         bifs.insert("__bxrunclassmain".to_string(), NativeBif::positional(cli::run_class_main));
+        bifs.insert("__bxrunmodulemain".to_string(), NativeBif::positional(cli::run_module_main));
         bifs.insert("__bxappnew".to_string(), NativeBif::positional(cli::app_new));
         bifs.insert("__bxapphook".to_string(), NativeBif::positional(cli::app_hook));
         bifs.insert("cliread".to_string(), NativeBif { func: cli::cli_read, params: params!["prompt"] });

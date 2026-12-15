@@ -24,6 +24,26 @@ The core language is fully compatible. These features behave identically in both
 
 ---
 
+## Executable Modules
+
+[MatchBox](https://matchbox.boxlang.io) (RUST) runs a module's `main( args )` like `boxlang module:<name>` does on the JVM:
+
+```bash
+matchbox --module mods/sampleapp module:sampleapp a b --x
+matchbox --module mods/sampleapp sampleapp a b --x   # the bare name works too
+```
+
+- The name is `box.json` `boxlang.moduleName`, else the folder name. `this.mapping` only sets the class path (`bxModules.<mapping>`).
+- `configure()` and `onLoad()` run first. `main` gets an array with only the words after the module name. `-h`, `--help`, `-v` and `--version` reach `main` unchanged.
+- A bare name that matches a loaded module wins over a file or folder of the same name. Words that are paths or script files are never taken for a module.
+- The integer `main` returns is the exit code. Any other result exits 0. A throw, a module without `main` and an unknown module exit 1.
+- `new bxModules.<name>.ModuleConfig()` works like any module class.
+- Options such as `--module` and `--target` go before the module name; everything after it belongs to `main`.
+
+**Different from the JVM:** `box.json` `boxlang.executable` is not read yet, so no launcher is generated. A native binary comes from `--target native` (see [Native Builds](building-and-deploying/native-builds.md#executable-modules)).
+
+---
+
 ## Runtime & Environment
 
 ### No JVM Required

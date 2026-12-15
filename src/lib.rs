@@ -991,6 +991,22 @@ pub fn run() -> Result<()> {
     }
     matchbox_vm::resources::use_folders(matchbox_vm::resources::folders_for(filename.map(Path::new), &resource_folders));
 
+    let module_entry = match (&cli.module_entry, filename) {
+        (Some(name), _) => Some(name.clone()),
+        (None, Some(name)) if !is_build => bare_module_name(name, &extra_module_paths),
+        _ => None,
+    };
+    if let Some(name) = module_entry {
+        require_module_main(&name, &extra_module_paths, target.is_some())?;
+        // The program is generated; this path only names it in messages and is never read.
+        let program = PathBuf::from(format!("{name}.module.bxs"));
+        return process_file_with_args(
+            &program, is_build, target, keep_symbols, no_shaking, no_std_lib, strip_source, output.as_deref(),
+            &extra_module_paths, is_flash, chip, is_fast_deploy, is_watch, is_full_flash, esp32_web, script_args,
+            ClassEntry::Module(name),
+        );
+    }
+
     match filename {
         Some(name) => {
             let path = Path::new(name);
@@ -1094,6 +1110,8 @@ struct CliOptions {
     eval: Option<String>,
     bx_print_ast: bool,
     bx_transpile: bool,
+    /// The module whose `ModuleConfig.main( args )` runs, from `module:<name>` or a bare module name.
+    module_entry: Option<String>,
 }
 
 fn parse_cli(args: &[String]) -> std::result::Result<CliOptions, String> {
@@ -1185,6 +1203,11 @@ fn parse_cli(args: &[String]) -> std::result::Result<CliOptions, String> {
                     _ => cli.modules.push(value),
                 }
             }
+            lower if lower.starts_with("module:") => {
+                cli.module_entry = Some(arg["module:".len()..].to_string());
+                cli.script_args = rest[i + 1..].to_vec();
+                break;
+            }
             _ => {
                 cli.file = Some(arg.to_string());
                 cli.script_args = rest[i + 1..].to_vec();
@@ -1219,6 +1242,7 @@ fn usage_text() -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(out, "Usage: matchbox [options] [file.bxs|file.bxb|directory] [script arguments]");
+    let _ = writeln!(out, "       matchbox [options] module:<name> [module arguments]");
     let _ = writeln!(out, "       matchbox esp32-doctor");
     let _ = writeln!(out, "\nOptions:");
     let _ = writeln!(out, "  -h, --help          Show this help message (when it is the only argument)");
@@ -1269,6 +1293,9 @@ fn usage_text() -> String {
         "  --module <path>     Load a BoxLang module directory (may be specified multiple times)"
     );
     let _ = writeln!(out, "\nCommands:");
+    let _ = writeln!(out, "  module:<name>       Run main( args ) of a module's ModuleConfig.bx; a bare module name works too.");
+    let _ = writeln!(out, "                      Everything after it goes to main, and the integer it returns is the exit code.");
+    let _ = writeln!(out, "                      With --target native the binary runs the module the same way.");
     let _ = writeln!(out, "  esp32-doctor        Check ESP32 build/flash prerequisites and print fixes");
     let _ = writeln!(out, "  lambda invoke <path> --event <event.json>");
     let _ = writeln!(out, 
@@ -1945,14 +1972,57 @@ pub fn process_file(
     )
 }
 
+/// The module a bare command word names, as in `boxlang sampleapp a b`: the module wins over a file or
+/// folder of the same name, like on the JVM. Words that are paths or script files are never looked up.
+fn bare_module_name(word: &str, extra_module_paths: &[PathBuf]) -> Option<String> {
+    let is_program = Path::new(word).extension().is_some_and(|extension| {
+        ["bx", "bxs", "bxm", "bxb", "cfc", "cfm", "cfs"].iter().any(|known| extension.eq_ignore_ascii_case(known))
+    });
+    if word.starts_with('-') || word.contains(['/', '\\']) || is_program {
+        return None;
+    }
+    let cwd = std::env::current_dir().ok()?;
+    let modules = modules::discover_modules(&cwd, extra_module_paths).ok()?;
+    modules.into_iter().map(|module| module.name).find(|name| name.eq_ignore_ascii_case(word))
+}
+
+/// A native build of a module entry must have something to run: fails when a source module's
+/// `ModuleConfig.bx` has no `main` method. Modules that are not found are reported when the program runs.
+///
+/// # Errors
+/// Returns an error when `building` and the named module's descriptor has no `main` method.
+fn require_module_main(name: &str, extra_module_paths: &[PathBuf], building: bool) -> Result<()> {
+    if !building {
+        return Ok(());
+    }
+    let cwd = std::env::current_dir()?;
+    let found = modules::discover_modules(&cwd, extra_module_paths)?
+        .into_iter()
+        .find(|module| module.name.eq_ignore_ascii_case(name));
+    if let Some(module) = found {
+        if !modules::has_main(&module.path.join("ModuleConfig.bx"))? {
+            bail!("Module [{}] is not executable. It must have a 'main' method in its ModuleConfig.bx descriptor.", module.name);
+        }
+    }
+    Ok(())
+}
+
 /// What running a class file does with its class.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum ClassEntry {
     /// Construct it and call its `main( args )` method, as `boxlang Task.bx` does.
     #[default]
     Main,
     /// Run it as a scheduler class and wait for Ctrl+C, as `boxlang schedule Task.bx` does.
     Scheduler,
+    /// Run the `main( args )` of the named module's `ModuleConfig`, as `boxlang module:<name> a b` does.
+    /// The program is generated, so there is no class file.
+    Module(String),
+}
+
+/// The program that runs a module's `main( args )`.
+fn module_entry_source(name: &str) -> String {
+    format!("__bxRunModuleMain( \"{}\" );\n", name.replace('"', "\\\"").replace('#', "##"))
 }
 
 /// A class file given as the program (`matchbox Task.bx a b`) is run by calling its `main( args )`
@@ -1982,6 +2052,7 @@ fn append_class_entry(mut ast: Vec<ast::Statement>, source_path: &Path, entry: C
         ClassEntry::Main => format!(
             "__bxEntry = new {class_name}();\n__bxRunClassMain( __bxEntry, \"{class_name}\" );\n"
         ),
+        ClassEntry::Module(_) => unreachable!("a module entry has no class file"),
         ClassEntry::Scheduler => {
             let file = source_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
             format!("__bxSchedulerHost( \"{class_name}\", \"{file}\" );\n")
@@ -2027,7 +2098,10 @@ fn process_file_with_args(
         chunk.reconstruct_functions();
         run_chunk_with_args(chunk, &[], cli_args)?;
     } else {
-        let source = fs::read_to_string(source_path)?;
+        let source = match &entry {
+            ClassEntry::Module(name) => module_entry_source(name),
+            _ => fs::read_to_string(source_path)?,
+        };
         let ext = source_path
             .extension()
             .and_then(|s| s.to_str())
@@ -2040,12 +2114,12 @@ fn process_file_with_args(
                 .map_err(|e| anyhow::anyhow!("{} {}", "Parse Error:".red().bold(), e))?
         };
         let ast = if matches!(ext, "bx" | "cfc") && matches!(orig_target, None | Some("native")) {
-            append_class_entry(ast, source_path, entry)?
+            append_class_entry(ast, source_path, entry.clone())?
         } else {
             ast
         };
         #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-        let ast = if matches!(ext, "bx" | "bxs" | "cfc") && matches!(orig_target, None | Some("native")) {
+        let ast = if matches!(ext, "bx" | "bxs" | "cfc") && matches!(orig_target, None | Some("native")) && !matches!(entry, ClassEntry::Module(_)) {
             app_descriptor::wrap_with_application(ast, source_path)?
         } else {
             ast
@@ -4458,6 +4532,10 @@ mod cli_tests {
     fn options_are_case_insensitive_and_value_options_need_a_value() {
         assert!(parse(&["--BUILD", "app.bxs"]).unwrap().build);
         assert_eq!(parse(&["--target"]).unwrap_err(), "Option '--target' requires a value");
+        let cli = parse(&["--module", "m", "module:Tool", "-h", "--module", "x"]).unwrap();
+        assert_eq!(cli.module_entry.as_deref(), Some("Tool"));
+        assert_eq!(cli.script_args, ["-h", "--module", "x"]);
+        assert!(!cli.help && cli.file.is_none());
         let cli = parse(&["--module", "a", "--module", "b", "--keep", "x,y", "app.bxs"]).unwrap();
         assert_eq!(cli.modules, ["a", "b"]);
         assert_eq!(cli.keep.as_deref(), Some("x,y"));
