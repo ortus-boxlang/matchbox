@@ -3142,6 +3142,9 @@ impl VM {
         false
     }
 
+    /// `===`: values of the same kind that are equal. Strings ignore case, an
+    /// integer equals the same decimal, and arrays and structs are equal when
+    /// their elements are, as in BoxLang.
     fn is_strict_equal(&self, a: BxValue, b: BxValue) -> bool {
         if a.is_number() && b.is_number() {
             return a.as_number() == b.as_number();
@@ -3153,13 +3156,52 @@ impl VM {
             return a.is_null() && b.is_null();
         }
         if let (Some(id_a), Some(id_b)) = (a.as_gc_id(), b.as_gc_id()) {
-            if let (GcObject::String(s1), GcObject::String(s2)) =
-                (self.heap.get(id_a), self.heap.get(id_b))
-            {
-                return s1.to_string().to_lowercase() == s2.to_string().to_lowercase();
+            match (self.heap.get(id_a), self.heap.get(id_b)) {
+                (GcObject::String(s1), GcObject::String(s2)) => {
+                    return s1.to_string().to_lowercase() == s2.to_string().to_lowercase();
+                }
+                (GcObject::Array(_), GcObject::Array(_)) | (GcObject::Struct(_), GcObject::Struct(_)) => {
+                    return self.is_element_equal(a, b);
+                }
+                _ => {}
             }
         }
         a == b
+    }
+
+    /// Equality of two elements of arrays or structs under `===`. BoxLang
+    /// compares them as Java does: strings with case, a number never equal to
+    /// a string, struct keys without case or order.
+    fn is_element_equal(&self, a: BxValue, b: BxValue) -> bool {
+        if a == b {
+            return true;
+        }
+        if a.is_number() && b.is_number() {
+            return a.as_number() == b.as_number();
+        }
+        if a.is_bool() && b.is_bool() {
+            return a.as_bool() == b.as_bool();
+        }
+        let (Some(id_a), Some(id_b)) = (a.as_gc_id(), b.as_gc_id()) else {
+            return false;
+        };
+        match (self.heap.get(id_a), self.heap.get(id_b)) {
+            (GcObject::String(s1), GcObject::String(s2)) => s1.to_string() == s2.to_string(),
+            (GcObject::DateTime(d1), GcObject::DateTime(d2)) => d1 == d2,
+            (GcObject::Array(items_a), GcObject::Array(items_b)) => {
+                items_a.len() == items_b.len()
+                    && items_a.iter().zip(items_b).all(|(left, right)| self.is_element_equal(*left, *right))
+            }
+            (GcObject::Struct(_), GcObject::Struct(_)) => {
+                let keys = self.struct_key_array(id_a);
+                keys.len() == self.struct_len(id_b)
+                    && keys.iter().all(|key| {
+                        self.struct_key_exists(id_b, key)
+                            && self.is_element_equal(self.struct_get(id_a, key), self.struct_get(id_b, key))
+                    })
+            }
+            _ => false,
+        }
     }
 
     // Preserve original BoxLang throws across the existing String native ABI.

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **`===` compares arrays and structs by value**, as in BoxLang: elements compare with case and never equal a value of another type, and struct keys ignore case and order. They compared by identity.
 - **`runAsync()` is removed**: use `asyncRun()`.
 - **A script ends when its main fiber ends**, dropping the threads and futures still running.
 - **A busy loop no longer starves the other fibers**: the time slice check had its own counter, because sharing one with the instruction counter could skip it for some loop bodies.
