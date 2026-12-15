@@ -78,107 +78,74 @@ jobs:
       os: '["windows-latest"]'
       skip_live: true
 
-  # The builds start alongside the tests; only build-image (it pushes the image) and publish
-  # wait for the tests to pass.
-  build-stubs:
-    name: Build Stubs - ${{ matrix.tag }}
+  # The runners `matchbox --platform` builds other platforms' programs from. They are published beside the CLIs
+  # (see the publish job). Each CLI also embeds its own runner, which its build script builds.
+  # The features match the CLI's own runner (build.rs: the CLI's default features, the JIT and the terminal UI).
+  build-runners:
+    name: Build Runner - ${{ matrix.platform }}
     needs: version
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      RUNNER_FEATURES: bif-io,bif-http,bif-zip,bif-crypto,bif-cli,jit,bif-tui
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
-            targets: x86_64-unknown-linux-gnu, i686-unknown-linux-gnu, wasm32-wasip1, wasm32-unknown-unknown
-            tag: linux-x86
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
           - os: ubuntu-24.04
-            targets: aarch64-unknown-linux-gnu, armv7-unknown-linux-gnueabihf
-            tag: linux-arm
+            target: aarch64-unknown-linux-gnu
+            platform: linux-aarch64
           - os: macos-latest
-            targets: x86_64-apple-darwin, aarch64-apple-darwin
-            tag: macos
+            target: x86_64-apple-darwin
+            platform: macos-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos-aarch64
           - os: windows-latest
-            targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, x86_64-pc-windows-gnu
-            tag: windows
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+            ext: .exe
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.targets }}, wasm32-unknown-unknown, wasm32-wasip1, wasm32-wasip2
+          targets: ${{ matrix.target }}
       - name: Cache Cargo
         uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          key: stubs-${{ matrix.tag }}
+          key: runner-${{ matrix.platform }}
           workspaces: crates/matchbox-runner -> ../../target
           cache-bin: false
-      
-      - name: Install Cross-Compilers (Linux ARM)
-        if: matrix.tag == 'linux-arm'
+
+      - name: Install Cross-Compiler (Linux ARM)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
         # Plain apt-get: cache-apt-pkgs-action@latest stopped installing anything and cached an empty set.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf libc6-dev-arm64-cross libc6-dev-armhf-cross
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
-      - name: Add i386 Architecture
-        if: matrix.tag == 'linux-x86'
-        run: sudo dpkg --add-architecture i386
-
-      - name: Install Cross-Compilers (Linux x86)
-        if: matrix.tag == 'linux-x86'
-        # Plain apt-get: cache-apt-pkgs-action@latest stopped installing anything and cached an empty set.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
-
-      - name: Build Stubs
+      - name: Build Runner
         shell: bash
         run: |
-          mkdir -p stubs-out
-          ROOT_DIR=$(pwd)
+          if [[ "${{ matrix.target }}" == "aarch64-unknown-linux-gnu" ]]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          fi
           cd crates/matchbox-runner
-          IFS=', ' read -r -a TGS <<< "${{ matrix.targets }}"
-          for target in "${TGS[@]}"; do
-            echo "Building stub for $target..."
-            
-            # Setup linker for cross-compilation
-            # Keep runner BIFs aligned with the shipped CLI. The terminal UI needs a real terminal, so it is desktop-only.
-            FEATURES="bif-io,bif-http,bif-crypto,bif-cli"
-            if [[ "$target" != wasm32-* ]]; then
-              FEATURES="$FEATURES,bif-tui"
-            fi
-            if [[ "$target" == "aarch64-unknown-linux-gnu" ]]; then
-              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-            elif [[ "$target" == "armv7-unknown-linux-gnueabihf" ]]; then
-              export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
-            elif [[ "$target" == "wasm32-unknown-unknown" ]]; then
-              FEATURES="$FEATURES,js"
-            fi
+          cargo build --release --target "${{ matrix.target }}" --features "$RUNNER_FEATURES"
+          mkdir -p ../../runners-out
+          cp "$CARGO_TARGET_DIR/${{ matrix.target }}/release/matchbox_runner${{ matrix.ext }}" \
+            "../../runners-out/runner-${{ matrix.platform }}${{ matrix.ext }}"
 
-            cargo build --release --target "$target" --features "$FEATURES"
-
-            # Determine source filename
-            SRC_NAME="matchbox_runner"
-            if [[ "$target" == *"windows"* ]]; then SRC_NAME="matchbox_runner.exe"; fi
-            if [[ "$target" == *"wasm"* ]]; then SRC_NAME="matchbox_runner.wasm"; fi
-
-            # Determine destination filename (wasm targets need explicit names to avoid collisions)
-            DEST_NAME="runner_stub_$target"
-            if [[ "$target" == *"windows"* ]]; then DEST_NAME="${DEST_NAME}.exe"
-            elif [[ "$target" == "wasm32-wasip1" ]]; then DEST_NAME="runner_stub_wasip1.wasm"
-            elif [[ "$target" == *"wasm"* ]]; then DEST_NAME="${DEST_NAME}.wasm"
-            fi
-
-            cp "$ROOT_DIR/target/$target/release/$SRC_NAME" "$ROOT_DIR/stubs-out/$DEST_NAME"
-          done
-
-      - name: Upload Stubs
+      - name: Upload Runner
         uses: actions/upload-artifact@v4
         with:
-          name: stubs-${{ matrix.tag }}
-          path: stubs-out/*
+          name: runner-${{ matrix.platform }}
+          path: runners-out/*
+          if-no-files-found: error
 
   # Temporarily disabled on 2026-04-20.
   # What we know:
@@ -286,31 +253,9 @@ jobs:
   #         test -s target/fusion/app/target/xtensa-esp32s3-espidf/release/fusion_build \
   #           || { echo "ESP32 fusion smoke artifact is missing or empty"; exit 1; }
 
-  aggregate-stubs:
-    name: Aggregate All Stubs
-    # needs: [build-stubs, build-esp32-stubs]
-    needs: [build-stubs]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download All Stubs
-        uses: actions/download-artifact@v4
-        with:
-          path: all-stubs
-          pattern: stubs-*
-          merge-multiple: true
-      
-      - name: Show stubs
-        run: ls -R all-stubs
-
-      - name: Upload Aggregated Stubs
-        uses: actions/upload-artifact@v4
-        with:
-          name: aggregated-stubs
-          path: all-stubs/*
-
   build-clis:
     name: Build CLI - ${{ matrix.target }}
-    needs: [aggregate-stubs, version]
+    needs: version
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -353,13 +298,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}, wasm32-unknown-unknown, wasm32-wasip1, wasm32-wasip2
-      - name: Download Aggregated Stubs
-        id: download-stubs
-        uses: actions/download-artifact@v4
-        with:
-          name: aggregated-stubs
-          path: stubs
-
       - name: Cache Cargo
         uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
@@ -413,8 +351,8 @@ jobs:
             export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
           fi
           
-          # One full-featured CLI, including the existing cross-platform stubs and the terminal UI.
-          cargo build --release --features cross-compile,bif-tui --target ${{ matrix.target }}
+          # One full-featured CLI, including the terminal UI and its own platform's runner.
+          cargo build --release --features bif-tui --target ${{ matrix.target }}
 
       - name: Verify CLI build metadata
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -477,7 +415,7 @@ jobs:
         run: |
           # The dependencies of the shipped CLI (its release features) on every platform it ships
           # for. Build-only dependencies are not shipped and are left out, as in BoxLang's SBOM.
-          cargo cyclonedx --format json --spec-version 1.6 --features cross-compile,bif-tui \
+          cargo cyclonedx --format json --spec-version 1.6 --features bif-tui \
             --target all --no-build-deps --override-filename sbom-raw
           ARGS=()
           if [ "$SNAPSHOT" = true ]; then ARGS+=(--snapshot); fi
@@ -580,7 +518,7 @@ jobs:
 
   publish:
     name: Publish GitHub and S3 downloads
-    needs: [build-clis, build-image, sbom, test, version]
+    needs: [build-clis, build-runners, build-image, sbom, test, version]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -600,6 +538,13 @@ jobs:
         with:
           path: release-assets
           pattern: matchbox-*
+          merge-multiple: true
+
+      - name: Download runners
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: runner-*
           merge-multiple: true
 
       - name: Package checksums and version metadata

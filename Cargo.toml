@@ -53,7 +53,6 @@ js-sys = "0.3.77"
 
 [features]
 default = ["timezones", "bif-io", "bif-jni", "bif-crypto", "bif-cli", "bif-http", "jit", "server"]
-cross-compile = []
 # Keep CLI feature flags (including embedded runner builds) aligned with the
 # capabilities that matchbox_server already enables on the shared VM.
 server = ["matchbox_server", "tokio", "bif-io", "bif-http", "bif-zip", "bif-crypto", "bif-cli", "bif-jni", "bif-datasource", "jit"]

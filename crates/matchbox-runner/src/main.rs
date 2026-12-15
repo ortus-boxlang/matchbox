@@ -319,7 +319,7 @@ fn main() -> Result<()> {
     #[cfg(not(target_family = "wasm"))]
     {
         let bytes = fs::read(std_env::current_exe()?)?;
-        if bytes.ends_with(matchbox_vm::bundle::MAGIC) {
+        if matchbox_vm::payload::locate(&bytes).is_ok() {
             let application = matchbox_vm::bundle::Application::from_executable(&bytes)?;
             application.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
             return Ok(());
@@ -334,7 +334,7 @@ fn main() -> Result<()> {
             let bytes = fs::read("app.bxb")
                 .map_err(|_| anyhow::anyhow!("No embedded bytecode or app.bxb found"))?;
             #[cfg(not(target_family = "wasm"))]
-            if bytes.ends_with(matchbox_vm::bundle::MAGIC) {
+            if matchbox_vm::payload::locate(&bytes).is_ok() {
                 let application = matchbox_vm::bundle::Application::from_executable(&bytes)?;
                 application.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
                 return Ok(());
