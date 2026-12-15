@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **`getTickCount( [unit] )` takes every BoxLang unit**: `nano` is a monotonic timer in nanoseconds (it returned milliseconds), `second` is epoch seconds, `milli` stays the default, and an unknown unit fails.
 - **`===` compares arrays and structs by value**, as in BoxLang: elements compare with case and never equal a value of another type, and struct keys ignore case and order. They compared by identity.
 - **`arraySort()` is native**: sorting 2000 numbers or strings takes under a millisecond instead of about 250, and a comparator sort is four times faster. The default sort type is `textnocase` and an unknown sort type fails, as in BoxLang.
 - **`runAsync()` is removed**: use `asyncRun()`.
