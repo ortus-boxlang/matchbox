@@ -1,7 +1,9 @@
 //! Array higher-order BIFs. BoxLang passes `(value, index, array)` to every
-//! callback and `(accumulator, value, index, array)` to `arrayReduce`.
+//! callback, `(accumulator, value, index, array)` to `arrayReduce` and
+//! `(left, right)` to the comparator of `arraySort`.
 
 use crate::types::{NativeBif, BxVM, BxValue};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 pub fn register_array_callback_bifs(bifs: &mut HashMap<String, NativeBif>) {
@@ -11,6 +13,7 @@ pub fn register_array_callback_bifs(bifs: &mut HashMap<String, NativeBif>) {
     bifs.insert("arraysome".to_string(), NativeBif { func: array_some, params: params!["array", "callback", "parallel" = Bool(false), "maxthreads", "virtual" = Bool(false)] });
     bifs.insert("arrayevery".to_string(), NativeBif { func: array_every, params: params!["array", "callback", "parallel" = Bool(false), "maxthreads", "virtual" = Bool(false)] });
     bifs.insert("arraynone".to_string(), NativeBif { func: array_none, params: params!["array", "callback", "parallel" = Bool(false), "maxthreads", "virtual" = Bool(false)] });
+    bifs.insert("arraysort".to_string(), NativeBif { func: array_sort, params: params!["array", "sorttype" = Str("textnocase"), "sortorder" = Str("asc"), "localesensitive" = Bool(false), "callback"] });
 }
 
 fn array_arg(vm: &dyn BxVM, args: &[BxValue], name: &str) -> Result<usize, String> {
@@ -108,4 +111,112 @@ fn array_reduce(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
         )?;
     }
     Ok(accumulator)
+}
+
+/// The error BoxLang gives for a sort type and order it does not know.
+const UNKNOWN_SORT: &str = "You must supply either a sortOrder or callback";
+
+/// `arraySort( array, sortType, sortOrder, localeSensitive, callback )`: sorts the
+/// array in place and returns it. `sortType` is `text`, `textnocase` or `numeric`,
+/// or a comparator; `callback` is used when `sortType` is not a comparator. The
+/// sort is stable, as in BoxLang. `localeSensitive` is accepted and ignored.
+fn array_sort(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let array = *args
+        .first()
+        .filter(|value| vm.is_array_value(**value))
+        .ok_or("arraySort() expects an array as the first argument")?;
+    let array_id = array.as_gc_id().ok_or("arraySort() expects an array as the first argument")?;
+    let sort_type = argument(args, 1);
+    let callback = argument(args, 4);
+    let mut values: Vec<BxValue> = (0..vm.array_len(array_id)).map(|index| vm.array_get(array_id, index)).collect();
+
+    if vm.value_matches_type_name(sort_type, "function") {
+        sort_by_comparator(vm, &mut values, sort_type)?;
+    } else if !callback.is_null() {
+        sort_by_comparator(vm, &mut values, callback)?;
+    } else {
+        let descending = match text_argument(vm, args, 2, "asc").as_str() {
+            "asc" => false,
+            "desc" => true,
+            _ => return Err(UNKNOWN_SORT.to_string()),
+        };
+        let directed = |ordering: Ordering| if descending { ordering.reverse() } else { ordering };
+        match text_argument(vm, args, 1, "textnocase").as_str() {
+            "text" => sort_by_text(vm, &mut values, |text| text, directed),
+            "textnocase" => sort_by_text(vm, &mut values, |text| text.to_lowercase(), directed),
+            "numeric" => values.sort_by(|left, right| directed(vm.compare_values(*left, *right))),
+            _ => return Err(UNKNOWN_SORT.to_string()),
+        }
+    }
+
+    for (index, value) in values.into_iter().enumerate() {
+        vm.array_set(array_id, index, value)?;
+    }
+    Ok(array)
+}
+
+/// The argument at `index`, or null when it was not passed.
+fn argument(args: &[BxValue], index: usize) -> BxValue {
+    args.get(index).copied().unwrap_or_else(BxValue::new_null)
+}
+
+/// The argument at `index` as lowercase text, or `default` when it was not passed.
+/// Positional calls leave trailing parameters out, so their defaults apply here.
+fn text_argument(vm: &dyn BxVM, args: &[BxValue], index: usize, default: &str) -> String {
+    let value = argument(args, index);
+    if value.is_null() {
+        return default.to_string();
+    }
+    vm.to_string(value).to_ascii_lowercase()
+}
+
+/// Sorts by the text of each value, turned once into a key by `key`.
+fn sort_by_text(
+    vm: &dyn BxVM,
+    values: &mut Vec<BxValue>,
+    key: impl Fn(String) -> String,
+    directed: impl Fn(Ordering) -> Ordering,
+) {
+    let mut keyed: Vec<(String, BxValue)> = values.iter().map(|value| (key(vm.to_string(*value)), *value)).collect();
+    keyed.sort_by(|left, right| directed(left.0.cmp(&right.0)));
+    *values = keyed.into_iter().map(|(_, value)| value).collect();
+}
+
+/// Sorts with a BoxLang comparator. Its result is read as a number, whose sign
+/// gives the order. The first error the comparator raises ends the sort.
+fn sort_by_comparator(vm: &mut dyn BxVM, values: &mut [BxValue], comparator: BxValue) -> Result<(), String> {
+    let chunk = vm
+        .current_chunk()
+        .ok_or("arraySort() requires an active execution chunk")?;
+    let mut failure: Option<String> = None;
+    values.sort_by(|left, right| {
+        if failure.is_some() {
+            return Ordering::Equal;
+        }
+        match vm
+            .call_function_by_value(&comparator, vec![*left, *right], chunk.clone())
+            .and_then(|result| comparison_number(vm, result))
+        {
+            Ok(number) => number.partial_cmp(&0.0).unwrap_or(Ordering::Equal),
+            Err(error) => {
+                failure = Some(error);
+                Ordering::Equal
+            }
+        }
+    });
+    failure.map_or(Ok(()), Err)
+}
+
+/// The number a comparator returned: a number, a boolean or numeric text.
+fn comparison_number(vm: &dyn BxVM, result: BxValue) -> Result<f64, String> {
+    if result.is_number() {
+        return Ok(result.as_number());
+    }
+    if result.is_bool() {
+        return Ok(if result.as_bool() { 1.0 } else { 0.0 });
+    }
+    let text = vm.to_string(result);
+    text.trim()
+        .parse::<f64>()
+        .map_err(|_| format!("The comparator of arraySort() returned [{}], which is not a number", text))
 }

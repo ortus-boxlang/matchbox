@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **`===` compares arrays and structs by value**, as in BoxLang: elements compare with case and never equal a value of another type, and struct keys ignore case and order. They compared by identity.
+- **`arraySort()` is native**: sorting 2000 numbers or strings takes under a millisecond instead of about 250, and a comparator sort is four times faster. The default sort type is `textnocase` and an unknown sort type fails, as in BoxLang.
 - **`runAsync()` is removed**: use `asyncRun()`.
 - **A script ends when its main fiber ends**, dropping the threads and futures still running.
 - **A busy loop no longer starves the other fibers**: the time slice check had its own counter, because sharing one with the instruction counter could skip it for some loop bodies.

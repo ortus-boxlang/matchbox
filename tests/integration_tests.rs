@@ -235,6 +235,7 @@ script_test!(vm_struct_get_metadata, "vm_struct_get_metadata.bxs");
 script_test!(vm_struct_to_query_string, "vm_struct_to_query_string.bxs");
 script_test!(vm_struct_to_sorted, "vm_struct_to_sorted.bxs");
 script_test!(vm_strict_equal_collections, "vm_strict_equal_collections.bxs");
+script_test!(vm_array_sort, "vm_array_sort.bxs");
 script_test!(vm_struct_key_translate, "vm_struct_key_translate.bxs");
 script_test!(vm_struct_find_key, "vm_struct_find_key.bxs");
 script_test!(vm_for_classic_var, "vm_for_classic_var.bxs");

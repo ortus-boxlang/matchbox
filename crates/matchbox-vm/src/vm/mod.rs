@@ -1471,6 +1471,10 @@ impl BxVM for VM {
         }
     }
 
+    fn compare_values(&self, a: BxValue, b: BxValue) -> std::cmp::Ordering {
+        VM::compare_values(self, a, b)
+    }
+
     fn array_set(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String> {
         let val = if self.array_observed(id) {
             let old = self.array_get(id, idx);
