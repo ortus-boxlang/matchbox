@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **`arraySort()` is native**: sorting 2000 numbers or strings takes under a millisecond instead of about 250, and a comparator sort is four times faster. The default sort type is `textnocase` and an unknown sort type fails, as in BoxLang.
 - **`runAsync()` is removed**: use `asyncRun()`.
 - **A script ends when its main fiber ends**, dropping the threads and futures still running.
 - **A busy loop no longer starves the other fibers**: the time slice check had its own counter, because sharing one with the instruction counter could skip it for some loop bodies.

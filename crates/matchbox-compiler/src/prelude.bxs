@@ -303,81 +303,6 @@ function arrayDeleteNoCase(array, value, scope = "one") {
 }
 
 /**
- * Sorts an array in place using an O(n log n) stable merge sort.
- *
- * `sortType` ("text"|"numeric") and `sortOrder` ("asc"|"desc") control
- * ordering. Comparisons reuse the VM's `<` / `>` operators so that numbers,
- * datetimes, and strings all sort exactly as they did under the previous
- * bubble-sort implementation — only the algorithmic complexity changes.
- *
- * Returns the sorted array and mutates the input array.
- */
-function arraySort(array, sortType = "text", sortOrder = "asc") {
-    var length = len(array);
-    if (length < 2) {
-        return array;
-    }
-
-    // Work on a slice rather than the live array during the merge passes;
-    // copy back into `array` at the end so the caller sees the sorted result.
-    var work = arraySlice(array, 1, length);
-
-    var width = 1;
-    while (width < length) {
-        var merged = [];
-        var i = 1;
-        var doubledWidth = width * 2;
-        while (i <= length) {
-            var leftEnd = i + width - 1;
-            if (leftEnd > length) {
-                leftEnd = length;
-            }
-            var rightStart = leftEnd + 1;
-            var rightEnd = rightStart + width - 1;
-            if (rightEnd > length) {
-                rightEnd = length;
-            }
-
-            if (rightStart > length) {
-                // No right run — copy the remainder verbatim.
-                for (var k = i; k <= leftEnd; k++) {
-                    arrayAppend(merged, work[k]);
-                }
-            } else {
-                var l = i;
-                var r = rightStart;
-                while (l <= leftEnd && r <= rightEnd) {
-                    if (_sortShouldComeBefore(work[l], work[r], sortType, sortOrder)) {
-                        arrayAppend(merged, work[l]);
-                        l = l + 1;
-                    } else {
-                        arrayAppend(merged, work[r]);
-                        r = r + 1;
-                    }
-                }
-                while (l <= leftEnd) {
-                    arrayAppend(merged, work[l]);
-                    l = l + 1;
-                }
-                while (r <= rightEnd) {
-                    arrayAppend(merged, work[r]);
-                    r = r + 1;
-                }
-            }
-            i = i + doubledWidth;
-        }
-        work = merged;
-        width = doubledWidth;
-    }
-
-    // Copy the sorted run back into the caller's array in place.
-    for (var n = 1; n <= length; n++) {
-        array[n] = work[n];
-    }
-    return array;
-}
-
-/**
  * Adds a value to the end of an array. Returns the new size.
  */
 function arrayPush(array, value) {
@@ -769,7 +694,7 @@ function arrayGetMetadata(array) {
 }
 
 /**
- * Stable comparison helper for arraySort / structSort.
+ * Stable comparison helper for structSort.
  *
  * Returns true when `a` should be emitted before `b` during a merge pass.
  * Uses `<=` / `>=` (never strict `<` / `>`) so that equal elements keep the
