@@ -1,0 +1,41 @@
+// Test === and !== on arrays and structs: BoxLang compares them by value
+function check( actual, expected, label ) {
+	if ( actual != expected ) { throw label & ": expected [" & expected & "], got [" & actual & "]"; }
+}
+
+a = [ 1, "b" ];
+b = [ 1, "b" ];
+x = 2;
+
+// Arrays with equal elements are equal; the same array is equal to itself
+check( a === b, true, "equal arrays" );
+check( a === a, true, "same array" );
+check( a !== b, false, "!== on equal arrays" );
+check( [] === [], true, "empty arrays" );
+check( [ 2 ] === [ x ], true, "computed element" );
+check( [ [ 1, "b" ] ] === [ [ 1, "b" ] ], true, "nested arrays" );
+
+// Elements compare strictly: order, length, case and type count
+check( [ 1, 2 ] === [ 2, 1 ], false, "order" );
+check( [ 1 ] === [ 1, 2 ], false, "length" );
+check( [ "a" ] === [ "A" ], false, "element case" );
+check( [ 1 ] === [ "1" ], false, "number and string" );
+check( [ true ] === [ true ], true, "booleans" );
+
+// Structs: keys ignore case and order, values compare strictly
+check( { a: "x" } === { A: "x" }, true, "key case" );
+check( { a: 1, b: 2 } === { b: 2, a: 1 }, true, "key order" );
+check( { a: [ 1 ] } === { a: [ 1 ] }, true, "nested struct" );
+check( { a: "x" } === { a: "X" }, false, "value case" );
+check( { a: 1 } === { a: 1, b: 2 }, false, "extra key" );
+check( {} === {}, true, "empty structs" );
+
+// An array is never a struct
+check( [] === {}, false, "array and struct" );
+
+// Simple values keep their rules
+check( "abc" === "ABC", true, "string case" );
+check( 1 === "1", false, "number and string" );
+check( 1 === 1.0, true, "integer and decimal" );
+
+println( "strict equality of collections OK" );
