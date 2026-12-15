@@ -1,0 +1,6 @@
+relative=thing
+mapped=thing
+struct form=lib
+string form=lib
+included
+expandPath=<dir>/models

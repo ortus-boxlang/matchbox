@@ -1,0 +1,1 @@
+class { this.name = "maproot"; this.mappings[ "/" ] = getDirectoryFromPath( getCurrentTemplatePath() ) & "src"; }

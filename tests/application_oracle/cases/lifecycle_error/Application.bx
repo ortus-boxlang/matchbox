@@ -1,0 +1,8 @@
+class {
+	this.name = "lifecycleerr";
+	function onApplicationStart() { println( "onApplicationStart" ); return true; }
+	function onRequestStart( target ) { println( "onRequestStart" ); return true; }
+	function onRequestEnd() { println( "onRequestEnd" ); }
+	function onError( exception, event ) { println( "onError " & exception.message ); return true; }
+	function onApplicationEnd( app ) { println( "onApplicationEnd" ); }
+}

@@ -363,6 +363,9 @@ pub trait BxVM {
         Err("BoxLang class construction unavailable".into())
     }
     fn instance_class_name(&self, receiver: BxValue) -> Result<String, String>;
+    /// The `this` scope of an instance: each data member with its name as written, in the order it was
+    /// first assigned. Methods are not members. A value that is not an instance has none.
+    fn instance_properties(&self, _receiver: BxValue) -> Vec<(String, BxValue)> { Vec::new() }
     fn instance_variables_json(&self, receiver: BxValue) -> Result<serde_json::Value, String>;
     fn datetime_new(&mut self, dt: chrono::DateTime<chrono::Utc>) -> usize;
     fn datetime_new_with_timezone(&mut self, dt: chrono::DateTime<chrono::Utc>, _timezone: &str) -> usize {

@@ -1,0 +1,5 @@
+class {
+	this.name = "dsapp";
+	this.datasource = "main";
+	this.datasources = { main = { driver = "sqlite", database = "x.db" }, other = { driver = "sqlite", database = "y.db" } };
+}

@@ -1,0 +1,6 @@
+println( "relative=" & new models.Thing().hi() );
+println( "mapped=" & new sp.models.Thing().hi() );
+println( "struct form=" & new lib.L().hi() );
+println( "string form=" & new plain.L().hi() );
+include "/lib/i.bxs";
+println( "expandPath=" & replace( expandPath( "/sp/models" ), getDirectoryFromPath( getCurrentTemplatePath() ), "<dir>/" ) );

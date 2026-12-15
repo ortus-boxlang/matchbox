@@ -1,0 +1,1 @@
+class { this.name = "classpaths"; this.classPaths = [ "cpx" ]; this.customComponentPaths = [ "cpy" ]; }

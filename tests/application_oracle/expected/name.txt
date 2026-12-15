@@ -1,0 +1,2 @@
+applicationName=oracleapp
+metadata.name=oracleapp

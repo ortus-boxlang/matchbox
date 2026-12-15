@@ -1,0 +1,9 @@
+class {
+	this.name = "settingsapp";
+	this.invokeImplicitAccessor = false;
+	this.timezone = "Asia/Tokyo";
+	this.locale = "de_DE";
+	this.scriptProtect = "all";
+	this.custom = "kept";
+	this.setClientCookies = false;
+}

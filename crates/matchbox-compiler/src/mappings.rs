@@ -93,6 +93,44 @@ fn normalize(path: &Path) -> PathBuf {
 
 thread_local! {
     static MAPPINGS: RefCell<Vec<Mapping>> = const { RefCell::new(Vec::new()) };
+    static CLASS_PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Sets the class paths used by compilers created on this thread: the directories of an
+/// `Application.bx` `this.classPaths` and `this.customComponentPaths`. A dotted class path that no
+/// mapping finds is looked up under each of them, in order.
+pub fn set_class_paths(paths: Vec<PathBuf>) {
+    CLASS_PATHS.with(|p| *p.borrow_mut() = paths);
+}
+
+/// The class paths active on this thread (see [`set_class_paths`]).
+pub fn current_class_paths() -> Vec<PathBuf> {
+    CLASS_PATHS.with(|p| p.borrow().clone())
+}
+
+/// Resolves the entries of an `Application.bx` `classPaths` or `customComponentPaths` array against
+/// `base`, the folder of that file. A relative entry starts at `base`; an absolute one is kept.
+pub fn class_paths_from_json(value: &serde_json::Value, base: &Path) -> Vec<PathBuf> {
+    let base = if base.is_absolute() {
+        base.to_path_buf()
+    } else {
+        std::env::current_dir().map(|cwd| cwd.join(base)).unwrap_or_else(|_| base.to_path_buf())
+    };
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_str())
+        .filter(|entry| !entry.trim().is_empty())
+        .map(|entry| normalize(&base.join(entry)))
+        .collect()
+}
+
+/// Candidate base paths (no extension) for a dotted class path such as `models.User` under each
+/// class path, in order.
+pub fn class_path_candidates(paths: &[PathBuf], dotted_path: &str) -> Vec<PathBuf> {
+    let relative = dotted_path.replace('.', "/");
+    paths.iter().map(|path| path.join(&relative)).collect()
 }
 
 /// Sets the mappings used by compilers created on this thread. Later entries override earlier
@@ -176,6 +214,14 @@ mod tests {
         assert_eq!(candidates(&maps, "other.Thing")[0], Path::new("/root/other/Thing"));
         // a prefix must end at a path boundary
         assert!(candidates(&[Mapping::new("/models", "/m", true)], "modelsx.User").is_empty());
+    }
+
+    #[test]
+    fn class_paths_resolve_against_the_application_folder() {
+        let value = serde_json::json!(["libs", "/abs/shared", "../up", ""]);
+        let paths = class_paths_from_json(&value, Path::new("/proj"));
+        assert_eq!(paths, vec![PathBuf::from("/proj/libs"), PathBuf::from("/abs/shared"), PathBuf::from("/up")]);
+        assert_eq!(class_path_candidates(&paths[..1], "models.User"), vec![PathBuf::from("/proj/libs/models/User")]);
     }
 
     #[test]

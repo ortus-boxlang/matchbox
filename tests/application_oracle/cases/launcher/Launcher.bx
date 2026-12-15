@@ -1,0 +1,7 @@
+class {
+	function main( args = [] ) {
+		println( "main args=" & arrayLen( args ) );
+		println( "applicationName=" & application.applicationName );
+		println( "helper=" & new app.Helper().x() );
+	}
+}
