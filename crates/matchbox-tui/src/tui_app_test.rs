@@ -279,6 +279,9 @@ mod tests {
         fn to_box_string(&self, _: BxValue) -> box_string::BoxString {
             box_string::BoxString::new("")
         }
+        fn compare_values(&self, _: BxValue, _: BxValue) -> std::cmp::Ordering {
+            std::cmp::Ordering::Equal
+        }
         fn insert_global(&mut self, _: String, _: BxValue) {}
         #[cfg(not(target_arch = "wasm32"))]
         fn resolve_query_source_path(&self, _: &[String]) -> Option<BxValue> {

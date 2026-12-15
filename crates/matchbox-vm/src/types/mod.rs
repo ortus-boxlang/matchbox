@@ -378,6 +378,8 @@ pub trait BxVM {
     fn string_new(&mut self, s: String) -> usize;
     fn to_string(&self, val: BxValue) -> String;
     fn to_box_string(&self, val: BxValue) -> BoxString;
+    /// Orders two values the way the `<` and `>` operators do.
+    fn compare_values(&self, a: BxValue, b: BxValue) -> std::cmp::Ordering;
     fn insert_global(&mut self, name: String, val: BxValue);
     fn append_interception_points(&mut self, _names: Vec<String>) -> Result<(), String> { Err("Interception unavailable".into()) }
     fn interception_points(&self) -> Vec<String> { Vec::new() }
