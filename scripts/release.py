@@ -14,6 +14,11 @@ CLI_FILES = {
     "matchbox-linux-armv7", "matchbox-macos-x64", "matchbox-macos-arm64",
     "matchbox-windows-x64.exe", "matchbox-windows-arm64.exe",
 }
+# The runners `matchbox --platform` downloads; they are listed in version.json with their sha256.
+RUNNER_FILES = {
+    "runner-linux-x86_64", "runner-linux-aarch64", "runner-macos-x86_64", "runner-macos-aarch64",
+    "runner-windows-x86_64.exe",
+}
 
 
 def read_version(root):
@@ -87,10 +92,10 @@ def package(directory, info):
         path.name for path in directory.iterdir()
         if path.is_file() and path.suffix.lstrip(".") not in CHECKSUM_EXTENSIONS
     }
-    if files - generated != CLI_FILES | {sbom_file}:
-        raise ValueError(f"Expected exactly the eight full CLI binaries and {sbom_file}")
+    if files - generated != CLI_FILES | RUNNER_FILES | {sbom_file}:
+        raise ValueError(f"Expected exactly the eight full CLI binaries, the five runners and {sbom_file}")
     artifacts = []
-    for name in sorted(CLI_FILES) + [sbom_file]:
+    for name in sorted(CLI_FILES) + sorted(RUNNER_FILES) + [sbom_file]:
         path = directory / name
         if path.stat().st_size == 0:
             raise ValueError(f"Empty release file: {name}")

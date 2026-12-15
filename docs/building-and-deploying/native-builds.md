@@ -10,8 +10,8 @@ MatchBox uses a **runner stub** architecture to produce lean binaries:
 
 1. A pre-compiled, stripped, architecture-specific runner stub (~500 KB) contains only the VM core.
 2. The `matchbox` compiler compiles your `.bxs` source to bytecode.
-3. The bytecode is appended to the end of the stub binary.
-4. At startup, the stub reads its own trailing bytes, finds the embedded bytecode, and executes it.
+3. The bytecode (the payload) is attached to the stub binary where its format keeps it: a section named `.mbpay` in a Windows (PE) executable, a segment named `__MATCHBOX` in a macOS (Mach-O) executable, and the end of the file on Linux. See [Code signing](#code-signing).
+4. At startup, the stub reads its own file, finds the payload, and executes it.
 
 This means no intermediate files, no installers, and no external loaders — just a single file you can `chmod +x` and ship.
 
@@ -126,35 +126,76 @@ Step 5 complete
 
 ---
 
-## Cross-Compilation
+## Building for Another Platform
 
-Native binaries are platform-specific. To produce binaries for other targets you have two options:
+A native binary runs on one operating system and processor. One `matchbox` builds all five:
 
-### Option A: GitHub Actions (recommended)
-
-Use the included GitHub Actions workflow. Every tagged release automatically builds binaries for:
-
-- `x86_64-unknown-linux-gnu`
-- `aarch64-unknown-linux-gnu`
-- `x86_64-apple-darwin`
-- `aarch64-apple-darwin`
-- `x86_64-pc-windows-msvc`
-
-### Option B: Manual Cross-Compilation
-
-Add the desired Rust target and build:
+| Platform | Runner |
+|---|---|
+| `linux-x86_64` | `runner-linux-x86_64` |
+| `linux-aarch64` | `runner-linux-aarch64` |
+| `macos-x86_64` | `runner-macos-x86_64` |
+| `macos-aarch64` | `runner-macos-aarch64` |
+| `windows-x86_64` | `runner-windows-x86_64.exe` |
 
 ```bash
-rustup target add x86_64-unknown-linux-gnu
-cargo build --release --target x86_64-unknown-linux-gnu
+matchbox --list-platforms
+matchbox --target native --platform linux-aarch64 app.bxs -o app
+matchbox --target native --platform windows-x86_64 app.bxs        # writes app.exe
 ```
 
-Note: cross-compilation may require a cross-linker for the target platform. The [`cross`](https://github.com/cross-rs/cross) tool simplifies this via Docker:
+```
+PLATFORM        RUNNER
+linux-x86_64    embedded (host)
+linux-aarch64   cached (1.0.0+123)
+macos-x86_64    downloads on first use
+...
+```
+
+Each `matchbox` embeds the runner of its own platform. The first build for another platform downloads that
+runner from `https://downloads.ortussolutions.com/ortussolutions/matchbox/<version>/`, checks it against the sha256
+in that release's `version.json`, and keeps it in the MatchBox home (`runners/<version>/`). The runner must belong to
+the same build as `matchbox`: a `matchbox` that is not a release build cannot download one.
+
+For a machine without network access, download the runner file with the release and name it:
 
 ```bash
-cargo install cross
-cross build --release --target x86_64-unknown-linux-gnu
+matchbox --target native --runner ./runner-linux-aarch64 app.bxs -o app
 ```
+
+The platform is read from the runner's header. `--platform` is optional with `--runner`, and an error when it names
+another platform. `--target` takes `native`, `wasi`, `wasm`, `js` and `esp32`; a Rust target triple is no longer a
+target.
+
+A native build for another platform cannot use a `native/` folder or native modules built from source (Native
+Fusion compiles Rust for the machine it runs on). Modules that ship prebuilt artifacts for the platform work.
+
+### Code signing
+
+A signature must not break the payload, so it never lives in a place a signer rewrites:
+
+- **Windows:** Authenticode signs the headers and every section, then appends its certificate table. The payload is
+  in the `.mbpay` section, so `signtool sign` keeps it and covers it. Sign the output of `matchbox`, not the runner.
+- **macOS:** `codesign` hashes every segment and rewrites only the end of `__LINKEDIT`. The payload is in the
+  `__MATCHBOX` segment in front of it. Adding the payload removes the runner's own signature, so the result is
+  unsigned. Apple silicon will not run an unsigned binary: `matchbox` signs it ad hoc when it runs on a Mac, and
+  anywhere else you run `codesign --force --sign - app` or sign it with your certificate.
+- **Linux:** nothing signs an ELF file. The payload is at the end.
+
+To check a program after signing, without running it:
+
+```bash
+matchbox --verify-payload ./app
+```
+
+```
+platform: windows-x86_64
+payload:  36 KB in PE section .mbpay
+status:   ok
+```
+
+It exits 1 and says why when the payload is missing or damaged. It does not check the signature: `signtool verify`
+and `codesign --verify` do that.
 
 ---
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from release import CLI_FILES, bump, finalize_changelog, metadata, package, prepare_changelog, sbom, sbom_name
+from release import CLI_FILES, RUNNER_FILES, bump, finalize_changelog, metadata, package, prepare_changelog, sbom, sbom_name
 
 
 class ReleaseTest(unittest.TestCase):
@@ -64,7 +64,7 @@ class ReleaseTest(unittest.TestCase):
                 directory = root / "assets"
                 directory.mkdir()
                 info = metadata(root, snapshot, "123", "a" * 40)
-                for name in CLI_FILES | {sbom_name(info)}:
+                for name in CLI_FILES | RUNNER_FILES | {sbom_name(info)}:
                     (directory / name).write_bytes(name.encode())
                 package(directory, info)
                 properties = (directory / f"version-{channel}.properties").read_text()
@@ -74,7 +74,7 @@ class ReleaseTest(unittest.TestCase):
                 self.assertFalse((directory / f"version-{other_channel}.properties").exists())
                 self.assertIn(f"  version-{channel}.properties\n", (directory / "SHA256SUMS").read_text())
 
-    def test_download_metadata_and_checksums_require_all_eight_clis(self):
+    def test_download_metadata_and_checksums_require_all_eight_clis_and_five_runners(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "Cargo.toml").write_text('[package]\nversion = "0.11.0"\n')
@@ -85,17 +85,22 @@ class ReleaseTest(unittest.TestCase):
                 package(directory, info)
             for name in CLI_FILES:
                 (directory / name).write_bytes(name.encode())
+            with self.assertRaises(ValueError):  # The runners are required too.
+                package(directory, info)
+            for name in RUNNER_FILES:
+                (directory / name).write_bytes(name.encode())
             with self.assertRaises(ValueError):  # The SBOM is required too.
                 package(directory, info)
             (directory / "matchbox-0.11.0-snapshot.cdx.json").write_bytes(b"{}")
             package(directory, info)
             document = json.loads((directory / "version.json").read_text())
             self.assertEqual(document["build_version"], "0.11.0-snapshot+123")
-            self.assertEqual(len(document["artifacts"]), 9)
+            self.assertEqual(len(document["artifacts"]), 14)
+            self.assertIn("runner-windows-x86_64.exe", [a["file"] for a in document["artifacts"]])
             for line in (directory / "SHA256SUMS").read_text().splitlines():
                 checksum, name = line.split("  ")
                 self.assertEqual(checksum, hashlib.sha256((directory / name).read_bytes()).hexdigest())
-            for name in CLI_FILES | {"matchbox-0.11.0-snapshot.cdx.json", "version.json", "version-snapshot.properties"}:
+            for name in CLI_FILES | RUNNER_FILES | {"matchbox-0.11.0-snapshot.cdx.json", "version.json", "version-snapshot.properties"}:
                 data = (directory / name).read_bytes()
                 self.assertEqual((directory / f"{name}.sha-256").read_text(), f"{hashlib.sha256(data).hexdigest()}  {name}\n")
                 self.assertEqual((directory / f"{name}.md5").read_text(), f"{hashlib.md5(data).hexdigest()}  {name}\n")

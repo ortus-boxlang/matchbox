@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **`--target` takes `native`, `wasi`, `wasm`, `js` or `esp32`**: a Rust target triple no longer selects an embedded runner (use `--target native --platform`), and the `cross-compile` Cargo feature is gone. A macOS binary has no signature until it is signed (`matchbox` signs it ad hoc on a Mac).
 - **`===` compares arrays and structs by value**, as in BoxLang: elements compare with case and never equal a value of another type, and struct keys ignore case and order. They compared by identity.
 - **`arraySort()` is native**: sorting 2000 numbers or strings takes under a millisecond instead of about 250, and a comparator sort is four times faster. The default sort type is `textnocase` and an unknown sort type fails, as in BoxLang.
 - **`runAsync()` is removed**: use `asyncRun()`.
@@ -15,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A busy loop no longer starves the other fibers**: the time slice check had its own counter, because sharing one with the instruction counter could skip it for some loop bodies.
 
 ### Added
+- **Native builds for another platform**: `matchbox --target native --platform linux-aarch64` (also `linux-x86_64`, `macos-x86_64`, `macos-aarch64` and `windows-x86_64`), `--list-platforms`, and `--runner <file>` for a runner you downloaded. A `matchbox` embeds its own runner and downloads the others once, checked against the sha256 in the release's `version.json`. Releases publish the five runners. See [Native builds](docs/building-and-deploying/native-builds.md).
+- **A payload that survives code signing**: a Windows program keeps its payload in the PE section `.mbpay` and a macOS program in the Mach-O segment `__MATCHBOX`, so `signtool` and `codesign` keep it. `matchbox --verify-payload <file>` checks it after signing.
 - **`Application.bx` parity with BoxLang**: `this.mappings[ "/x" ] = path` (and any `this.a.b = 1` on a member that is not set yet), `this.classPaths` and `this.customComponentPaths`, `this.datasource` as the default datasource, `application.applicationName`, and `getApplicationMetadata()`. `onError` now runs after `onRequestEnd`, as on the JVM. `tests/application_oracle` holds BoxLang's recorded output. See [Application.bx](docs/application-bx.md).
 - **Executable modules**: `matchbox module:<name> args` (or the bare name, `matchbox <name> args`) runs `ModuleConfig.main( args )` as `boxlang module:<name> args` does, and `matchbox --target native --module <dir> module:<name>` builds a binary that runs it. `ModuleConfig` is also instantiable like any module class.
 - **Async parity with BoxLang**: the `thread` component (`run`, `join`, `terminate`, `sleep`, with the `attributes` and `thread` scopes), `asyncRun( fn, [executor] )`, `executorList()`, `executorShutdown()`, `executorStatus()`, `threadCurrent()` (with the Thread methods ColdBox uses), the timeouts of `orTimeout()` and `completeOnTimeout()` (they settled the future at once), the future methods `join()`, `thenAsync()`, `complete()`, `cancel()` and `get( timeout, [unit] )`, executor types, `threadNew()` attributes, `threadJoin()` timeouts and name lists, a working `threadTerminate()`, and `isThreadInterrupted()` without a name.

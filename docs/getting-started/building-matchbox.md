@@ -59,7 +59,6 @@ You can customize your build using Cargo feature flags.
 ### Core Features
 - `jit`: Enables the Cranelift-based Just-In-Time compiler (Desktop only).
 - `server`: Includes the built-in web server and BXM transpiler.
-- `cross-compile`: Instructs `build.rs` to attempt building runner stubs for all supported platforms (creates a "Fat CLI").
 
 ### Built-in Function (BIF) Features
 MatchBox allows you to toggle specific BIF libraries to reduce binary size:
@@ -82,14 +81,7 @@ Builds the VM, Compiler, and REPL with default BIFs for your current architectur
 cargo build --release
 ```
 
-### 2. Fat CLI (All targets)
-Builds the full developer tool, including runner stubs for Native, WASM, and ESP32.
-> **Note**: Requires all cross-compilation toolchains to be installed. ESP32-S3 may still fall back to a local runner build if no healthy pre-built stub is available.
-```bash
-cargo build --release --features cross-compile
-```
-
-### 3. Lightweight Server
+### 2. Lightweight Server
 Builds a specialized server binary with minimal BIFs for containerized environments.
 ```bash
 # Disable default features (JIT, JNI, etc.) and only enable what you need
