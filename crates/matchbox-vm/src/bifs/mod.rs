@@ -4410,7 +4410,9 @@ fn create_date_time(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
         return Err("The day argument passed to this method must be greater than zero".to_string());
     }
     // The fields are the clock of the zone asked for, else of the default zone (`setTimezone()`, `this.timezone`).
-    let tz = args.get(7).filter(|v| !v.is_null()).map(|v| vm.to_string(*v)).or_else(|| default_timezone(vm));
+    // As on the JVM, the date then lives in the default zone, whichever zone the fields were read in.
+    let default_zone = default_timezone(vm);
+    let tz = args.get(7).filter(|v| !v.is_null()).map(|v| vm.to_string(*v)).or_else(|| default_zone.clone());
     let dt = datetime_from_parts(
         year as i32,
         month as u32,
@@ -4421,7 +4423,7 @@ fn create_date_time(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
         int_arg(6, 0) as u32,
         tz.as_deref(),
     )?;
-    Ok(BxValue::new_ptr(match tz.as_deref() {
+    Ok(BxValue::new_ptr(match default_zone.as_deref() {
         Some(zone) => vm.datetime_new_with_timezone(dt, zone),
         None => vm.datetime_new(dt),
     }))
@@ -4537,11 +4539,13 @@ fn java_format_bif(vm: &mut dyn BxVM, args: &[BxValue], mode: java_time_format::
     }
     let value = args[0];
     let mask = args.get(1).filter(|v| !v.is_null()).map(|v| vm.to_string(*v));
-    // As on the JVM, the date is shown in the zone asked for, else in the default zone, whatever zone it was made in.
+    // The date is shown in the zone asked for, else in the zone it carries (`now( "UTC" )`, `dateConvert()`), else in
+    // the default zone. BoxLang's own tests (`NowTest`, `DateConvertTest`) rely on the zone a date carries.
     let tz = args
         .get(2)
         .filter(|v| !v.is_null())
         .map(|v| vm.to_string(*v))
+        .or_else(|| vm.datetime_timezone(value))
         .or_else(|| default_timezone(vm));
     let locale = args
         .get(3)

@@ -91,4 +91,5 @@ pub(super) const ZONE_NAMES: &[ZoneNames] = &[
     ZoneNames { id: "US/Eastern", generic: "ET", standard: "EST", daylight: "EDT", long_standard: "Eastern Standard Time", long_daylight: "Eastern Daylight Time", dst_millis: 3600000, info_daylight: "EDT" },
     ZoneNames { id: "US/Pacific", generic: "PT", standard: "PST", daylight: "PDT", long_standard: "Pacific Standard Time", long_daylight: "Pacific Daylight Time", dst_millis: 3600000, info_daylight: "PDT" },
     ZoneNames { id: "CET", generic: "CET", standard: "CET", daylight: "CEST", long_standard: "Central European Time", long_daylight: "Central European Summer Time", dst_millis: 3600000, info_daylight: "CEST" },
+    ZoneNames { id: "US/Hawaii", generic: "HST", standard: "HST", daylight: "HST", long_standard: "Hawaii-Aleutian Standard Time", long_daylight: "Hawaii-Aleutian Daylight Time", dst_millis: 0, info_daylight: "HDT" },
 ];

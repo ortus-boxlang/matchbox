@@ -60,7 +60,7 @@ impl Zone {
         }
         #[cfg(not(feature = "timezones"))]
         let _ = aliased;
-        super::parse_timezone_offset(Some(name)).map(|offset| Zone { id, kind: Kind::Fixed(offset) })
+        super::parse_timezone_offset(Some(&name.to_ascii_lowercase())).map(|offset| Zone { id, kind: Kind::Fixed(offset) })
     }
 
     /// The name of the zone as the tz database spells it, or as the program wrote it.

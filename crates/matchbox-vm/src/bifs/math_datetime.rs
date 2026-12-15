@@ -304,9 +304,10 @@ fn create_time(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let minute = args.get(1).map(|v| v.as_number() as u32).unwrap_or(0);
     let second = args.get(2).map(|v| v.as_number() as u32).unwrap_or(0);
     let millis = args.get(3).map(|v| v.as_number() as u32).unwrap_or(0);
-    let tz = args.get(4).filter(|v| !v.is_null()).map(|v| vm.to_string(*v)).or_else(|| super::default_timezone(vm));
+    let default_zone = super::default_timezone(vm);
+    let tz = args.get(4).filter(|v| !v.is_null()).map(|v| vm.to_string(*v)).or_else(|| default_zone.clone());
     let dt = datetime_from_parts(1970, 1, 1, hour, minute, second, millis, tz.as_deref())?;
-    Ok(BxValue::new_ptr(match tz.as_deref() {
+    Ok(BxValue::new_ptr(match default_zone.as_deref() {
         Some(zone) => vm.datetime_new_with_timezone(dt, zone),
         None => vm.datetime_new(dt),
     }))

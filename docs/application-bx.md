@@ -47,7 +47,7 @@ In a native binary the mappings and classes are fixed when the binary is built. 
 
 ## Dates and time zones
 
-`this.timezone` is the default time zone, like `setTimezone()`. `createDateTime()`, `createTime()` and `parseDateTime()` read their fields as the clock of that zone, `dateTimeFormat()` shows a date in the zone you ask for, else in the default zone, and `z`, `Z` and `XXX` follow daylight saving time. `getTimezone()` and `getTimezoneInfo()` answer with the names BoxLang uses (`ET`, `JT`, `Eastern Standard Time`). A name that is no zone is ignored by `this.timezone` and is an error in `setTimezone()`. `this.locale` is stored and, as on the JVM, changes nothing in a script.
+`this.timezone` is the default time zone, like `setTimezone()`. `createDateTime()`, `createTime()` and `parseDateTime()` read their fields as the clock of that zone (a date from `createDateTime()` lives in the default zone, as on the JVM), `dateTimeFormat()` shows a date in the zone you ask for, else in the zone the date carries (`now( "UTC" )`), else in the default zone, and `z`, `Z` and `XXX` follow daylight saving time. `getTimezone()` and `getTimezoneInfo()` answer with the names BoxLang uses (`ET`, `JT`, `Eastern Standard Time`). A name that is no zone is ignored by `this.timezone` and is an error in `setTimezone()`. `this.locale` is stored and, as on the JVM, changes nothing in a script.
 
 ## What is different from the JVM
 
@@ -55,5 +55,6 @@ In a native binary the mappings and classes are fixed when the binary is built. 
 - The session scope and `this.sessionManagement` are not implemented, so `onSessionStart` and `onSessionEnd` never fire. The plan is in [session parity](design/session-parity.md).
 - Time zone names come from the tz database of the `chrono-tz` crate, so a zone the JVM changed more recently can differ (`America/Vancouver` has daylight saving time here). The names `ET`, `EST`, `JST` and the long names are recorded from BoxLang for the zones people use; any other zone prints the abbreviation of the tz database, which is a number for some zones. `zzzz` (the long name in a format mask) knows only a few zones.
 - A build without the `timezones` feature knows UTC, offsets and a few fixed regions only.
+- BoxLang 1.20.1 formats a date in the default zone even when it carries another one (`now( "UTC" )`), while the BoxLang tests this project transfers (`NowTest`, `DateConvertTest`) expect the zone the date carries. This runtime follows those tests.
 - A date turned into a string is ISO text here (`2026-07-02T03:04:05.000000000Z`), and `{ts '2026-07-02 03:04:05'}` on the JVM.
 - `EST`, `MST` and `HST` are fixed offsets as in Java, and `getTimezoneInfo( "EST" ).timezone` is `-05:00` here and `GMT-05:00` there.
