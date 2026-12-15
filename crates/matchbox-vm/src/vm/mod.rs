@@ -7655,6 +7655,10 @@ impl VM {
                         Ok(value) => value,
                         Err(error) => vm_throw!("{}", error),
                     };
+                    let base_val = match self.static_write_target(base_val) {
+                        Ok(value) => value,
+                        Err(error) => vm_throw!("{}", error),
+                    };
 
                     if let Some(id) = base_val.as_gc_id() {
                         #[cfg(all(target_arch = "wasm32", feature = "js"))]
@@ -7962,6 +7966,10 @@ impl VM {
                     let idx = op0;
                     let name_id = self.read_intern_id(fiber_idx, idx as usize)?;
                     let base_val = self.fibers[fiber_idx].stack.pop().unwrap();
+                    let base_val = match self.static_write_target(base_val) {
+                        Ok(value) => value,
+                        Err(error) => vm_throw!("{}", error),
+                    };
 
                     if let Some(id) = base_val.as_gc_id() {
                         if self.requires_checked_assignment(id) || self.struct_observed(id) {
