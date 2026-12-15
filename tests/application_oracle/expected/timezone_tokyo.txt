@@ -1,0 +1,12 @@
+getTimezone=JT
+summer=2026-07-02 03:04:05 JST +0900 +09:00
+winter=2026-01-02 03:04:05 JST +0900 +09:00
+epoch summer=1782929045000 winter=1767290645000
+parse=03:04 JST
+info=Asia/Tokyo JST JDT Japan Standard Time Japan Daylight Time 32400 0 32400 9 0
+created in utc=12:04 JST
+created in tokyo=03:04 JST
+explicit zone=14:04 EDT
+dateAdd=2026-07-03 03:04 JST
+locale=English (US)
+metadata locale=de_DE

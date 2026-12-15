@@ -1,0 +1,12 @@
+getTimezone=CET
+summer=2026-07-02 03:04:05 CEST +0200 +02:00
+winter=2026-01-02 03:04:05 CET +0100 +01:00
+epoch summer=1782954245000 winter=1767319445000
+parse=03:04 CEST
+info=Europe/Paris CET CEST Central European Standard Time Central European Summer Time 3600 3600000 3600 1 0
+created in utc=05:04 CEST
+created in tokyo=20:04 CEST
+explicit zone=21:04 EDT
+dateAdd=2026-07-03 03:04 CEST
+locale=English (US)
+metadata locale=de_DE

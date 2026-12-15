@@ -1,0 +1,4 @@
+class {
+ function onApplicationStart() { println( "onApplicationStart" ); }
+ function onApplicationEnd() { println( "onApplicationEnd" ); }
+}

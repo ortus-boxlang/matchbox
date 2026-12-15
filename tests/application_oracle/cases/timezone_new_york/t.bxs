@@ -1,0 +1,15 @@
+d = createDateTime( 2026, 7, 2, 3, 4, 5 );
+e = createDateTime( 2026, 1, 2, 3, 4, 5 );
+println( "getTimezone=" & getTimezone() );
+println( "summer=" & dateTimeFormat( d, "yyyy-MM-dd HH:mm:ss z Z XXX" ) );
+println( "winter=" & dateTimeFormat( e, "yyyy-MM-dd HH:mm:ss z Z XXX" ) );
+println( "epoch summer=" & d.getTime() & " winter=" & e.getTime() );
+println( "parse=" & dateTimeFormat( parseDateTime( "2026-07-02 03:04:05" ), "HH:mm z" ) );
+info = getTimezoneInfo();
+println( "info=" & info.timezone & " " & info.shortName & " " & info.shortNameDST & " " & info.name & " " & info.nameDST & " " & info.offset & " " & info.DSTOffset & " " & info.utcTotalOffset & " " & info.utcHourOffset & " " & info.utcMinuteOffset );
+println( "created in utc=" & dateTimeFormat( createDateTime( 2026, 7, 2, 3, 4, 5, 0, "UTC" ), "HH:mm z" ) );
+println( "created in tokyo=" & dateTimeFormat( createDateTime( 2026, 7, 2, 3, 4, 5, 0, "Asia/Tokyo" ), "HH:mm z" ) );
+println( "explicit zone=" & dateTimeFormat( d, "HH:mm z", "America/New_York" ) );
+println( "dateAdd=" & dateTimeFormat( dateAdd( "d", 1, d ), "yyyy-MM-dd HH:mm z" ) );
+println( "locale=" & getLocale() );
+println( "metadata locale=" & getApplicationMetadata().locale );

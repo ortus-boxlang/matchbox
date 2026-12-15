@@ -1,0 +1,4 @@
+onRequestStart
+onRequestEnd
+onError boom rs
+onApplicationEnd

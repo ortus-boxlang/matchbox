@@ -1,0 +1,10 @@
+class {
+	this.name = "md";
+	this.queryOptions = { returnType = "array" };
+	this.XMLSettings = { secureProcessing = false };
+	this.javaSettings = { loadPaths = [ "x" ] };
+	this.sessionTimeout = createTimeSpan( 0, 0, 5, 0 );
+	this.applicationTimeout = 7;
+	this.mappings = { "/a" = "/tmp" };
+	this.datasources = { main = { driver = "sqlite", database = "x.db" } };
+}

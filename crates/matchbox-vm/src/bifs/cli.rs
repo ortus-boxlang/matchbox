@@ -205,6 +205,16 @@ pub fn app_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     vm.construct_class_without_init(class)
 }
 
+/// `__bxAppHas( app, hookName )`: whether the Application listener has a method of that name.
+#[cfg(feature = "bif-cli")]
+pub fn app_has(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let [app, hook] = args else {
+        return Err("__bxAppHas() expects (app, hook)".to_string());
+    };
+    let hook = vm.to_string(*hook);
+    Ok(BxValue::new_bool(vm.has_method_by_value(*app, &hook)))
+}
+
 /// `__bxAppHook( app, hookName, [args], default )`: calls the Application listener method when it
 /// has one. A missing method, or a null result, gives `default` (`true` lets the run continue).
 #[cfg(feature = "bif-cli")]

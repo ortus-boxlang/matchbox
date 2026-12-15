@@ -159,6 +159,10 @@ fn main() {
     if env::var("CARGO_FEATURE_BIF_CLI").is_ok() {
         features.push("bif-cli");
     }
+    // The IANA time zone database, so dates in a native binary follow daylight saving time as they do from source.
+    if env::var("CARGO_FEATURE_TIMEZONES").is_ok() {
+        features.push("timezones");
+    }
 
     // Cranelift is desktop-only; do not forward it to WASM/WASI runners.
     let mut native_features = features.clone();

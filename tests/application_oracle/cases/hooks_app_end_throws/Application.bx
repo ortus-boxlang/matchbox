@@ -1,0 +1,4 @@
+class {
+ this.name = "hooks";
+ function onApplicationEnd() { println( "onApplicationEnd" ); throw( message = "boom ae" ); }
+}

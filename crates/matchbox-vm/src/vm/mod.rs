@@ -1754,6 +1754,11 @@ impl BxVM for VM {
         if let GcObject::Struct(s) = self.heap.get(id) {
             return self.shapes.get_index(s.shape_id, key_id).is_some();
         }
+        // The keys of an instance are the members of its `this` scope and its methods, as on the JVM.
+        if let GcObject::Instance(instance) = self.heap.get(id) {
+            return self.shapes.get_index(instance.shape_id, key_id).is_some()
+                || self.instance_has_method(BxValue::new_ptr(id), key);
+        }
         false
     }
 
@@ -1764,6 +1769,9 @@ impl BxVM for VM {
         if let GcObject::Struct(s) = self.heap.get(id) {
             let keys = self.shape_key_names(s.shape_id);
             return if s.ordered { keys } else { Self::listed_like_boxlang(keys) };
+        }
+        if let GcObject::Instance(instance) = self.heap.get(id) {
+            return Self::listed_like_boxlang(self.instance_key_names(instance.shape_id, &instance.class));
         }
         Vec::new()
     }
@@ -3000,6 +3008,21 @@ impl VM {
 
     /// BoxLang's error for reading a key a struct does not have: the key and the first twenty keys it does have, in
     /// the order the struct lists them, with a count of the rest.
+    /// The keys of an instance seen as a struct: the data members of its `this` scope in the order they were
+    /// assigned, then the names of its methods (the class and its ancestors) that are not hidden helpers.
+    fn instance_key_names(&self, shape_id: u32, class: &Rc<RefCell<BxClass>>) -> Vec<String> {
+        let mut keys = self.shape_key_names(shape_id);
+        let mut seen: HashSet<String> = keys.iter().map(|key| key.to_lowercase()).collect();
+        for class in self.class_chain(class) {
+            for (name, _) in class.borrow().methods.iter() {
+                if !name.starts_with("__") && seen.insert(name.to_lowercase()) {
+                    keys.push(name.clone());
+                }
+            }
+        }
+        keys
+    }
+
     fn missing_key_message(&self, id: usize, key: &str) -> String {
         const LIMIT: usize = 20;
         let keys = BxVM::struct_key_array(self, id);
@@ -7174,6 +7197,29 @@ impl VM {
                                 }, opcode == op::SAFE_INDEX) {
                                     Ok(value) => self.fibers[fiber_idx].stack.push(value),
                                     Err(error) => vm_throw!("{}", error),
+                                }
+                            }
+                            // `instance[ "name" ]` reads the `this` scope and the methods, like `instance.name`.
+                            GcObject::Instance(_) if !index_val.is_number() => {
+                                let key = self.to_string(index_val);
+                                if BxVM::struct_key_exists(self, id, &key) {
+                                    let property = self.instance_property(base_val, &key);
+                                    let value = match property {
+                                        Some(value) => Ok(value),
+                                        None => self.method_reference(base_val, &key, &[]).map_err(|error| error.to_string()),
+                                    };
+                                    match value {
+                                        Ok(value) => self.fibers[fiber_idx].stack.push(value),
+                                        Err(error) => vm_throw!("{}", error),
+                                    }
+                                } else if opcode == op::SAFE_INDEX {
+                                    self.fibers[fiber_idx].stack.push(BxValue::new_null());
+                                } else {
+                                    let message = self.missing_key_message(id, &key);
+                                    flush_ip!();
+                                    self.throw_error(fiber_idx, &message)?;
+                                    frame_changed = true;
+                                    continue 'quantum;
                                 }
                             }
                             _ => {

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::iter::Peekable;
 use std::str::Chars;
 
+use super::zone::Zone;
 use super::{datetime_from_parts, parse_datetime_input, parse_timezone_offset};
 
 pub fn register_math_datetime_bifs(bifs: &mut HashMap<String, NativeBif>) {
@@ -303,9 +304,12 @@ fn create_time(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let minute = args.get(1).map(|v| v.as_number() as u32).unwrap_or(0);
     let second = args.get(2).map(|v| v.as_number() as u32).unwrap_or(0);
     let millis = args.get(3).map(|v| v.as_number() as u32).unwrap_or(0);
-    let tz = args.get(4).map(|v| vm.to_string(*v));
+    let tz = args.get(4).filter(|v| !v.is_null()).map(|v| vm.to_string(*v)).or_else(|| super::default_timezone(vm));
     let dt = datetime_from_parts(1970, 1, 1, hour, minute, second, millis, tz.as_deref())?;
-    Ok(BxValue::new_ptr(vm.datetime_new(dt)))
+    Ok(BxValue::new_ptr(match tz.as_deref() {
+        Some(zone) => vm.datetime_new_with_timezone(dt, zone),
+        None => vm.datetime_new(dt),
+    }))
 }
 
 fn date_compare(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -453,85 +457,28 @@ fn date_part(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     Ok(BxValue::new_number(result))
 }
 
+/// `getTimezoneInfo( [timezone] )`: what BoxLang knows about a zone: its offset, names and daylight saving time.
+/// The zone is the argument, else the default zone of the program.
 fn get_timezone_info(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    let tz_name = args.first().map(|v| vm.to_string(*v));
-    let local_offset = *chrono::Local::now().offset();
-    let local_seconds = local_offset.local_minus_utc();
-    let (id, total_seconds, name, short_name, name_dst, short_name_dst) = match tz_name.as_deref() {
-        Some("UTC") | Some("GMT") | Some("Z") => (
-            tz_name.clone().unwrap_or_else(|| "UTC".to_string()),
-            0,
-            "Coordinated Universal Time".to_string(),
-            "UTC".to_string(),
-            "Coordinated Universal Time".to_string(),
-            "UTC".to_string(),
-        ),
-        Some("US/Hawaii") => (
-            "US/Hawaii".to_string(),
-            -36_000,
-            "Hawaii-Aleutian Standard Time".to_string(),
-            "HST".to_string(),
-            "Hawaii-Aleutian Daylight Time".to_string(),
-            "HDT".to_string(),
-        ),
-        Some(requested) => (
-            requested.to_string(),
-            parse_timezone_offset(Some(requested))
-                .map(|offset| offset.local_minus_utc())
-                .unwrap_or(local_seconds),
-            "Local".to_string(),
-            "Local".to_string(),
-            "Local".to_string(),
-            "Local".to_string(),
-        ),
-        None => (
-            format!(
-                "UTC{}{:02}:{:02}",
-                if local_seconds >= 0 { '+' } else { '-' },
-                local_seconds.abs() / 3600,
-                (local_seconds.abs() % 3600) / 60
-            ),
-            local_seconds,
-            "Local".to_string(),
-            "Local".to_string(),
-            "Local".to_string(),
-            "Local".to_string(),
-        ),
-    };
-    let hour_offset = total_seconds / 3600;
+    let requested = args.first().filter(|v| !v.is_null()).map(|v| vm.to_string(*v));
+    let name = requested.or_else(|| super::default_timezone(vm)).unwrap_or_else(|| "Etc/UTC".to_string());
+    let zone = Zone::resolve(&name).ok_or_else(|| format!("The timezone requested, [{name}], is not a valid timezone identifier."))?;
+    let info = zone.info_at(Utc::now());
+    let total_seconds = info.offset_seconds;
     let minute_offset = (total_seconds.abs() % 3600) / 60;
+    let signed_minutes = if total_seconds < 0 && minute_offset != 0 { -(minute_offset as f64) } else { minute_offset as f64 };
 
     let s = vm.struct_new();
-    let id_ptr = vm.string_new(id.clone());
-    vm.struct_set(s, "id", BxValue::new_ptr(id_ptr));
-    let tz_ptr = vm.string_new(id);
-    vm.struct_set(s, "timezone", BxValue::new_ptr(tz_ptr));
+    for (key, value) in [("id", &info.id), ("timezone", &info.id), ("name", &info.name), ("shortName", &info.short_name), ("nameDST", &info.name_dst), ("shortNameDST", &info.short_name_dst)] {
+        let text = vm.string_new(value.clone());
+        vm.struct_set(s, key, BxValue::new_ptr(text));
+    }
     vm.struct_set(s, "offset", BxValue::new_number(total_seconds as f64));
-    vm.struct_set(s, "utcHourOffset", BxValue::new_number(hour_offset as f64));
-    vm.struct_set(
-        s,
-        "utcMinuteOffset",
-        BxValue::new_number(if total_seconds < 0 {
-            -(minute_offset as f64)
-        } else {
-            minute_offset as f64
-        }),
-    );
-    vm.struct_set(
-        s,
-        "utcTotalOffset",
-        BxValue::new_number(total_seconds.abs() as f64),
-    );
-    vm.struct_set(s, "isDSTon", BxValue::new_bool(false));
-    vm.struct_set(s, "DSTOffset", BxValue::new_number(0.0));
-    let name_ptr = vm.string_new(name);
-    vm.struct_set(s, "name", BxValue::new_ptr(name_ptr));
-    let short_ptr = vm.string_new(short_name);
-    vm.struct_set(s, "shortName", BxValue::new_ptr(short_ptr));
-    let name_dst_ptr = vm.string_new(name_dst);
-    vm.struct_set(s, "nameDST", BxValue::new_ptr(name_dst_ptr));
-    let short_dst_ptr = vm.string_new(short_name_dst);
-    vm.struct_set(s, "shortNameDST", BxValue::new_ptr(short_dst_ptr));
+    vm.struct_set(s, "utcHourOffset", BxValue::new_number((total_seconds / 3600) as f64));
+    vm.struct_set(s, "utcMinuteOffset", BxValue::new_number(signed_minutes));
+    vm.struct_set(s, "utcTotalOffset", BxValue::new_number(total_seconds.abs() as f64));
+    vm.struct_set(s, "isDSTon", BxValue::new_bool(info.is_dst));
+    vm.struct_set(s, "DSTOffset", BxValue::new_number(info.dst_millis as f64));
     Ok(BxValue::new_ptr(s))
 }
 
@@ -540,9 +487,8 @@ fn set_timezone(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
         return Err("setTimezone() expects 1 argument".to_string());
     }
     let tz = vm.to_string(args[0]);
-    let normalized = tz.to_ascii_lowercase();
-    if parse_timezone_offset(Some(&normalized)).is_none() {
-        return Err(format!("Unknown timezone '{}'", tz));
+    if Zone::resolve(&tz).is_none() {
+        return Err(format!("The timezone requested, [{tz}], is not a valid timezone identifier."));
     }
     let ptr = vm.string_new(tz);
     vm.insert_global("__default_timezone".to_string(), BxValue::new_ptr(ptr));
@@ -701,13 +647,10 @@ pub(super) fn time_units(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue,
             BxValue::new_ptr(ptr)
         }
         "timezone" | "gettimezone" => {
-            let timezone = requested_tz
-                .or_else(|| {
-                    vm.resolve_variable_path("__default_timezone")
-                        .map(|v| vm.to_string(v))
-                })
-                .unwrap_or_else(|| "UTC".to_string());
-            let ptr = vm.string_new(timezone);
+            let timezone = requested_tz.or_else(|| super::default_timezone(vm)).unwrap_or_else(|| "UTC".to_string());
+            // `getTimezone()` answers with the generic short name of the zone (`ET`, `JT`).
+            let name = if part == "gettimezone" { Zone::resolve(&timezone).map_or(timezone, |zone| zone.generic_short_name()) } else { timezone };
+            let ptr = vm.string_new(name);
             BxValue::new_ptr(ptr)
         }
         "getnumericdate" => {

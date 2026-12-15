@@ -1,0 +1,4 @@
+class {
+ this.name = "hooks";
+ function onApplicationStart() { println( "onApplicationStart" ); return false; } function onRequestStart() { println( "onRequestStart" ); }
+}
