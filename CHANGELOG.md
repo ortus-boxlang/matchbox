@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **`getTickCount( [unit] )` takes every BoxLang unit**: `nano` is a monotonic timer in nanoseconds (it returned milliseconds), `second` is epoch seconds, `milli` stays the default, and an unknown unit fails.
 - **`--target` takes `native`, `wasi`, `wasm`, `js` or `esp32`**: a Rust target triple no longer selects an embedded runner (use `--target native --platform`), and the `cross-compile` Cargo feature is gone. A macOS binary has no signature until it is signed (`matchbox` signs it ad hoc on a Mac).
 - **`===` compares arrays and structs by value**, as in BoxLang: elements compare with case and never equal a value of another type, and struct keys ignore case and order. They compared by identity.
 - **`arraySort()` is native**: sorting 2000 numbers or strings takes under a millisecond instead of about 250, and a comparator sort is four times faster. The default sort type is `textnocase` and an unknown sort type fails, as in BoxLang.

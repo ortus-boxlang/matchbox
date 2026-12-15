@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
-use web_time::{SystemTime, UNIX_EPOCH};
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const MATH_RNG: &str = "__matchboxMathRng";
@@ -4632,12 +4632,28 @@ fn parse_date_time_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, S
     Ok(BxValue::new_ptr(id))
 }
 
-fn get_tick_count(_vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
-    let start = SystemTime::now();
-    let since_the_epoch = start
-        .duration_since(UNIX_EPOCH)
-        .expect("Time went backwards");
-    Ok(BxValue::new_number(since_the_epoch.as_millis() as f64))
+/// The start of the monotonic timer that `getTickCount( "nano" )` reads, fixed by its first call.
+static NANO_TICK_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
+/// `getTickCount( [unit] )`: the current time in `milli` (the default, epoch milliseconds), `second` (epoch
+/// seconds) or `nano` (a monotonic timer in nanoseconds with an arbitrary origin, like Java's `System.nanoTime()`).
+/// The unit ignores case and surrounding spaces, as in BoxLang.
+///
+/// # Errors
+///
+/// Fails when the unit is not `nano`, `milli` or `second`.
+fn get_tick_count(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let unit = args.first().map_or_else(|| "milli".to_string(), |unit| vm.to_string(*unit)).trim().to_lowercase();
+    let since_the_epoch = || SystemTime::now().duration_since(UNIX_EPOCH).expect("Time went backwards");
+    match unit.as_str() {
+        "nano" => {
+            let origin = *NANO_TICK_ORIGIN.get_or_init(Instant::now);
+            Ok(BxValue::new_integer(origin.elapsed().as_nanos() as i64))
+        }
+        "milli" => Ok(BxValue::new_integer(since_the_epoch().as_millis() as i64)),
+        "second" => Ok(BxValue::new_integer(since_the_epoch().as_secs() as i64)),
+        _ => Err(format!("Invalid unit [{}] for getTickCount(). Valid units are: nano, milli, second.", unit)),
+    }
 }
 
 fn sleep(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
