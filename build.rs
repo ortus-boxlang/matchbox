@@ -203,6 +203,7 @@ fn main() {
         // ponytail: shared stub cache; serialize differing-feature builds until per-build stub paths are needed.
         let sources_to_watch = [
             Path::new(&root_dir).join("crates/matchbox-runner/src/main.rs"),
+            Path::new(&root_dir).join("crates/matchbox-runner/build.rs"),
             Path::new(&root_dir).join("crates/matchbox-runner/Cargo.toml"),
             Path::new(&root_dir).join("crates/matchbox-utility"),
             Path::new(&root_dir).join("crates/matchbox-vm/src"),
@@ -503,121 +504,23 @@ fn main() {
         }
     }
 
-    if cfg!(feature = "cross-compile") {
-        let targets = vec![
-            (
-                "x86_64-unknown-linux-gnu",
-                "runner_stub_x86_64-unknown-linux-gnu",
-                "matchbox_runner",
-            ),
-            (
-                "i686-unknown-linux-gnu",
-                "runner_stub_i686-unknown-linux-gnu",
-                "matchbox_runner",
-            ),
-            (
-                "aarch64-unknown-linux-gnu",
-                "runner_stub_aarch64-unknown-linux-gnu",
-                "matchbox_runner",
-            ),
-            (
-                "armv7-unknown-linux-gnueabihf",
-                "runner_stub_armv7-unknown-linux-gnueabihf",
-                "matchbox_runner",
-            ),
-            (
-                "x86_64-apple-darwin",
-                "runner_stub_x86_64-apple-darwin",
-                "matchbox_runner",
-            ),
-            (
-                "aarch64-apple-darwin",
-                "runner_stub_aarch64-apple-darwin",
-                "matchbox_runner",
-            ),
-            (
-                "x86_64-pc-windows-msvc",
-                "runner_stub_x86_64-pc-windows-msvc.exe",
-                "matchbox_runner.exe",
-            ),
-            (
-                "aarch64-pc-windows-msvc",
-                "runner_stub_aarch64-pc-windows-msvc.exe",
-                "matchbox_runner.exe",
-            ),
-            (
-                "x86_64-pc-windows-gnu",
-                "runner_stub_x86_64-pc-windows-gnu.exe",
-                "matchbox_runner.exe",
-            ),
-        ];
-
-        for (target, dest, src) in targets {
-            // Skip macOS targets on Linux unless specifically requested, as they need osxcross/zig
-            if cfg!(target_os = "linux") && target.contains("apple") {
-                let dest_path = stub_dest_dir.join(dest);
-                if dest_path.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-                    stubs_rs_content.push_str(&format!(
-                        "    (\n        \"{}\",\n        include_bytes!(\"../stubs/{}\"),\n    ),\n",
-                        target, dest
-                    ));
-                } else {
-                    println!(
-                        "Cross-compile stub {} is unavailable; it will not be embedded",
-                        dest
-                    );
-                }
-                continue;
-            }
-
-            let available = build_stub(
-                Some(target),
-                dest,
-                src,
-                target,
-                &mut stubs_rs_content,
-                &native_stub_features,
-            );
-            if target == host {
-                if available {
-                    stubs_rs_content.push_str(&format!(
-                        "    (\n        \"host\",\n        include_bytes!(\"../stubs/{}\"),\n    ),\n",
-                        dest
-                    ));
-                } else {
-                    panic!(
-                        "Host runner stub for target {} is required but unavailable",
-                        host
-                    );
-                }
-            }
-        }
-    } else {
-        let native_src_name = if cfg!(windows) {
-            "matchbox_runner.exe"
-        } else {
-            "matchbox_runner"
-        };
-        let dest_name = format!("runner_stub_{}", host);
-        let available = build_stub(
-            None,
-            &dest_name,
-            native_src_name,
-            "host",
-            &mut stubs_rs_content,
-            &native_stub_features,
+    // The runner of the platform this MatchBox is built for. Runners for other platforms are not embedded:
+    // `matchbox --platform` fetches them (see src/runners.rs).
+    let exe_suffix = if host.contains("windows") { ".exe" } else { "" };
+    let dest_name = format!("runner_stub_{host}{exe_suffix}");
+    let src_name = format!("matchbox_runner{exe_suffix}");
+    if !build_stub(
+        Some(&host),
+        &dest_name,
+        &src_name,
+        "host",
+        &mut stubs_rs_content,
+        &native_stub_features,
+    ) {
+        panic!(
+            "Host runner stub for target {} is required but unavailable",
+            host
         );
-        if available {
-            stubs_rs_content.push_str(&format!(
-                "    (\n        \"{}\",\n        include_bytes!(\"../stubs/{}\"),\n    ),\n",
-                host, dest_name
-            ));
-        } else {
-            panic!(
-                "Host runner stub for target {} is required but unavailable",
-                host
-            );
-        }
     }
 
     stubs_rs_content.push_str("];\n\n");

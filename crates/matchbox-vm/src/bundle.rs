@@ -281,25 +281,22 @@ pub struct Application {
     pub templates: crate::templates::Templates,
 }
 impl Application {
+    /// Reads the application out of an executable (or a bare `.bxb` file) built by [`Application::append_to`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file carries no payload (see [`crate::payload::locate`]) or the payload does not decode.
     pub fn from_executable(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() < 16 || !bytes.ends_with(MAGIC) {
-            bail!("No native module application footer");
-        }
-        let length = u64::from_le_bytes(bytes[bytes.len() - 16..bytes.len() - 8].try_into()?);
-        let length = usize::try_from(length)?;
-        let end = bytes.len() - 16;
-        let start = end
-            .checked_sub(length)
-            .context("Invalid native application length")?;
-        Ok(crate::types::shared::decode(&bytes[start..end])?)
+        Ok(crate::types::shared::decode(crate::payload::locate(bytes)?)?)
     }
+    /// Attaches the application to `runner` where the runner's format keeps it (see [`crate::payload`]); an
+    /// empty `runner` gives a bare `.bxb` file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the application does not encode or the runner cannot take the payload.
     pub fn append_to(&self, runner: &[u8]) -> Result<Vec<u8>> {
-        let payload = crate::types::shared::encode(self)?;
-        let mut bytes = runner.to_vec();
-        bytes.extend_from_slice(&payload);
-        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(MAGIC);
-        Ok(bytes)
+        crate::payload::insert(runner, &crate::types::shared::encode(self)?)
     }
     /// Gives the program what it carries besides its code: the packed resource files, the `expandPath` mappings
     /// and the packed templates `include` serves (see [`crate::templates`]). Every runner that has no compiler
