@@ -3745,7 +3745,8 @@ impl Compiler {
         if self.find_class_constant(class_name)?.is_some() {
             return Ok(false);
         }
-        Ok(self.find_source_file(class_name).is_ok())
+        // Only a class file is a class: `new T()` never runs the script `T.bxs`.
+        Ok(self.find_source_file(class_name).is_ok_and(|file| file.extension().is_some_and(|extension| extension == "bx")))
     }
 
     fn find_class_constant(&mut self, class_name: &str) -> Result<Option<Shared<BxClass>>> {
@@ -4149,65 +4150,42 @@ impl Compiler {
     fn find_source_file(&self, dotted_path: &str) -> Result<PathBuf> {
         self.source_dependencies.store(true, Ordering::Relaxed);
         let base_path = Path::new(&dotted_path.replace('.', "/")).to_path_buf();
+        let plain = base_path.components().count() == 1;
+        // A dotted path tries `.bxs` first and falls back to `.bx` for BoxLang compatibility. A plain name is a class
+        // of the folder, so a class file comes first: where file names ignore case, `T.bxs` would otherwise be the
+        // script `t.bxs` that asks for `new T()`.
+        let extensions: [&str; 2] = if plain { ["bx", "bxs"] } else { ["bxs", "bx"] };
+        let existing = |base: &Path| extensions.iter().map(|extension| base.with_extension(extension)).find(|file| file.exists());
 
-        // Try .bxs first, then fall back to .bx for BoxLang compatibility.
-        let with_bxs = base_path.with_extension("bxs");
-        if with_bxs.exists() {
-            return Ok(with_bxs);
-        }
-        let with_bx = base_path.with_extension("bx");
-        if with_bx.exists() {
-            return Ok(with_bx);
+        if let Some(found) = existing(&base_path) {
+            return Ok(found);
         }
 
         // If the path is a simple name (single component) and source_dir is set,
         // try resolving relative to that directory (e.g. sibling interfaces).
-        if base_path.components().count() == 1 {
-            if let Some(ref dir) = self.source_dir {
-                let rel_bxs = dir.join(&base_path).with_extension("bxs");
-                if rel_bxs.exists() {
-                    return Ok(rel_bxs);
-                }
-                let rel_bx = dir.join(&base_path).with_extension("bx");
-                if rel_bx.exists() {
-                    return Ok(rel_bx);
-                }
+        if plain {
+            if let Some(found) = self.source_dir.as_ref().and_then(|dir| existing(&dir.join(&base_path))) {
+                return Ok(found);
             }
         }
 
         // Mappings (BoxLang order: relative path, then mappings).
         for base in crate::mappings::candidates(&self.mappings, dotted_path) {
-            let with_bxs = base.with_extension("bxs");
-            if with_bxs.exists() {
-                return Ok(with_bxs);
-            }
-            let with_bx = base.with_extension("bx");
-            if with_bx.exists() {
-                return Ok(with_bx);
+            if let Some(found) = existing(&base) {
+                return Ok(found);
             }
         }
 
         // Class paths of the Application.bx (`this.classPaths`, `this.customComponentPaths`).
         for base in crate::mappings::class_path_candidates(&self.class_paths, dotted_path) {
-            for extension in ["bxs", "bx"] {
-                let found = base.with_extension(extension);
-                if found.exists() {
-                    return Ok(found);
-                }
+            if let Some(found) = existing(&base) {
+                return Ok(found);
             }
         }
 
         // Not found relative to the working directory: try the entry script's directory.
-        if let Some(ref root) = self.root_dir {
-            let from_root = root.join(&base_path);
-            let rel_bxs = from_root.with_extension("bxs");
-            if rel_bxs.exists() {
-                return Ok(rel_bxs);
-            }
-            let rel_bx = from_root.with_extension("bx");
-            if rel_bx.exists() {
-                return Ok(rel_bx);
-            }
+        if let Some(found) = self.root_dir.as_ref().and_then(|root| existing(&root.join(&base_path))) {
+            return Ok(found);
         }
 
         bail!(
