@@ -56,7 +56,7 @@ impl Zone {
         let aliased = SHORT_IDS.iter().find(|(short, _)| short.eq_ignore_ascii_case(name)).map_or(name, |(_, region)| region);
         #[cfg(feature = "timezones")]
         if let Some(region) = region_by_name(aliased) {
-            return Some(Zone { id: aliased.to_string(), kind: Kind::Region(region) });
+            return Some(Zone { id: region.name().to_string(), kind: Kind::Region(region) });
         }
         #[cfg(not(feature = "timezones"))]
         let _ = aliased;
