@@ -8,6 +8,8 @@
 //! the test certificate authority, `identity.p12` (password `changeit`) a certificate for `localhost` and
 //! `127.0.0.1` signed by it.
 
+#![cfg(all(feature = "bif-socket", not(target_arch = "wasm32"), not(target_os = "espidf")))]
+
 use p12_keystore::{Certificate, KeyStore, KeyStoreEntry, PrivateKeyChain};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
 use std::{fs, path::Path, process::Command};

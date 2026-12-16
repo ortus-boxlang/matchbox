@@ -79,9 +79,10 @@ impl TlsOptions {
             Some(value) if vm.to_string(value).eq_ignore_ascii_case("required") => true,
             Some(_) => return Err("The tls option clientAuth must be false or \"required\"".to_string()),
         };
-        let verify = find(vm, "verify")
-            .map(|value| vm.to_string(value).trim().eq_ignore_ascii_case("true"))
-            .unwrap_or(true);
+        let verify = match find(vm, "verify") {
+            Some(value) => boolean_of(vm, value, "verify")?,
+            None => true,
+        };
         Ok(Some(Self {
             verify,
             trust: text(vm, "trust"),
@@ -194,6 +195,27 @@ impl TlsOptions {
             .collect();
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(entry.key().to_vec()));
         Ok(Some((chain, key)))
+    }
+}
+
+/// Reads a boolean the way BoxLang does: `true`, `false`, a number (zero is false) or `yes`, `no`, `true`, `false` as text.
+///
+/// # Errors
+/// Returns an error for any other value, so a misspelled `verify` can never switch verification off by accident.
+fn boolean_of(vm: &dyn BxVM, value: BxValue, name: &str) -> Result<bool, String> {
+    if value.is_bool() {
+        return Ok(value.as_bool());
+    }
+    if value.is_number() {
+        return Ok(if value.is_int() { value.as_int() != 0 } else { value.as_number() != 0.0 });
+    }
+    match vm.to_string(value).trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" => Ok(true),
+        "false" | "no" => Ok(false),
+        other => match other.parse::<f64>() {
+            Ok(number) => Ok(number != 0.0),
+            Err(_) => Err(format!("The tls option {name} must be true or false")),
+        },
     }
 }
 

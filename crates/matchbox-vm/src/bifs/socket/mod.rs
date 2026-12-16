@@ -25,6 +25,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tls::TlsOptions;
 use transport::{Address, Listener, Stream};
@@ -37,8 +38,36 @@ const READ_CHUNK: usize = 8 * 1024;
 const DEFAULT_BACKLOG: i32 = 50;
 /// The default `receive()` size: the largest UDP payload.
 const DEFAULT_DATAGRAM: usize = 65507;
+/// How many TCP connects may be in progress at once. Each runs on a worker thread until it connects or gives up.
+const MAX_CONNECT_WORKERS: usize = 64;
+/// How long one connect attempt may take when the socket has no timeout.
+const DEFAULT_CONNECT_LIMIT: Duration = Duration::from_secs(30);
 /// The option keys of `socketNew()`, lower case.
 const OPTION_KEYS: [&str; 4] = ["type", "tls", "charset", "timeout"];
+
+/// How many connect worker threads run now.
+static CONNECT_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts a connect worker thread while it lives.
+struct WorkerSlot;
+
+impl WorkerSlot {
+    /// Takes a place among the running connect workers, or `None` when all places are taken.
+    fn take() -> Option<Self> {
+        if CONNECT_WORKERS.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECT_WORKERS {
+            CONNECT_WORKERS.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self)
+    }
+}
+
+impl Drop for WorkerSlot {
+    /// Gives the place back.
+    fn drop(&mut self) {
+        CONNECT_WORKERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// The kind of socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,10 +180,16 @@ pub(crate) struct SocketObject {
     inbox: Vec<u8>,
     /// True once the peer ended the stream.
     eof: bool,
-    /// The deadline of each call that waits, by call name; `None` for no limit.
-    deadlines: HashMap<&'static str, Option<Instant>>,
-    /// How much of the pending `write()` went out already.
+    /// The deadline of each call that waits, by call name and the fiber that made the call; `None` for no limit.
+    deadlines: HashMap<(&'static str, usize), Option<Instant>>,
+    /// The fiber whose `write()` is in progress. Other writers wait until it is done, so their bytes do not mix.
+    writer: Option<usize>,
+    /// How much of the pending `write()` of [`Self::writer`] went out already.
     written: usize,
+    /// The fiber that makes the call running now.
+    fiber: usize,
+    /// How far into the inbox `readLine()` has looked for a line feed, so each byte is scanned once.
+    scanned: usize,
 }
 
 impl fmt::Debug for SocketObject {
@@ -252,7 +287,10 @@ impl SocketObject {
             inbox: Vec::new(),
             eof: false,
             deadlines: HashMap::new(),
+            writer: None,
             written: 0,
+            fiber: 0,
+            scanned: 0,
         }
     }
 
@@ -295,11 +333,11 @@ impl SocketObject {
         let now = Instant::now();
         let deadline = *self
             .deadlines
-            .entry(call)
+            .entry((call, self.fiber))
             .or_insert_with(|| (timeout_ms > 0).then(|| now + Duration::from_millis(timeout_ms)));
         match deadline {
             Some(deadline) if now >= deadline => {
-                self.deadlines.remove(call);
+                self.deadlines.remove(&(call, self.fiber));
                 Fail::Timeout(format!("{call}() timed out after {timeout_ms} ms"))
             }
             _ => Fail::Block,
@@ -323,6 +361,7 @@ impl SocketObject {
         self.connecting = None;
         self.udp = None;
         self.inbox.clear();
+        self.scanned = 0;
         self.state = State::Closed;
     }
 
@@ -425,7 +464,16 @@ impl SocketObject {
         let timeout = self.timeout_of(timeout);
         if self.stream.is_none() {
             if self.kind == Kind::Unix {
-                return self.connect_unix();
+                return match self.connect_unix() {
+                    Err(Fail::Block) => match self.blocked("connect", timeout) {
+                        Fail::Timeout(message) => {
+                            self.state = State::New;
+                            Err(Fail::Timeout(message))
+                        }
+                        other => Err(other),
+                    },
+                    other => other,
+                };
             }
             if !self.connect_attempt()? {
                 return match self.blocked("connect", timeout) {
@@ -460,34 +508,52 @@ impl SocketObject {
         }
         let host = text_arg(vm, args.first(), "host")?;
         let port = port_arg(vm, args.get(1))?;
+        let slot = WorkerSlot::take().ok_or_else(|| Fail::Socket("Too many connections are being opened at once".to_string()))?;
+        let limit = if self.timeout_ms > 0 { Duration::from_millis(self.timeout_ms) } else { DEFAULT_CONNECT_LIMIT };
         let (sender, outcome) = mpsc::channel();
         let target = host.clone();
         std::thread::spawn(move || {
-            // The receiver is gone when the socket was closed or timed out; the result is not needed then.
-            let _ = sender.send(TcpStream::connect((target.as_str(), port)));
+            let _slot = slot;
+            // Each address gets at most `limit`, so the thread ends soon after the socket gave up on it. The receiver is gone then.
+            let result = (target.as_str(), port).to_socket_addrs().and_then(|addresses| {
+                let mut last = io::Error::other("the host has no address");
+                for address in addresses {
+                    match TcpStream::connect_timeout(&address, limit) {
+                        Ok(stream) => return Ok(stream),
+                        Err(error) => last = error,
+                    }
+                }
+                Err(last)
+            });
+            let _ = sender.send(result);
         });
         self.connecting = Some(Connecting { host, port, outcome });
         self.state = State::Connecting;
         Ok(())
     }
 
-    /// Connects the unix socket; this does not wait, so the call finishes at once.
+    /// Tries to connect the unix socket without waiting.
+    ///
+    /// A listener whose queue of waiting clients is full refuses a non-blocking connect with "would block"; the call
+    /// then returns [`Fail::Block`] and is tried again.
     #[cfg(unix)]
     fn connect_unix(&mut self) -> Res<()> {
-        let path = self.bind_path.take().unwrap_or_default();
-        let result = std::os::unix::net::UnixStream::connect(&path).and_then(|stream| {
-            stream.set_nonblocking(true)?;
-            Ok(stream)
-        });
-        match result {
-            Ok(stream) => {
-                self.stream = Some(Stream::Unix(stream));
+        let path = self.bind_path.clone().unwrap_or_default();
+        let describe = |error: io::Error| Fail::Socket(format!("Could not connect to {path}: {error}"));
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None).map_err(describe)?;
+        socket.set_nonblocking(true).map_err(describe)?;
+        let address = socket2::SockAddr::unix(&path).map_err(describe)?;
+        match socket.connect(&address) {
+            Ok(()) => {
+                self.bind_path = None;
+                self.stream = Some(Stream::Unix(socket.into()));
                 self.state = State::Connected;
                 Ok(())
             }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(Fail::Block),
             Err(error) => {
                 self.state = State::New;
-                fail(format!("Could not connect to {path}: {error}"))
+                Err(describe(error))
             }
         }
     }
@@ -525,9 +591,17 @@ impl SocketObject {
         self.connected_host = Some(connecting.host.clone());
         match &self.tls {
             Some(tls) => {
-                let stream = client_stream(tls, &connecting.host, tcp).map_err(Fail::Socket)?;
-                self.stream = Some(stream);
-                self.handshaking = true;
+                match client_stream(tls, &connecting.host, tcp) {
+                    Ok(stream) => {
+                        self.stream = Some(stream);
+                        self.handshaking = true;
+                    }
+                    Err(message) => {
+                        // The connection is dropped; the socket is new again, so a corrected setting can be tried.
+                        self.state = State::New;
+                        return fail(message);
+                    }
+                }
             }
             None => self.stream = Some(Stream::Tcp(tcp)),
         }
@@ -578,12 +652,14 @@ impl SocketObject {
                 self.tls = Some(TlsOptions::defaults());
             }
             let tls = self.tls.clone().unwrap_or_else(TlsOptions::defaults);
+            // Everything that can fail on the settings fails before the connection is taken out of the socket.
+            let server_config = if self.accepted { Some(tls.server_config().map_err(Fail::Socket)?) } else { None };
             let tcp = match self.stream.take() {
                 Some(stream) => stream.into_tcp().map_err(|_| Fail::Socket("startTls() needs a plain tcp connection".to_string()))?,
                 None => return fail("startTls() cannot be used, the socket is closed"),
             };
-            let upgraded = if self.accepted {
-                server_stream(&tls.server_config().map_err(Fail::Socket)?, tcp)
+            let upgraded = if let Some(config) = &server_config {
+                server_stream(config, tcp)
             } else {
                 let host = self.connected_host.clone().unwrap_or_default();
                 client_stream(&tls, &host, tcp)
@@ -645,7 +721,8 @@ impl SocketObject {
                     return Ok(count);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                // A peer that hangs up without the TLS close notice ends the stream, but not before the handshake is done.
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof && !stream.is_handshaking() => {
                     self.eof = true;
                     return Ok(0);
                 }
@@ -659,7 +736,10 @@ impl SocketObject {
         self.require_stream("readLine")?;
         let timeout = self.timeout_of(timeout);
         loop {
-            if let Some(end) = self.inbox.iter().position(|byte| *byte == b'\n') {
+            let from = self.scanned.min(self.inbox.len());
+            if let Some(offset) = self.inbox[from..].iter().position(|byte| *byte == b'\n') {
+                let end = from + offset;
+                self.scanned = 0;
                 let mut line: Vec<u8> = self.inbox.drain(..=end).collect();
                 line.pop();
                 if line.last() == Some(&b'\r') {
@@ -667,6 +747,7 @@ impl SocketObject {
                 }
                 return Ok(Some(self.charset.decode_all(&line)));
             }
+            self.scanned = self.inbox.len();
             if self.inbox.len() > MAX_LINE_BYTES {
                 return fail(format!("A line is longer than {MAX_LINE_BYTES} bytes"));
             }
@@ -675,6 +756,7 @@ impl SocketObject {
                     return Ok(None);
                 }
                 let rest = std::mem::take(&mut self.inbox);
+                self.scanned = 0;
                 return Ok(Some(self.charset.decode_all(&rest)));
             }
             match self.fill() {
@@ -692,6 +774,7 @@ impl SocketObject {
         loop {
             if !self.inbox.is_empty() || max == 0 {
                 let count = max.min(self.inbox.len());
+                self.scanned = 0;
                 return Ok(Some(self.inbox.drain(..count).collect()));
             }
             if self.eof {
@@ -709,6 +792,10 @@ impl SocketObject {
     fn write_all(&mut self, call: &'static str, bytes: &[u8], timeout: Option<u64>) -> Res<()> {
         self.require_stream(call)?;
         let timeout = self.timeout_of(timeout);
+        match self.writer {
+            Some(owner) if owner != self.fiber => return Err(self.blocked(call, timeout)),
+            _ => self.writer = Some(self.fiber),
+        }
         while self.written < bytes.len() {
             let offset = self.written;
             let Some(stream) = self.stream.as_mut() else {
@@ -753,12 +840,11 @@ impl SocketObject {
             .first()
             .ok_or_else(|| Fail::Socket(format!("Could not resolve {host}")))?;
         let socket = self.datagram_socket(address.is_ipv6())?;
-        loop {
-            match socket.send_to(&bytes, address) {
-                Ok(_) => return Ok(()),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => std::thread::yield_now(),
-                Err(error) => return fail(format!("send() failed: {error}")),
-            }
+        let sent = socket.send_to(&bytes, address);
+        match sent {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(self.blocked("send", self.timeout_ms)),
+            Err(error) => fail(format!("send() failed: {error}")),
         }
     }
 
@@ -983,9 +1069,15 @@ impl BxNativeObject for SocketObject {
     /// `BoxSocketTimeoutException` when a wait ran out.
     fn call_method(&mut self, vm: &mut dyn BxVM, id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
         let lower = name.to_ascii_lowercase();
+        self.fiber = vm.current_fiber_handle().unwrap_or(0);
         let outcome = self.dispatch(vm, id, &lower, args);
         if !matches!(outcome, Err(Fail::Block)) {
-            self.deadlines.remove(call_key(&lower));
+            self.deadlines.remove(&(call_key(&lower), self.fiber));
+            // A write that ended, in success or failure, gives up its place and its progress.
+            if matches!(lower.as_str(), "write" | "writeline") && self.writer == Some(self.fiber) {
+                self.writer = None;
+                self.written = 0;
+            }
         }
         finish(vm, outcome)
     }
@@ -1002,6 +1094,7 @@ fn call_key(name: &str) -> &'static str {
         "write" => "write",
         "writeline" => "writeLine",
         "receive" => "receive",
+        "send" => "send",
         _ => "",
     }
 }

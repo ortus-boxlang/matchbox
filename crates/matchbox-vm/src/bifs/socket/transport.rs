@@ -79,6 +79,15 @@ impl Stream {
         }
     }
 
+    /// True while a TLS handshake has not finished.
+    pub(super) fn is_handshaking(&self) -> bool {
+        match self {
+            Stream::TlsClient(stream) => stream.conn.is_handshaking(),
+            Stream::TlsServer(stream) => stream.conn.is_handshaking(),
+            _ => false,
+        }
+    }
+
     /// The local address of the connection.
     pub(super) fn local_addr(&self) -> Option<Address> {
         match self {
