@@ -18,10 +18,11 @@ use crate::types::{BxNativeObject, BxVM, BxValue, WOULD_BLOCK};
 use rustls::{ClientConnection, ServerConfig, ServerConnection, StreamOwned};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,18 +97,18 @@ fn fail<T>(message: impl Into<String>) -> Res<T> {
     Err(Fail::Socket(message.into()))
 }
 
-/// A connect that is still going: the addresses left to try and the attempt in flight.
+/// A connect that is still going, running on a worker thread.
+///
+/// The standard library's blocking connect is the one call that behaves the same on every platform (a
+/// non-blocking connect reports its result differently on Windows), so it runs on its own thread and the fiber
+/// checks on it. The thread resolves the host and tries each address in turn.
 struct Connecting {
     /// The host name as the script gave it, for TLS verification and error messages.
     host: String,
     /// The port.
     port: u16,
-    /// The resolved addresses not tried yet.
-    addresses: VecDeque<SocketAddr>,
-    /// The non-blocking connect in flight.
-    attempt: Option<Socket>,
-    /// The error of the last failed attempt.
-    last_error: String,
+    /// Where the worker thread sends the connected stream, or the error.
+    outcome: Receiver<io::Result<TcpStream>>,
 }
 
 /// A `socketNew()` socket.
@@ -459,8 +460,13 @@ impl SocketObject {
         }
         let host = text_arg(vm, args.first(), "host")?;
         let port = port_arg(vm, args.get(1))?;
-        let addresses = resolve(&host, port)?.into();
-        self.connecting = Some(Connecting { host, port, addresses, attempt: None, last_error: String::new() });
+        let (sender, outcome) = mpsc::channel();
+        let target = host.clone();
+        std::thread::spawn(move || {
+            // The receiver is gone when the socket was closed or timed out; the result is not needed then.
+            let _ = sender.send(TcpStream::connect((target.as_str(), port)));
+        });
+        self.connecting = Some(Connecting { host, port, outcome });
         self.state = State::Connecting;
         Ok(())
     }
@@ -496,47 +502,25 @@ impl SocketObject {
     /// Moves a TCP connect forward. Returns true when connected, false when it has to wait.
     ///
     /// # Errors
-    /// Fails when every address was tried.
+    /// Fails when the worker thread could not connect.
     fn connect_attempt(&mut self) -> Res<bool> {
-        loop {
-            let Some(connecting) = self.connecting.as_mut() else {
-                return fail("connect() cannot be used, the socket is closed");
-            };
-            if let Some(attempt) = &connecting.attempt {
-                match attempt.take_error() {
-                    Ok(Some(error)) | Err(error) => {
-                        connecting.last_error = error.to_string();
-                        connecting.attempt = None;
-                        continue;
-                    }
-                    Ok(None) => {}
-                }
-                match attempt.peer_addr() {
-                    Ok(_) => break,
-                    Err(error) if error.kind() == io::ErrorKind::NotConnected => return Ok(false),
-                    Err(error) => {
-                        connecting.last_error = error.to_string();
-                        connecting.attempt = None;
-                        continue;
-                    }
-                }
-            }
-            let Some(address) = connecting.addresses.pop_front() else {
-                let message = format!("Could not connect to {}:{}: {}", connecting.host, connecting.port, connecting.last_error);
-                self.connecting = None;
-                self.state = State::New;
-                return fail(message);
-            };
-            match start_attempt(address) {
-                Ok(socket) => connecting.attempt = Some(socket),
-                Err(error) => connecting.last_error = error.to_string(),
-            }
-        }
-        let connecting = self.connecting.take().ok_or_else(|| Fail::Socket("connect() failed".to_string()))?;
-        let Some(socket) = connecting.attempt else {
-            return fail("connect() failed");
+        let Some(connecting) = self.connecting.as_ref() else {
+            return fail("connect() cannot be used, the socket is closed");
         };
-        let tcp: TcpStream = socket.into();
+        let result = match connecting.outcome.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => Err(io::Error::other("the connect thread stopped")),
+        };
+        let connecting = self.connecting.take().ok_or_else(|| Fail::Socket("connect() failed".to_string()))?;
+        let tcp = match result {
+            Ok(tcp) => tcp,
+            Err(error) => {
+                self.state = State::New;
+                return fail(format!("Could not connect to {}:{}: {error}", connecting.host, connecting.port));
+            }
+        };
+        tcp.set_nonblocking(true).map_err(|error| Fail::Socket(format!("connect() failed: {error}")))?;
         let _ = tcp.set_nodelay(true);
         self.connected_host = Some(connecting.host.clone());
         match &self.tls {
@@ -783,11 +767,12 @@ impl SocketObject {
         self.require_kind("receive", Kind::Udp)?;
         self.require_state("receive", &[State::New, State::Connected])?;
         let timeout = self.timeout_of(timeout);
-        let mut buffer = vec![0u8; max.map_or(DEFAULT_DATAGRAM, |max| max as usize)];
+        // Receive into a full size buffer and cut afterwards: Windows fails a receive into a smaller one.
+        let mut buffer = vec![0u8; DEFAULT_DATAGRAM];
         let socket = self.datagram_socket(false)?;
         match socket.recv_from(&mut buffer) {
             Ok((count, from)) => {
-                buffer.truncate(count);
+                buffer.truncate(max.map_or(count, |max| count.min(max as usize)));
                 Ok((buffer, from))
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(self.blocked("receive", timeout)),
@@ -845,22 +830,6 @@ impl SocketObject {
         }
         self.bind_path.clone().map(|path| Address::Path(Some(path)))
     }
-}
-
-/// Starts a non-blocking connect to `address`.
-fn start_attempt(address: SocketAddr) -> io::Result<Socket> {
-    let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))?;
-    socket.set_nonblocking(true)?;
-    match socket.connect(&address.into()) {
-        Ok(()) => Ok(socket),
-        Err(error) if in_progress(&error) => Ok(socket),
-        Err(error) => Err(error),
-    }
-}
-
-/// True when `error` only says the connect is still going.
-fn in_progress(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::WouldBlock || error.raw_os_error() == Some(libc::EINPROGRESS)
 }
 
 /// A TLS client stream over `tcp`; the handshake runs on the first calls to [`Stream::handshake_step`].
