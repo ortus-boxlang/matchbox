@@ -109,3 +109,20 @@ fn the_options_are_checked_against_each_other() {
         assert!(!ok && err.contains(message), "{args:?}: {err}");
     }
 }
+
+/// `--build-module` takes a Rust target triple (module artifacts are keyed by it), not one of the `--target` names
+/// of a program build.
+#[test]
+fn build_module_still_takes_a_rust_target_triple() {
+    let dir = project();
+    let module = dir.path().join("fixture");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("ModuleConfig.bx"), "class { function configure() {} }").unwrap();
+    fs::write(module.join("box.json"), r#"{"name":"fixture","version":"1.0.0","slug":"fixture"}"#).unwrap();
+    for triple in ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"] {
+        let (ok, _, err) = matchbox(dir.path(), &["--build-module", "fixture", "--target", triple, "--output", "fixture.bxb"]);
+        assert!(ok, "{triple}: {err}");
+    }
+    let (ok, _, err) = matchbox(dir.path(), &["--build-module", "fixture", "--platform", "linux-aarch64", "--target", "native"]);
+    assert!(!ok && err.contains("apply to native builds"), "{err}");
+}
