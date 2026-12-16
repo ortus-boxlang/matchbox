@@ -96,7 +96,7 @@ pub(crate) fn record(
         "classLoader": null, "jarModule": false, "jdbcDrivers": [],
         "activationTime": 0, "registrationTime": 0,
         // MatchBox's own addition: which runtime produced the record.
-        "runtime": {"name": "matchbox", "version": env!("CARGO_PKG_VERSION")},
+        "runtime": {"name": "matchbox", "version": crate::build_info::VERSION},
         "Id": uuid::Uuid::new_v4().to_string(),
     });
     let mut fields = HashMap::new();

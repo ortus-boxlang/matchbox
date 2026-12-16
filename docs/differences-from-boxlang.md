@@ -161,6 +161,22 @@ Supported scopes in MatchBox:
 
 The `variables` scope is a struct, as in BoxLang: `variables.keyExists( "a" )`, `variables.count()`, `variables.each( fn )`, `variables[ "a" ]` and every other struct member function work on it, in a class and in a script. `this` is not a struct, in BoxLang or here, so `this.keyExists()` is an error. Difference: the script-level `variables` scope is backed by the VM's globals, so listing it (`keyArray()`, `count()`) also shows the prelude functions (built-ins written in BoxLang) that the program uses; the native built-ins and the `server` and `request` scopes are left out.
 
+### The `server` scope
+
+`server` has the keys of BoxLang's, filled in by MatchBox:
+
+| Key | On MatchBox |
+| :--- | :--- |
+| `boxlang` | This MatchBox build: `version`, `buildDate`, `boxlangId` (the git commit), `codename` (empty), `compiler` (`matchbox`), `runtimeHome` (the MatchBox home), `cliMode`, `debugMode`, `jarMode` and `webMode`, and `modules`: each loaded module with the fields BoxLang lists. `getBoxVersionInfo()` reports the same build. |
+| `cli` | `args`, `parsed`, `command` and `executionPath`, as in BoxLang. |
+| `os` | `name`, `arch`, `archModel`, `version`, `hostname`, `ipAddress`, `macAddress` and `additionalinformation`, spelled as the JVM spells them (`amd64`, `Mac OS X`), so code that compares them works on both runtimes. |
+| `separator` | The `file`, `path` and `line` separators. |
+| `java` | Empty: there is no JVM. |
+| `rust` | MatchBox's counterpart of `java`: `version` (of the Rust compiler), `target` (the Rust target triple), `archModel` (the Rust name of the CPU), `executionPath` and `pid`. Not in BoxLang. |
+| `system` | `environment`, the environment variables, and `properties`: the JVM properties that mean something here (`file.separator`, `line.separator`, `os.arch`, `os.name`, `os.version`, `path.separator`, `user.dir`, `user.home`, `user.name`). Both are empty when `security.populateServerSystemScope` is false. |
+
+`os`, `separator`, `java`, `rust` and `system` cannot be reassigned, with BoxLang's error. Differences in the values: `os.ipAddress` is the address of the interface that reaches the network (MatchBox does not wait on DNS for it), `os.macAddress` is empty, and on Windows `os.name` is `Windows` and `os.version` is empty.
+
 ---
 
 ## Type System

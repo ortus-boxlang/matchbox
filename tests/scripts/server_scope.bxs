@@ -1,0 +1,65 @@
+// The server scope has the keys of BoxLang's: boxlang, os, separator, java, system and cli, plus rust, MatchBox's
+// counterpart of java. os, separator, java, rust and system cannot be reassigned.
+
+function check( required boolean condition, required string message ) {
+	if ( !condition ) {
+		throw( message );
+	}
+}
+
+for ( key in [ "boxlang", "cli", "os", "separator", "java", "rust", "system" ] ) {
+	check( structKeyExists( server, key ), "server.#key# is missing" );
+}
+
+// boxlang: this MatchBox build, run from the command line, with the loaded modules
+for ( key in [ "boxlangId", "buildDate", "codename", "compiler", "cliMode", "debugMode", "jarMode", "modules", "runtimeHome", "version", "webMode" ] ) {
+	check( structKeyExists( server.boxlang, key ), "server.boxlang.#key# is missing" );
+}
+check( server.boxlang.cliMode, "server.boxlang.cliMode is not true from the command line" );
+check( server.boxlang.compiler == "matchbox", "server.boxlang.compiler is " & server.boxlang.compiler );
+check( len( server.boxlang.version ), "server.boxlang.version is empty" );
+check( isStruct( server.boxlang.modules ), "server.boxlang.modules is not a struct" );
+check( getBoxVersionInfo().version == server.boxlang.version, "getBoxVersionInfo() and server.boxlang disagree on the version" );
+
+// os: the JVM's spellings
+for ( key in [ "additionalinformation", "arch", "archModel", "hostname", "ipAddress", "macAddress", "name", "version" ] ) {
+	check( structKeyExists( server.os, key ), "server.os.#key# is missing" );
+}
+check( server.os.arch != "x86_64", "server.os.arch uses the Rust name x86_64, not the JVM's amd64" );
+check( server.os.name != "macOS", "server.os.name uses macOS, not the JVM's Mac OS X" );
+
+// separator
+check( server.separator.file == "/" || server.separator.file == "\", "server.separator.file is " & server.separator.file );
+check( server.separator.path == ":" || server.separator.path == ";", "server.separator.path is " & server.separator.path );
+check( len( server.separator.line ), "server.separator.line is empty" );
+
+// java is empty: there is no JVM. rust tells about this build and process.
+check( structIsEmpty( server.java ), "server.java is not empty" );
+for ( key in [ "archModel", "executionPath", "pid", "target", "version" ] ) {
+	check( structKeyExists( server.rust, key ), "server.rust.#key# is missing" );
+}
+check( isNumeric( server.rust.pid ) && server.rust.pid > 0, "server.rust.pid is " & server.rust.pid );
+
+// system: the environment and the properties that mean something outside the JVM
+check( isStruct( server.system.environment ) && isStruct( server.system.properties ), "server.system is not two structs" );
+check( structKeyExists( server.system.environment, "PATH" ) || structKeyExists( server.system.environment, "Path" ), "server.system.environment has no PATH" );
+check( server.system.environment.keyExists( "path" ), "server.system.environment keys are not case insensitive" );
+for ( key in [ "file.separator", "line.separator", "os.arch", "os.name", "os.version", "path.separator", "user.dir", "user.home", "user.name" ] ) {
+	check( structKeyExists( server.system.properties, key ), "server.system.properties[ #key# ] is missing" );
+}
+check( server.system.properties[ "os.name" ] == server.os.name, "server.system.properties[ os.name ] and server.os.name disagree" );
+
+// The read-only keys fail with BoxLang's message, other keys can be added
+for ( key in [ "os", "separator", "java", "rust", "system" ] ) {
+	message = "";
+	try {
+		server[ key ] = {};
+	} catch ( any e ) {
+		message = e.message;
+	}
+	check( message == "Cannot modify key #key# in server scope", "server.#key# could be replaced: " & message );
+}
+server.mine = 1;
+check( server.mine == 1, "a new server key was not kept" );
+
+println( "server scope ok" );

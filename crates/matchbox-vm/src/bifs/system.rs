@@ -763,11 +763,12 @@ pub fn get_current_template_path(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result
 
 pub fn get_box_version_info(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     let id = vm.struct_new();
+    // The same facts as `server.boxlang`: this MatchBox build.
     for (key, value) in [
-        ("version", "0.9.0"),
-        ("buildDate", ""),
+        ("version", crate::build_info::VERSION),
+        ("buildDate", crate::build_info::BUILD_DATE),
         ("codename", ""),
-        ("boxlangId", "matchbox"),
+        ("boxlangId", crate::build_info::COMMIT),
     ] {
         let value_id = vm.string_new(value.to_string());
         vm.struct_set(id, key, BxValue::new_ptr(value_id));

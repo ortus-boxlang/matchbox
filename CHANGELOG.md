@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **The `server` scope has the keys of BoxLang's**: `boxlang` describes this MatchBox build and lists the loaded modules, `os` uses the JVM's spellings (`amd64`, `Mac OS X`) and adds `version`, `hostname` and `ipAddress`, and `separator`, `system` (`environment` and `properties`) and an empty `java` are new. `rust` describes the Rust build and the process. `os`, `separator`, `java`, `rust` and `system` cannot be reassigned. `getBoxVersionInfo()` reports the MatchBox version, build date and commit. See [Differences from BoxLang](docs/differences-from-boxlang.md#the-server-scope).
 - **Faster calls, includes and key lookups**: a call skips the interceptor lookups while no listener is registered, `include` compiles a template once and again only when its text changes, and the string interner hashes with foldhash and remembers each spelling it has seen. A bxtop frame takes about 90 ms instead of 130.
 - **`getTickCount( [unit] )` takes every BoxLang unit**: `nano` is a monotonic timer in nanoseconds (it returned milliseconds), `second` is epoch seconds, `milli` stays the default, and an unknown unit fails.
 - **`--target` takes `native`, `wasi`, `wasm`, `js` or `esp32`**: a Rust target triple no longer selects an embedded runner (use `--target native --platform`; `--build-module` still takes a triple), and the `cross-compile` Cargo feature is gone. A macOS binary has no signature until it is signed (`matchbox` signs it ad hoc on a Mac).

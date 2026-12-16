@@ -15,6 +15,7 @@ pub(crate) mod components;
 mod component_runtime;
 mod request_scope;
 mod struct_scope;
+mod server_scope;
 mod scope;
 mod bx_meta;
 mod abort;
@@ -3336,9 +3337,7 @@ impl VM {
         let command = BxValue::new_ptr(vm.string_new(command));
         vm.struct_set(cli, "command", command);
         vm.struct_set(server_id, "cli", BxValue::new_ptr(cli));
-        let boxlang = vm.struct_new();
-        vm.struct_set(boxlang, "cliMode", BxValue::new_bool(true));
-        vm.struct_set(server_id, "boxlang", BxValue::new_ptr(boxlang));
+        self.set_server_cli_mode();
     }
 
     pub fn new_with_bifs(
@@ -3601,81 +3600,6 @@ impl VM {
             Ok(state) => self.jit = Some(Box::new(state)),
             Err(e) => eprintln!("[JIT] init failed: {}", e),
         }
-    }
-
-    fn init_server_scope(&mut self) {
-        use crate::types::BxStruct;
-
-        let mut os_struct = BxStruct {
-            scope: None,
-            final_keys: None,
-            shape_id: self.shapes.get_root(),
-            properties: Vec::new(),
-            case_sensitive: false,
-            ordered: false,
-            empty_missing: false,
-        };
-
-        let os_name = if cfg!(target_os = "espidf") {
-            "FreeRTOS"
-        } else if cfg!(target_os = "windows") {
-            "Windows"
-        } else if cfg!(target_os = "macos") {
-            "macOS"
-        } else if cfg!(target_os = "linux") {
-            "Linux"
-        } else if cfg!(target_arch = "wasm32") {
-            "WebAssembly"
-        } else {
-            "Unknown"
-        };
-
-        let os_arch = if cfg!(target_arch = "xtensa") {
-            "xtensa"
-        } else if cfg!(target_arch = "riscv32") {
-            "riscv32"
-        } else if cfg!(target_arch = "x86_64") {
-            "x86_64"
-        } else if cfg!(target_arch = "aarch64") {
-            "aarch64"
-        } else if cfg!(target_arch = "wasm32") {
-            "wasm32"
-        } else {
-            "unknown"
-        };
-
-        let os_name_id = self.heap.alloc(GcObject::String(BoxString::new(os_name)));
-        let os_arch_id = self.heap.alloc(GcObject::String(BoxString::new(os_arch)));
-
-        // Manual struct property insertion (since we don't have BxStruct::set yet)
-        let name_idx = self.interner.intern("name");
-        let arch_idx = self.interner.intern("arch");
-
-        os_struct.shape_id = self.shapes.transition(os_struct.shape_id, name_idx);
-        os_struct.properties.push(BxValue::new_ptr(os_name_id));
-
-        os_struct.shape_id = self.shapes.transition(os_struct.shape_id, arch_idx);
-        os_struct.properties.push(BxValue::new_ptr(os_arch_id));
-
-        let os_ptr = self.heap.alloc(GcObject::Struct(os_struct));
-
-        let mut server_struct = BxStruct {
-            scope: Some(crate::types::ScopeKind::Server),
-            final_keys: None,
-            shape_id: self.shapes.get_root(),
-            properties: Vec::new(),
-            case_sensitive: false,
-            ordered: false,
-            empty_missing: false,
-        };
-        let os_key_idx = self.interner.intern("os");
-        server_struct.shape_id = self.shapes.transition(server_struct.shape_id, os_key_idx);
-        server_struct.properties.push(BxValue::new_ptr(os_ptr));
-
-        let server_ptr = self.heap.alloc(GcObject::Struct(server_struct));
-        self.insert_global("server".to_string(), BxValue::new_ptr(server_ptr));
-        // BoxLang's request context owns a `request` scope in CLI scripts too.
-        self.insert_empty_struct_global("request");
     }
 
     pub fn register_global_bif(&mut self, name: String, value: BxValue) {

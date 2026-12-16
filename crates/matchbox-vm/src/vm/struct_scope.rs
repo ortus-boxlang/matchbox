@@ -167,7 +167,14 @@ impl VM {
 
     /// Assigns a script-visible value, returning an error on a final key or failed observer.
     pub fn assign_struct(&mut self, id: usize, key: &str, value: BxValue) -> Result<(), String> {
-        if self.struct_key_is_final(id, key) { return Err(format!("Cannot reassign final key [{key}] in scope [{}]", self.struct_scope_name(id))); }
+        if self.struct_key_is_final(id, key) {
+            let scope = self.struct_scope_name(id);
+            // The read-only keys of the server scope fail with BoxLang's own message.
+            if scope.eq_ignore_ascii_case("server") {
+                return Err(format!("Cannot modify key {key} in server scope"));
+            }
+            return Err(format!("Cannot reassign final key [{key}] in scope [{scope}]"));
+        }
         let value = if let Some((_, callback)) = self.struct_assignment_hooks.get(&id).cloned() {
             let _value = self.heap.retain_value(value)?;
             let name = BxValue::new_ptr(self.string_new(key.into()));
