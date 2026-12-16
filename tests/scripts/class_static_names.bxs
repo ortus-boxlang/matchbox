@@ -1,0 +1,18 @@
+// One static scope per class, whether reached by short name, full name or `static`.
+assert class_static_names.Counter::bumpByShortName() == 1;
+assert class_static_names.Counter::bumpByShortName() == 2;
+assert class_static_names.Counter::count == 2;
+assert class_static_names.Counter::bumpByStatic() == 3;
+assert class_static_names.Counter::count == 3;
+
+// Assignment and every fused update work on a static reference.
+class_static_names.Counter::count += 10;
+assert class_static_names.Counter::count == 13;
+class_static_names.Counter::count--;
+assert class_static_names.Counter::count == 12;
+assert ++class_static_names.Counter::count == 13;
+assert class_static_names.Counter::count++ == 13;
+class_static_names.Counter::count *= 2;
+assert class_static_names.Counter::bumpByStatic() == 29;
+class_static_names.Counter::count = 0;
+assert class_static_names.Counter::bumpByShortName() == 1;

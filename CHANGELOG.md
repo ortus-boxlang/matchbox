@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each class is compiled and stored once, which shrinks native binaries. The bytecode format changed: rebuild `.bxb` files and native binaries.
 
 ### Fixed
+- **A class static reached as `Class::name` takes assignment and `++`, `--`, `+=` and the other updates** (they failed with "Fused increment only supported on structs and instances" or "Member assignment only supported"), and the short name, the full name and `static` share one static scope, inside a module too.
 - A failing program exits non-zero even while async or scheduled tasks are still running; it used to exit 0.
 - Operator words (`and`, `eq`, ...), `static` and `include(` follow BoxLang's parsing, and `include`, `default`, `class` and the other soft keywords work as names.
 - The `variables` scope answers the struct member functions and calls functions stored in it.

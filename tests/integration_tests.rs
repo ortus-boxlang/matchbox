@@ -111,6 +111,7 @@ script_test!(
     "vm_throw_structured_exception.bxs"
 );
 script_test!(vm_functions, "vm_functions.bxs");
+script_test!(class_static_names, "class_static_names.bxs");
 script_test!(vm_class_static_initializer, "vm_class_static_initializer.bxs");
 script_test!(vm_function_execution, "vm_function_execution.bxs");
 script_test!(vm_scope_bindings, "vm_scope_bindings.bxs");
