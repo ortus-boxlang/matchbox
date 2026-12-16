@@ -81,9 +81,9 @@ enum State {
 
 /// Why a socket call did not finish.
 enum Fail {
-    /// The call failed: a `SocketException`.
+    /// The call failed: a `BoxSocketException`.
     Socket(String),
-    /// The call timed out: a `SocketTimeoutException`.
+    /// The call timed out: a `BoxSocketTimeoutException`.
     Timeout(String),
     /// The call has to wait: repeat it later.
     Block,
@@ -92,7 +92,7 @@ enum Fail {
 /// The result of a socket call.
 type Res<T> = Result<T, Fail>;
 
-/// Fails with a `SocketException`.
+/// Fails with a `BoxSocketException`.
 fn fail<T>(message: impl Into<String>) -> Res<T> {
     Err(Fail::Socket(message.into()))
 }
@@ -175,8 +175,8 @@ fn finish(vm: &mut dyn BxVM, outcome: Res<BxValue>) -> Result<BxValue, String> {
     match outcome {
         Ok(value) => Ok(value),
         Err(Fail::Block) => Err(WOULD_BLOCK.to_string()),
-        Err(Fail::Socket(message)) => Err(raise(vm, "SocketException", message)),
-        Err(Fail::Timeout(message)) => Err(raise(vm, "SocketTimeoutException", message)),
+        Err(Fail::Socket(message)) => Err(raise(vm, "BoxSocketException", message)),
+        Err(Fail::Timeout(message)) => Err(raise(vm, "BoxSocketTimeoutException", message)),
     }
 }
 
@@ -979,8 +979,8 @@ impl BxNativeObject for SocketObject {
     /// return the socket. A call that has to wait returns [`WOULD_BLOCK`], and the VM repeats it.
     ///
     /// # Errors
-    /// Raises a `SocketException` for a call in the wrong state, a failed I/O call or an unknown method, and a
-    /// `SocketTimeoutException` when a wait ran out.
+    /// Raises a `BoxSocketException` for a call in the wrong state, a failed I/O call or an unknown method, and a
+    /// `BoxSocketTimeoutException` when a wait ran out.
     fn call_method(&mut self, vm: &mut dyn BxVM, id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
         let lower = name.to_ascii_lowercase();
         let outcome = self.dispatch(vm, id, &lower, args);
@@ -1009,7 +1009,7 @@ fn call_key(name: &str) -> &'static str {
 /// Implements `socketNew( type, [options] )` and `socketNew( { type, ...options } )`.
 ///
 /// # Errors
-/// Raises a `SocketException` for an unknown type or option, a struct together with options, or a `tls` option on
+/// Raises a `BoxSocketException` for an unknown type or option, a struct together with options, or a `tls` option on
 /// a socket that is not TCP.
 pub fn socket_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     match build(vm, args) {
@@ -1017,7 +1017,7 @@ pub fn socket_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String
             let id = vm.native_object_new(Rc::new(RefCell::new(socket)));
             Ok(BxValue::new_ptr(id))
         }
-        Err(message) => Err(raise(vm, "SocketException", message)),
+        Err(message) => Err(raise(vm, "BoxSocketException", message)),
     }
 }
 

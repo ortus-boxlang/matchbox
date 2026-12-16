@@ -30,7 +30,7 @@ secure.close();
 | `charset` | The charset of text reads and writes. Default `UTF-8`. |
 | `timeout` | The default wait of a call in milliseconds. `0` waits for ever. |
 
-An unknown option throws a `SocketException`.
+An unknown option throws a `BoxSocketException`.
 
 ## Methods
 
@@ -49,7 +49,7 @@ An unknown option throws a `SocketException`.
 | `isOpen()`, `isConnected()`, `isListening()`, `isEncrypted()`, `type()`, `address()`, `remoteAddress()` | State. |
 | `close()` | Closes the socket and ends a call that waits on it in another thread. |
 
-Setup calls and writes return the socket, so calls chain. A call in the wrong state throws a `SocketException`, and a wait that ran out throws a `SocketTimeoutException`.
+Setup calls and writes return the socket, so calls chain. A call in the wrong state throws a `BoxSocketException`, and a wait that ran out throws a `BoxSocketTimeoutException`.
 
 ## How it runs in MatchBox
 
@@ -67,6 +67,6 @@ A script can only call these methods from the VM's own method call. Calling a so
 
 ## Platforms
 
-- Unix sockets work on Linux and macOS. On Windows they throw a `SocketException`.
+- Unix sockets work on Linux and macOS. On Windows they throw a `BoxSocketException`.
 - Sockets are not available in WebAssembly and ESP32 builds.
 - The feature is `bif-socket` (on by default). It uses `rustls`, `socket2` and `p12-keystore`.
