@@ -49,8 +49,9 @@ enum Source {
 ///
 /// Fails when `--runner` names a file that is not an ELF, PE or Mach-O executable or is for another platform than
 /// `--platform`, or when a runner has to be downloaded and cannot be: no network, an unknown release, or a
-/// download that does not match its published sha256.
-pub fn resolve(request: &RunnerRequest, home: &Path) -> Result<Runner> {
+/// download that does not match its published sha256. `home` is only needed for a runner of another platform
+/// (the cache): building for this machine works without it, as a library caller that has not started the runtime does.
+pub fn resolve(request: &RunnerRequest, home: Option<&Path>) -> Result<Runner> {
     if let Some(file) = &request.file {
         let bytes = fs::read(file).with_context(|| format!("cannot read the runner {}", file.display()))?;
         let platform = Platform::of_executable(&bytes).with_context(|| format!("{} is not a MatchBox runner", file.display()))?;
@@ -62,6 +63,7 @@ pub fn resolve(request: &RunnerRequest, home: &Path) -> Result<Runner> {
     let host = Platform::host();
     match request.platform {
         Some(platform) if Some(platform) != host => {
+            let home = home.context("the MatchBox home is not available: set MATCHBOX_HOME")?;
             Ok(Runner { platform: Some(platform), bytes: cached_or_download(platform, home)? })
         }
         _ => Ok(Runner { platform: host, bytes: crate::stubs::get_stub("host")?.to_vec() }),
@@ -69,12 +71,12 @@ pub fn resolve(request: &RunnerRequest, home: &Path) -> Result<Runner> {
 }
 
 /// Describes where each platform's runner comes from, one platform per line, for `--list-platforms`.
-pub fn describe(home: &Path) -> String {
+pub fn describe(home: Option<&Path>) -> String {
     let mut out = format!("{:<16}{}\n", "PLATFORM", "RUNNER");
     for platform in Platform::ALL {
         let source = if Some(platform) == Platform::host() {
             Source::Embedded
-        } else if cache_path(platform, home).is_file() {
+        } else if home.is_some_and(|home| cache_path(platform, home).is_file()) {
             Source::Cached
         } else {
             Source::Download
@@ -222,16 +224,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("runner");
         fs::write(&file, elf_aarch64()).unwrap();
-        let runner = resolve(&RunnerRequest { platform: None, file: Some(file.clone()) }, dir.path()).unwrap();
+        let runner = resolve(&RunnerRequest { platform: None, file: Some(file.clone()) }, Some(dir.path())).unwrap();
         assert_eq!(runner.platform, Some(linux_aarch64()));
         let wrong = RunnerRequest { platform: Some("windows-x86_64".parse().unwrap()), file: Some(file) };
-        assert!(resolve(&wrong, dir.path()).err().unwrap().to_string().contains("does not match"));
+        assert!(resolve(&wrong, Some(dir.path())).err().unwrap().to_string().contains("does not match"));
+    }
+
+    #[test]
+    fn the_runner_of_this_machine_needs_no_home_but_another_platform_does() {
+        let host = resolve(&RunnerRequest::default(), None).unwrap();
+        assert_eq!(host.platform, Platform::host());
+        let other = Platform::ALL.into_iter().find(|p| Some(*p) != Platform::host()).unwrap();
+        let error = resolve(&RunnerRequest { platform: Some(other), file: None }, None).err().unwrap();
+        assert!(error.to_string().contains("MatchBox home"), "{error}");
     }
 
     #[test]
     fn the_listing_names_every_platform_and_marks_the_host() {
         let dir = tempfile::tempdir().unwrap();
-        let text = describe(dir.path());
+        let text = describe(Some(dir.path()));
         for platform in Platform::ALL {
             assert!(text.contains(&platform.to_string()), "{text}");
         }

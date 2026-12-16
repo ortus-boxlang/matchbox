@@ -1615,8 +1615,7 @@ fn run_platform_commands(cli: &CliOptions) -> Result<bool> {
         bail!("--list-platforms and --verify-payload report only and cannot be combined with a build or a script");
     }
     if cli.list_platforms {
-        let home = RUNTIME_HOME.get().cloned().unwrap_or_default();
-        print!("{}", runners::describe(&home));
+        print!("{}", runners::describe(RUNTIME_HOME.get().map(PathBuf::as_path)));
     } else if let Some(file) = &cli.verify_payload {
         println!("{}", payload_check::verify_file(Path::new(file))?);
     }
@@ -2704,8 +2703,7 @@ fn produce_native_binary(
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     let (runner_bytes, platform) = {
         let request = RUNNER_REQUEST.get().cloned().unwrap_or_default();
-        let home = RUNTIME_HOME.get().cloned().context("the MatchBox home is not available: set MATCHBOX_HOME")?;
-        let runner = runners::resolve(&request, &home)?;
+        let runner = runners::resolve(&request, RUNTIME_HOME.get().map(PathBuf::as_path))?;
         (runner.bytes, runner.platform)
     };
     #[cfg(any(target_family = "wasm", target_os = "espidf"))]
