@@ -51,6 +51,10 @@ use matchbox_modules::discovery as modules;
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
 use matchbox_modules::programs as module_programs;
 mod stubs;
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+mod payload_check;
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+mod runners;
 
 use postcard;
 
@@ -816,7 +820,7 @@ pub fn run() -> Result<()> {
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     {
         let bytes = fs::read(std_env::current_exe()?)?;
-        if bytes.ends_with(matchbox_vm::bundle::MAGIC) {
+        if matchbox_vm::payload::locate(&bytes).is_ok() {
             init_runtime(None, None, false)?;
             let application = matchbox_vm::bundle::Application::from_executable(&bytes)?;
             let mut vm = vm::VM::new_with_args(std_env::args().collect());
@@ -871,6 +875,10 @@ pub fn run() -> Result<()> {
     if cli.bx_transpile {
         bail!("--bx-transpile is not supported by MatchBox (BoxLang uses it to transpile to Java)");
     }
+    if run_platform_commands(&cli)? {
+        return Ok(());
+    }
+    check_native_options(&cli)?;
     if cli.bx_print_ast {
         return print_ast(&cli);
     }
@@ -1083,6 +1091,14 @@ struct CliOptions {
     strip_source: bool,
     serve: bool,
     target: Option<String>,
+    /// `--platform NAME`: the operating system and processor of a `--target native` build.
+    platform: Option<String>,
+    /// `--runner FILE`: the runner a `--target native` build starts from, instead of the embedded or downloaded one.
+    runner: Option<String>,
+    /// `--list-platforms`: show the platforms a native build can target.
+    list_platforms: bool,
+    /// `--verify-payload FILE`: check that a native program still carries its payload.
+    verify_payload: Option<String>,
     chip: Option<String>,
     keep: Option<String>,
     output: Option<String>,
@@ -1182,7 +1198,8 @@ fn parse_cli(args: &[String]) -> std::result::Result<CliOptions, String> {
             "--keep-source" => cli.keep_source = true,
             "--no-resources" => cli.no_resources = true,
             "--serve" => cli.serve = true,
-            option @ ("--target" | "--chip" | "--keep" | "--output" | "-o" | "--webroot" | "--port"
+            "--list-platforms" => cli.list_platforms = true,
+            option @ ("--target" | "--platform" | "--runner" | "--verify-payload" | "--chip" | "--keep" | "--output" | "-o" | "--webroot" | "--port"
             | "--host" | "--module" | "--resources" | "--build-module" | "--modules-home") => {
                 i += 1;
                 let value = rest
@@ -1191,6 +1208,9 @@ fn parse_cli(args: &[String]) -> std::result::Result<CliOptions, String> {
                     .clone();
                 match option {
                     "--target" => cli.target = Some(value),
+                    "--platform" => cli.platform = Some(value),
+                    "--runner" => cli.runner = Some(value),
+                    "--verify-payload" => cli.verify_payload = Some(value),
                     "--chip" => cli.chip = Some(value),
                     "--keep" => cli.keep = Some(value),
                     "--output" | "-o" => cli.output = Some(value),
@@ -1257,6 +1277,10 @@ fn usage_text() -> String {
     let _ = writeln!(out, "  --bx-transpile      Accepted for BoxLang compatibility; not supported by MatchBox");
     let _ = writeln!(out, "  --build             Compile to bytecode (.bxb)");
     let _ = writeln!(out, "  --target <native>   Produce a standalone native binary");
+    let _ = writeln!(out, "  --platform <name>   With --target native: build for another operating system and processor (see --list-platforms)");
+    let _ = writeln!(out, "  --runner <file>     With --target native: start from this runner file instead of the embedded or downloaded one");
+    let _ = writeln!(out, "  --list-platforms    List the platforms a native build can target and where each runner comes from");
+    let _ = writeln!(out, "  --verify-payload <file> Check that a native program still carries its payload (for example after signing)");
     let _ = writeln!(out, "  --target <wasi>     Produce a standalone WASI container binary");
     let _ = writeln!(out, "  --target <wasi-http> Produce a WASI HTTP component from --webroot");
     let _ = writeln!(out, "  --target <wasm>     Produce a standalone WASM binary (Web)");
@@ -1564,6 +1588,69 @@ fn run_inline_code(filename: &str, code: &str, no_shaking: bool, no_std_lib: boo
     .map_err(|e| anyhow::anyhow!("Compiler Error in {}: {}", filename, e))?;
     chunk.reconstruct_functions();
     run_chunk_with_args(chunk, &[], cli_args)
+}
+
+/// The `--platform` and `--runner` of the native build being made, read where the runner is chosen. A build is one
+/// command, so a process-wide value avoids passing it through every build function (like [`MODULES_HOME`]).
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+static RUNNER_REQUEST: std::sync::OnceLock<runners::RunnerRequest> = std::sync::OnceLock::new();
+
+/// The targets `--target` accepts. For another operating system or processor use `--target native --platform`.
+const TARGETS: [&str; 5] = ["native", "wasi", "wasm", "js", "esp32"];
+
+/// Runs `--list-platforms` and `--verify-payload`, which only report. Returns whether one of them ran.
+///
+/// # Errors
+///
+/// Fails when `--verify-payload` finds no usable payload, or when either is combined with a build.
+#[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+fn run_platform_commands(cli: &CliOptions) -> Result<bool> {
+    if !cli.list_platforms && cli.verify_payload.is_none() {
+        return Ok(false);
+    }
+    if cli.list_platforms && cli.verify_payload.is_some() {
+        bail!("--list-platforms and --verify-payload cannot be combined");
+    }
+    if cli.build || cli.target.is_some() || cli.file.is_some() || cli.serve {
+        bail!("--list-platforms and --verify-payload report only and cannot be combined with a build or a script");
+    }
+    if cli.list_platforms {
+        let home = RUNTIME_HOME.get().cloned().unwrap_or_default();
+        print!("{}", runners::describe(&home));
+    } else if let Some(file) = &cli.verify_payload {
+        println!("{}", payload_check::verify_file(Path::new(file))?);
+    }
+    Ok(true)
+}
+
+/// `--list-platforms` and `--verify-payload` need a desktop host.
+#[cfg(any(target_family = "wasm", target_os = "espidf"))]
+fn run_platform_commands(_: &CliOptions) -> Result<bool> {
+    Ok(false)
+}
+
+/// Checks `--target`, `--platform` and `--runner` against each other and records the runner request.
+///
+/// # Errors
+///
+/// Fails on a `--target` that is not one of [`TARGETS`], on `--platform` or `--runner` without `--target native`,
+/// and on a `--platform` that is not a known platform name.
+fn check_native_options(cli: &CliOptions) -> Result<()> {
+    if let Some(target) = cli.target.as_deref().filter(|target| !TARGETS.contains(target)) {
+        bail!(
+            "unknown --target '{target}'; valid targets: {}. To build for another operating system or processor use --target native --platform <name> (see --list-platforms)",
+            TARGETS.join(", ")
+        );
+    }
+    if (cli.platform.is_some() || cli.runner.is_some()) && (cli.target.as_deref() != Some("native") || cli.build) {
+        bail!("--platform and --runner apply to native builds: use them with --target native");
+    }
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    {
+        let platform = cli.platform.as_deref().map(str::parse).transpose()?;
+        let _ = RUNNER_REQUEST.set(runners::RunnerRequest { platform, file: cli.runner.as_ref().map(PathBuf::from) });
+    }
+    Ok(())
 }
 
 fn print_version() {
@@ -2086,7 +2173,7 @@ fn process_file_with_args(
     if source_path.extension().and_then(|s| s.to_str()) == Some("bxb") {
         let bytes = fs::read(source_path)?;
         #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-        if bytes.ends_with(matchbox_vm::bundle::MAGIC) {
+        if matchbox_vm::payload::locate(&bytes).is_ok() {
             let app = matchbox_vm::bundle::Application::from_executable(&bytes)?;
             let mut vm = vm::VM::new_with_args(cli_args);
             #[cfg(feature = "jit")]
@@ -2206,6 +2293,13 @@ fn process_file_with_args(
             let should_use_fusion = ((native_dir.exists() && native_dir.is_dir())
                 || has_native_modules)
                 && !(t == "esp32" && esp32_web);
+            #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+            if should_use_fusion && t == "native" {
+                let request = RUNNER_REQUEST.get().cloned().unwrap_or_default();
+                if request.file.is_some() || request.platform.is_some_and(|p| Some(p) != matchbox_vm::platform::Platform::host()) {
+                    bail!("Native Fusion compiles Rust code for this machine: --platform and --runner for another platform cannot be used with a native/ folder or native modules");
+                }
+            }
             if should_use_fusion {
                 return produce_fusion_artifact(
                     &chunk,
@@ -2248,7 +2342,7 @@ fn process_file_with_args(
                         esp32_config.as_ref(),
                     )?;
                 }
-                target_val => produce_native_binary(&chunk, source_path, target_val, output, &modules_info, packed_templates)?,
+                _ => produce_native_binary(&chunk, source_path, output, &modules_info, packed_templates)?,
             }
         } else {
             // Register datasources from matchbox.toml only when actually running.
@@ -2602,45 +2696,59 @@ fn build_module(_: &str, _: Option<&str>, _: Option<&str>, _: bool, _: bool) -> 
 fn produce_native_binary(
     chunk: &Chunk,
     source_path: &Path,
-    target: &str,
     output: Option<&Path>,
     modules: &[modules::ModuleInfo],
     templates: matchbox_vm::templates::Templates,
 ) -> Result<()> {
-    let stub_key = if target == "native" { "host" } else { target };
-    let native_bytes = stubs::get_stub(stub_key)?;
-    let mut binary_bytes = native_bytes.to_vec();
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    let (runner_bytes, platform) = {
+        let request = RUNNER_REQUEST.get().cloned().unwrap_or_default();
+        let home = RUNTIME_HOME.get().cloned().context("the MatchBox home is not available: set MATCHBOX_HOME")?;
+        let runner = runners::resolve(&request, &home)?;
+        (runner.bytes, runner.platform)
+    };
+    #[cfg(any(target_family = "wasm", target_os = "espidf"))]
+    let (runner_bytes, platform): (Vec<u8>, Option<matchbox_vm::platform::Platform>) = (stubs::get_stub("host")?.to_vec(), None);
     let resources = matchbox_vm::resources::collect().map_err(|e| anyhow::anyhow!(e))?;
+    let binary_bytes;
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     {
+        // Native modules are chosen by the target triple of the platform being built for.
+        let target = match platform {
+            Some(platform) if Some(platform) != matchbox_vm::platform::Platform::host() => platform.triple(),
+            _ => matchbox_vm::bundle::TARGET,
+        };
         // Every native binary carries the scheduler's code: persisted tasks can appear after it was built.
-        let modules = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, module_programs::output_target(Some(target)))? };
+        let modules = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, target)? };
         binary_bytes = matchbox_vm::bundle::Application {
             chunk: chunk.clone(), modules, resources, mappings: runtime_mappings(), modules_home: modules_home(),
             scheduler: Some(scheduler_boot_chunk()?),
             templates,
         }
-        .append_to(native_bytes)?;
+        .append_to(&runner_bytes)?;
     }
     #[cfg(any(target_family = "wasm", target_os = "espidf"))]
     {
         if modules.is_empty() && resources.files.is_empty() && modules_home().is_none() {
             let chunk_bytes = matchbox_vm::types::shared::encode(chunk)?;
             let chunk_len = chunk_bytes.len() as u64;
-            binary_bytes.extend_from_slice(&chunk_bytes);
-            binary_bytes.extend_from_slice(&chunk_len.to_le_bytes());
-            binary_bytes.extend_from_slice(MAGIC_FOOTER);
+            let mut bytes = runner_bytes;
+            bytes.extend_from_slice(&chunk_bytes);
+            bytes.extend_from_slice(&chunk_len.to_le_bytes());
+            bytes.extend_from_slice(MAGIC_FOOTER);
+            binary_bytes = bytes;
         } else {
             let _ = resources;
             bail!("Native module and resource packaging currently requires a desktop host");
         }
     }
     let out_path = output.map(|p| p.to_path_buf()).unwrap_or_else(|| {
-        if cfg!(windows) {
-            source_path.with_extension("exe")
-        } else {
-            source_path.with_extension("")
-        }
+        let suffix = match platform {
+            Some(platform) => platform.exe_suffix(),
+            None if cfg!(windows) => ".exe",
+            None => "",
+        };
+        source_path.with_extension(suffix.trim_start_matches('.'))
     });
     fs::write(&out_path, binary_bytes)?;
     #[cfg(unix)]
@@ -2651,7 +2759,25 @@ fn produce_native_binary(
         fs::set_permissions(&out_path, perms)?;
     }
     println!("Native binary produced: {}", out_path.display());
+    if platform.is_some_and(|p| p.os == matchbox_vm::platform::Os::Macos) {
+        sign_macos_binary(&out_path);
+    }
     Ok(())
+}
+
+/// A macOS binary built by MatchBox has no signature (adding the payload removes the runner's), and macOS on Apple
+/// silicon refuses to run an unsigned binary. On a Mac the binary is signed ad hoc here; elsewhere it is left for
+/// `codesign` (or a certificate) and the user is told so.
+fn sign_macos_binary(path: &Path) {
+    if cfg!(target_os = "macos") {
+        match Command::new("codesign").args(["--force", "--sign", "-"]).arg(path).output() {
+            Ok(output) if output.status.success() => println!("Signed ad hoc: {}", path.display()),
+            Ok(output) => eprintln!("Warning: codesign failed: {}", String::from_utf8_lossy(&output.stderr).trim()),
+            Err(e) => eprintln!("Warning: cannot run codesign: {e}"),
+        }
+    } else {
+        println!("The macOS binary is not signed: run `codesign --force --sign - {}` on a Mac, or sign it with your certificate.", path.display());
+    }
 }
 
 /// `matchbox_vm` features for a Native Fusion build: the built-ins this MatchBox was built with, chosen the

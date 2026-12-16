@@ -1,0 +1,45 @@
+// getTickCount( [unit] ) matches BoxLang: "milli" (the default) is epoch milliseconds,
+// "nano" is a monotonic nanosecond timer, "second" is epoch seconds, and any other unit throws.
+
+function check( required boolean condition, required string message ) {
+	if ( !condition ) {
+		throw( message );
+	}
+}
+
+// The default unit is milli, epoch milliseconds (after 2020-01-01)
+milli = getTickCount();
+check( isNumeric( milli ) && milli > 1577836800000, "getTickCount() is not epoch milliseconds: " & milli );
+check( getTickCount( "milli" ) >= milli, "getTickCount( 'milli' ) is not the default unit" );
+
+// Seconds are epoch seconds
+seconds = getTickCount( "second" );
+check( seconds > 1577836800 && seconds < 1577836800000, "getTickCount( 'second' ) is not epoch seconds: " & seconds );
+check( abs( seconds - int( getTickCount() / 1000 ) ) <= 1, "getTickCount( 'second' ) does not match milli / 1000" );
+
+// Nano measures elapsed time in nanoseconds: over a 50 ms sleep the nano delta is
+// about a million times the milli delta
+nanoStart = getTickCount( "nano" );
+milliStart = getTickCount();
+sleep( 50 );
+nanoDelta = getTickCount( "nano" ) - nanoStart;
+milliDelta = getTickCount() - milliStart;
+check( milliDelta >= 40, "the milli delta is too small: " & milliDelta );
+check( nanoDelta >= 40000000, "the nano delta is not in nanoseconds: " & nanoDelta & " for " & milliDelta & " ms" );
+check( nanoDelta <= ( milliDelta + 50 ) * 1000000, "the nano delta is too large: " & nanoDelta & " for " & milliDelta & " ms" );
+check( nanoDelta / milliDelta > 500000, "the nano delta is not about a million times the milli delta" );
+
+// The unit ignores case and surrounding spaces
+check( getTickCount( " NANO " ) >= nanoStart + nanoDelta, "getTickCount( ' NANO ' ) is not the nano timer" );
+check( getTickCount( "Second" ) >= seconds, "getTickCount( 'Second' ) is not seconds" );
+
+// An unknown unit throws
+threw = false;
+try {
+	getTickCount( "minute" );
+} catch ( any e ) {
+	threw = true;
+}
+check( threw, "getTickCount( 'minute' ) did not throw" );
+
+println( "getTickCount OK" );
