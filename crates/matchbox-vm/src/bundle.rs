@@ -699,6 +699,7 @@ impl LoadedModules {
                     vm.call_method_value(instance, "onLoad", vec![])?;
                 }
                 crate::module_services::set_activation(vm, record, Some(activation_started))?;
+                vm.add_server_module(&activation.name, record);
                 announce_module_event(vm, "postModuleLoad", record)?;
             }
             Ok(())
