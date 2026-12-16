@@ -1,0 +1,15 @@
+getTimezone=AET
+summer=2026-07-02 03:04:05 AEST +1000 +10:00
+winter=2026-01-02 03:04:05 AEDT +1100 +11:00
+epoch summer=1782925445000 winter=1767283445000
+parse=03:04 AEST
+info names=Australia/Sydney AEST AEDT
+info long names=Australian Eastern Standard Time | Australian Eastern Daylight Time
+info offsets=36000 3600000 36000
+info parts=10 0
+created in utc=13:04 AEST
+created in tokyo=04:04 AEST
+explicit zone=13:04 EDT
+dateAdd=2026-07-03 03:04 AEST
+locale=English (US)
+metadata locale=de_DE

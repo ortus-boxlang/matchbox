@@ -1,0 +1,2 @@
+try { setTimezone( "Bogus/Zone" ); println( "set" ); } catch ( any e ) { println( e.type & " | " & e.message ); }
+println( "still=" & getTimezone() );

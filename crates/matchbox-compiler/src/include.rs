@@ -11,8 +11,52 @@ use crate::compiler::Compiler;
 use crate::parser;
 use matchbox_vm::resources;
 use matchbox_vm::types::{BxValue, BxVM};
+use matchbox_vm::vm::chunk::Chunk;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+
+/// How many compiled templates [`COMPILED`] keeps before it starts over.
+const COMPILED_LIMIT: usize = 512;
+
+thread_local! {
+    /// Each template compiled by `include`, by its path, with the text it was compiled from. An app includes the
+    /// same templates again and again (a view on each frame), so the file is still read every time, but parsed and
+    /// compiled only when its text changed.
+    static COMPILED: RefCell<HashMap<String, (String, Chunk)>> = RefCell::new(HashMap::new());
+}
+
+/// The compiled `source` of the template at `source_path`, from [`COMPILED`] when the text is the same.
+///
+/// # Errors
+/// Fails when the template cannot be parsed or compiled.
+fn compiled_template(source: String, source_path: &str) -> Result<Chunk, String> {
+    let cached = COMPILED.with(|compiled| {
+        compiled
+            .borrow()
+            .get(source_path)
+            .filter(|(text, _)| *text == source)
+            .map(|(_, chunk)| chunk.clone_without_runtime_caches())
+    });
+    if let Some(chunk) = cached {
+        return Ok(chunk);
+    }
+    let ast = if source_path.ends_with(".bxm") { parser::parse_bxm(&source, Some(source_path)) } else { parser::parse(&source, Some(source_path)) }
+        .map_err(|e| format!("Parse error in include {source_path}: {e}"))?;
+    let chunk = Compiler::new(source_path)
+        .compile(&ast, &source)
+        .map_err(|e| format!("Compile error in include {source_path}: {e}"))?;
+    let fresh = chunk.clone_without_runtime_caches();
+    COMPILED.with(|compiled| {
+        let mut compiled = compiled.borrow_mut();
+        if compiled.len() >= COMPILED_LIMIT && !compiled.contains_key(source_path) {
+            compiled.clear();
+        }
+        compiled.insert(source_path.to_string(), (source, chunk));
+    });
+    Ok(fresh)
+}
 
 /// `include path;` at run time: resolves the path, then runs a template in the calling task or writes any other
 /// file to the output.
@@ -75,11 +119,7 @@ fn include_template(vm: &mut dyn BxVM, args: &[BxValue], force_relative: bool) -
         return Ok(BxValue::new_null());
     }
 
-    let ast = if source_path.ends_with(".bxm") { parser::parse_bxm(&source, Some(&source_path)) } else { parser::parse(&source, Some(&source_path)) }
-        .map_err(|e| format!("Parse error in include {source_path}: {e}"))?;
-    let chunk = Compiler::new(&source_path)
-        .compile(&ast, &source)
-        .map_err(|e| format!("Compile error in include {source_path}: {e}"))?;
+    let chunk = compiled_template(source, &source_path)?;
 
     // Run in the calling task so the template finishes before `include` returns.
     vm.interpret_chunk_with_receiver(chunk, None)?;

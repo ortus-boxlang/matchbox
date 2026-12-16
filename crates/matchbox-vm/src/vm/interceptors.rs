@@ -23,6 +23,14 @@ fn points_name(pool: InterceptionPool) -> &'static str {
     }
 }
 
+/// The slot of `pool` in the listener counts of the VM.
+fn pool_index(pool: InterceptionPool) -> usize {
+    match pool {
+        InterceptionPool::Global => 0,
+        InterceptionPool::Request => 1,
+    }
+}
+
 /// The name of the VM global that holds the listeners of each state of `pool`.
 fn states_name(pool: InterceptionPool) -> &'static str {
     match pool {
@@ -76,6 +84,10 @@ impl VM {
 
     /// True when at least one listener of `pool` is registered for the state `name`.
     pub(crate) fn has_interception_state_in(&self, pool: InterceptionPool, name: &str) -> bool {
+        // Every BIF and function call asks this for its events: an empty pool answers without two lookups.
+        if self.interception_observers[pool_index(pool)] == 0 {
+            return false;
+        }
         self.get_global(states_name(pool))
             .and_then(|value| value.as_gc_id())
             .and_then(|id| self.struct_get(id, name).as_gc_id())
@@ -115,6 +127,7 @@ impl VM {
             }
         };
         self.array_push(observers, target);
+        self.interception_observers[pool_index(pool)] += 1;
     }
 
     /// Registers a class instance in the global pool, see [`VM::register_interceptor_in`].
@@ -212,6 +225,8 @@ impl VM {
             let Some(observers) = self.struct_get(registry, &name).as_gc_id() else { continue };
             if let Some(index) = (0..self.array_len(observers)).find(|index| self.array_get(observers, *index) == target) {
                 self.array_delete_at(observers, index)?;
+                let count = &mut self.interception_observers[pool_index(pool)];
+                *count = count.saturating_sub(1);
             }
         }
         Ok(())

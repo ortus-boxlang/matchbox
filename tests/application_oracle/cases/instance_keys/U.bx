@@ -1,0 +1,1 @@
+class { this.x=1; variables.y=2; function m(){} }

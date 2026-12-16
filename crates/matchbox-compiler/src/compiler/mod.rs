@@ -159,6 +159,9 @@ fn record_loaded_source(ast: &[Statement]) {
     LOADED_SOURCES.with(|l| l.borrow_mut().push(ast.to_vec()));
 }
 
+/// The attribute that tells the compiler which file an inlined class was read from (see the `ClassDecl` arm).
+pub const SOURCE_FILE_ATTRIBUTE: &str = "__bxsourcefile";
+
 pub struct Compiler {
     pub chunk: Chunk,
     source_dependencies: Arc<AtomicBool>,
@@ -480,14 +483,30 @@ impl Compiler {
             }
             StatementKind::ClassDecl {
                 name,
+                attributes,
                 modifiers: class_modifiers,
                 extends,
                 accessors,
                 implements,
                 members,
-                ..
             } => {
                 let mut constructor_compiler = self.child_compiler(self.chunk.new_sub_chunk());
+                // A class inlined from another file (the `Application.bx` of a program) says where it came from, so
+                // `getCurrentTemplatePath()` in its code names that file.
+                let class_file = attributes
+                    .iter()
+                    .find(|attribute| attribute.name == SOURCE_FILE_ATTRIBUTE)
+                    .and_then(|attribute| attribute.args.first())
+                    .and_then(|source| match &source.value.kind {
+                        ExpressionKind::Literal(Literal::String(parts)) => match parts.as_slice() {
+                            [StringPart::Text(path)] => Some(path.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    });
+                if let Some(path) = &class_file {
+                    constructor_compiler.chunk.filename = path.clone();
+                }
                 constructor_compiler.is_class = true;
                 constructor_compiler.class_name = Some(name.clone());
                 constructor_compiler.scope_depth = 1;
@@ -588,6 +607,9 @@ impl Compiler {
                                 }
                                 let mut method_compiler =
                                     self.child_compiler(self.chunk.new_sub_chunk());
+                                if let Some(path) = &class_file {
+                                    method_compiler.chunk.filename = path.clone();
+                                }
                                 method_compiler.is_class = true;
                                 method_compiler.class_name = Some(name.clone());
                                 method_compiler.imports = self.imports.clone();
@@ -2135,7 +2157,7 @@ impl Compiler {
                 }
 
                 let mut class_has_init = false;
-                if resolved_path.contains('.') || self.class_path_file(&resolved_path)? {
+                if resolved_path.contains('.') || self.plain_class_file(&resolved_path)? {
                     let class_val = self.load_class_from_path(&resolved_path)?;
                     if let Constant::Class(ref cls) = class_val {
                         if cls.modifiers.is_abstract {
@@ -3713,18 +3735,18 @@ impl Compiler {
     /// # Returns
     /// The shared class, if one is defined in this chunk or can be loaded from a file. A class file
     /// that fails to load is treated as not found.
-    /// Whether a plain class name (no dots) is a file under a class path of the `Application.bx`
-    /// and no class of that name is defined in the program itself.
-    fn class_path_file(&mut self, class_name: &str) -> Result<bool> {
-        if self.class_paths.is_empty() || self.class_has_init_map.contains_key(&class_name.to_lowercase()) {
+    /// Whether a plain class name (no dots) is a class file BoxLang would find (next to the calling file, in the
+    /// working folder, under a mapping or a class path of the `Application.bx`) and no class of that name is
+    /// defined in the program itself.
+    fn plain_class_file(&mut self, class_name: &str) -> Result<bool> {
+        if self.class_has_init_map.contains_key(&class_name.to_lowercase()) {
             return Ok(false);
         }
         if self.find_class_constant(class_name)?.is_some() {
             return Ok(false);
         }
-        Ok(crate::mappings::class_path_candidates(&self.class_paths, class_name)
-            .iter()
-            .any(|base| ["bxs", "bx"].iter().any(|extension| base.with_extension(extension).exists())))
+        // Only a class file is a class: `new T()` never runs the script `T.bxs`.
+        Ok(self.find_source_file(class_name).is_ok_and(|file| file.extension().is_some_and(|extension| extension == "bx")))
     }
 
     fn find_class_constant(&mut self, class_name: &str) -> Result<Option<Shared<BxClass>>> {
@@ -4128,65 +4150,42 @@ impl Compiler {
     fn find_source_file(&self, dotted_path: &str) -> Result<PathBuf> {
         self.source_dependencies.store(true, Ordering::Relaxed);
         let base_path = Path::new(&dotted_path.replace('.', "/")).to_path_buf();
+        let plain = base_path.components().count() == 1;
+        // A dotted path tries `.bxs` first and falls back to `.bx` for BoxLang compatibility. A plain name is a class
+        // of the folder, so a class file comes first: where file names ignore case, `T.bxs` would otherwise be the
+        // script `t.bxs` that asks for `new T()`.
+        let extensions: [&str; 2] = if plain { ["bx", "bxs"] } else { ["bxs", "bx"] };
+        let existing = |base: &Path| extensions.iter().map(|extension| base.with_extension(extension)).find(|file| file.exists());
 
-        // Try .bxs first, then fall back to .bx for BoxLang compatibility.
-        let with_bxs = base_path.with_extension("bxs");
-        if with_bxs.exists() {
-            return Ok(with_bxs);
-        }
-        let with_bx = base_path.with_extension("bx");
-        if with_bx.exists() {
-            return Ok(with_bx);
+        if let Some(found) = existing(&base_path) {
+            return Ok(found);
         }
 
         // If the path is a simple name (single component) and source_dir is set,
         // try resolving relative to that directory (e.g. sibling interfaces).
-        if base_path.components().count() == 1 {
-            if let Some(ref dir) = self.source_dir {
-                let rel_bxs = dir.join(&base_path).with_extension("bxs");
-                if rel_bxs.exists() {
-                    return Ok(rel_bxs);
-                }
-                let rel_bx = dir.join(&base_path).with_extension("bx");
-                if rel_bx.exists() {
-                    return Ok(rel_bx);
-                }
+        if plain {
+            if let Some(found) = self.source_dir.as_ref().and_then(|dir| existing(&dir.join(&base_path))) {
+                return Ok(found);
             }
         }
 
         // Mappings (BoxLang order: relative path, then mappings).
         for base in crate::mappings::candidates(&self.mappings, dotted_path) {
-            let with_bxs = base.with_extension("bxs");
-            if with_bxs.exists() {
-                return Ok(with_bxs);
-            }
-            let with_bx = base.with_extension("bx");
-            if with_bx.exists() {
-                return Ok(with_bx);
+            if let Some(found) = existing(&base) {
+                return Ok(found);
             }
         }
 
         // Class paths of the Application.bx (`this.classPaths`, `this.customComponentPaths`).
         for base in crate::mappings::class_path_candidates(&self.class_paths, dotted_path) {
-            for extension in ["bxs", "bx"] {
-                let found = base.with_extension(extension);
-                if found.exists() {
-                    return Ok(found);
-                }
+            if let Some(found) = existing(&base) {
+                return Ok(found);
             }
         }
 
         // Not found relative to the working directory: try the entry script's directory.
-        if let Some(ref root) = self.root_dir {
-            let from_root = root.join(&base_path);
-            let rel_bxs = from_root.with_extension("bxs");
-            if rel_bxs.exists() {
-                return Ok(rel_bxs);
-            }
-            let rel_bx = from_root.with_extension("bx");
-            if rel_bx.exists() {
-                return Ok(rel_bx);
-            }
+        if let Some(found) = self.root_dir.as_ref().and_then(|root| existing(&root.join(&base_path))) {
+            return Ok(found);
         }
 
         bail!(

@@ -1596,7 +1596,7 @@ fn run_inline_code(filename: &str, code: &str, no_shaking: bool, no_std_lib: boo
 static RUNNER_REQUEST: std::sync::OnceLock<runners::RunnerRequest> = std::sync::OnceLock::new();
 
 /// The targets `--target` accepts. For another operating system or processor use `--target native --platform`.
-const TARGETS: [&str; 5] = ["native", "wasi", "wasm", "js", "esp32"];
+const TARGETS: [&str; 6] = ["native", "wasi", "wasi-http", "wasm", "js", "esp32"];
 
 /// Runs `--list-platforms` and `--verify-payload`, which only report. Returns whether one of them ran.
 ///
@@ -1615,8 +1615,7 @@ fn run_platform_commands(cli: &CliOptions) -> Result<bool> {
         bail!("--list-platforms and --verify-payload report only and cannot be combined with a build or a script");
     }
     if cli.list_platforms {
-        let home = RUNTIME_HOME.get().cloned().unwrap_or_default();
-        print!("{}", runners::describe(&home));
+        print!("{}", runners::describe(RUNTIME_HOME.get().map(PathBuf::as_path)));
     } else if let Some(file) = &cli.verify_payload {
         println!("{}", payload_check::verify_file(Path::new(file))?);
     }
@@ -1633,16 +1632,17 @@ fn run_platform_commands(_: &CliOptions) -> Result<bool> {
 ///
 /// # Errors
 ///
-/// Fails on a `--target` that is not one of [`TARGETS`], on `--platform` or `--runner` without `--target native`,
-/// and on a `--platform` that is not a known platform name.
+/// Fails on a `--target` that is not one of [`TARGETS`] (`--build-module` takes a Rust target triple instead, since
+/// module artifacts are keyed by it), on `--platform` or `--runner` without `--target native`, and on a
+/// `--platform` that is not a known platform name.
 fn check_native_options(cli: &CliOptions) -> Result<()> {
-    if let Some(target) = cli.target.as_deref().filter(|target| !TARGETS.contains(target)) {
+    if let Some(target) = cli.target.as_deref().filter(|target| cli.build_module.is_none() && !TARGETS.contains(target)) {
         bail!(
             "unknown --target '{target}'; valid targets: {}. To build for another operating system or processor use --target native --platform <name> (see --list-platforms)",
             TARGETS.join(", ")
         );
     }
-    if (cli.platform.is_some() || cli.runner.is_some()) && (cli.target.as_deref() != Some("native") || cli.build) {
+    if (cli.platform.is_some() || cli.runner.is_some()) && (cli.target.as_deref() != Some("native") || cli.build || cli.build_module.is_some()) {
         bail!("--platform and --runner apply to native builds: use them with --target native");
     }
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
@@ -2703,8 +2703,7 @@ fn produce_native_binary(
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     let (runner_bytes, platform) = {
         let request = RUNNER_REQUEST.get().cloned().unwrap_or_default();
-        let home = RUNTIME_HOME.get().cloned().context("the MatchBox home is not available: set MATCHBOX_HOME")?;
-        let runner = runners::resolve(&request, &home)?;
+        let runner = runners::resolve(&request, RUNTIME_HOME.get().map(PathBuf::as_path))?;
         (runner.bytes, runner.platform)
     };
     #[cfg(any(target_family = "wasm", target_os = "espidf"))]

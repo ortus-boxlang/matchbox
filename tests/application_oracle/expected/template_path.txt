@@ -1,0 +1,3 @@
+pseudo ctor=Application.bx
+method=Application.bx
+script=t.bxs

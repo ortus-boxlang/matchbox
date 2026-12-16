@@ -1,0 +1,4 @@
+class {
+ this.name = "hooks";
+ function onApplicationStart() { println( "onApplicationStart" ); throw( message = "boom" ); } function onRequestStart() { println( "onRequestStart" ); } function onRequestEnd() { println( "onRequestEnd" ); } function onApplicationEnd() { println( "onApplicationEnd" ); } function onError() { println( "onError" ); }
+}

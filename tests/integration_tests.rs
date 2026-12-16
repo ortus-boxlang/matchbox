@@ -111,6 +111,7 @@ script_test!(
     "vm_throw_structured_exception.bxs"
 );
 script_test!(vm_functions, "vm_functions.bxs");
+script_test!(class_static_names, "class_static_names.bxs");
 script_test!(vm_class_static_initializer, "vm_class_static_initializer.bxs");
 script_test!(vm_function_execution, "vm_function_execution.bxs");
 script_test!(vm_scope_bindings, "vm_scope_bindings.bxs");
@@ -349,6 +350,7 @@ script_test!(vm_numeric_text_args, "vm_numeric_text_args.bxs");
 script_test!(vm_len_simple_values, "vm_len_simple_values.bxs");
 script_test!(vm_get_tick_count, "vm_get_tick_count.bxs");
 script_test!(server_scope, "server_scope.bxs");
+script_test!(vm_hot_paths, "vm_hot_paths.bxs");
 script_test!(struct_key_casing, "struct_key_casing.bxs");
 
 #[test]

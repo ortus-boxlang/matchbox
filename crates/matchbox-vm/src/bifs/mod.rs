@@ -134,6 +134,8 @@ mod fs;
 mod http;
 mod i18n;
 mod java_time_format;
+mod zone;
+mod zone_names;
 mod java_time_locale;
 mod listing;
 pub(crate) mod json;
@@ -161,7 +163,7 @@ const GATED: &[(&str, &[&str])] = &[
     ]),
     ("bif-cli", &[
         "cliclear", "cliconfirm", "cliexit", "cligetargs", "cliisterminal", "cliread",
-        "clireadkey", "clireadpassword", "cliselect", "exit", "__bxrunclassmain", "__bxrunmodulemain", "__bxappnew", "__bxapphook",
+        "clireadkey", "clireadpassword", "cliselect", "exit", "__bxrunclassmain", "__bxrunmodulemain", "__bxappnew", "__bxapphook", "__bxapphas",
     ]),
     ("bif-io", &[
         "contractpath", "createtempdirectory", "createtempfile", "directorycopy", "directorycreate", "directorydelete",
@@ -514,6 +516,7 @@ pub fn register_all() -> HashMap<String, NativeBif> {
         bifs.insert("__bxrunclassmain".to_string(), NativeBif::positional(cli::run_class_main));
         bifs.insert("__bxrunmodulemain".to_string(), NativeBif::positional(cli::run_module_main));
         bifs.insert("__bxappnew".to_string(), NativeBif::positional(cli::app_new));
+        bifs.insert("__bxapphas".to_string(), NativeBif::positional(cli::app_has));
         bifs.insert("__bxapphook".to_string(), NativeBif::positional(cli::app_hook));
         bifs.insert("cliread".to_string(), NativeBif { func: cli::cli_read, params: params!["prompt"] });
         bifs.insert("cliisterminal".to_string(), NativeBif::positional(cli::cli_is_terminal));
@@ -3859,25 +3862,27 @@ fn zone_offset_id(total: i32) -> String {
     id
 }
 
-/// Resolve a BoxLang timezone argument to the zone used for formatting.
-/// Offsets and `Z` become offset zones; names keep their id (UTC/GMT are exact, other
-/// regions use MatchBox's fixed-offset table because no tz database is bundled).
-pub(super) fn java_zone(tz: Option<&str>) -> java_time_format::JavaZone {
+/// Resolve a BoxLang timezone argument to the zone used for formatting an instant.
+/// Offsets and `Z` become offset zones; names keep their id and give the offset and the short name
+/// (`EST`, `EDT`) the zone has at `instant`.
+pub(super) fn java_zone(tz: Option<&str>, instant: DateTime<Utc>) -> java_time_format::JavaZone {
     let Some(tz) = tz.map(str::trim).filter(|tz| !tz.is_empty()) else {
         return java_time_format::JavaZone::utc();
     };
-    let offset = parse_timezone_offset(Some(tz)).map(|o| o.local_minus_utc()).unwrap_or(0);
+    let zone = zone::Zone::resolve(tz);
+    let offset = zone.as_ref().map_or(0, |zone| zone.offset_at(instant).local_minus_utc());
     if tz.eq_ignore_ascii_case("z") || tz.starts_with('+') || tz.starts_with('-') {
-        return java_time_format::JavaZone { id: zone_offset_id(offset), region: false, offset_secs: offset };
+        return java_time_format::JavaZone { id: zone_offset_id(offset), region: false, offset_secs: offset, short_name: None };
     }
     let id = if tz.eq_ignore_ascii_case("utc") {
         "UTC".to_string()
     } else if tz.eq_ignore_ascii_case("gmt") {
         "GMT".to_string()
     } else {
-        tz.to_string()
+        zone.as_ref().map_or_else(|| tz.to_string(), |zone| zone.id().to_string())
     };
-    java_time_format::JavaZone { id, region: true, offset_secs: offset }
+    let short_name = zone.and_then(|zone| zone.short_name_at(instant));
+    java_time_format::JavaZone { id, region: true, offset_secs: offset, short_name }
 }
 
 /// Format a value like BoxLang's `DateTimeFormat` BIF: Java `DateTimeFormatter` masks,
@@ -3889,7 +3894,7 @@ pub(super) fn format_datetime(
     tz: Option<&str>,
     locale: Option<&str>,
 ) -> Result<String, String> {
-    let zone = java_zone(tz);
+    let zone = java_zone(tz, dt);
     let local = (dt + Duration::seconds(zone.offset_secs as i64)).naive_utc();
     let fields = java_time_format::ZonedFields { local, zone };
     java_time_format::format_mask(&fields, mode, mask, java_time_format::find_locale(locale))
@@ -3934,22 +3939,10 @@ fn parse_datetime_with_format(
         || chrono_format.contains("%d")
     {
         if let Ok(parsed) = NaiveDateTime::parse_from_str(input, &chrono_format) {
-            let offset =
-                parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-            Ok(offset
-                .from_local_datetime(&parsed)
-                .single()
-                .unwrap()
-                .with_timezone(&Utc))
+            Ok(local_to_utc(tz, parsed))
         } else if let Ok(parsed) = NaiveDate::parse_from_str(input, &chrono_format) {
             let naive = parsed.and_hms_opt(0, 0, 0).unwrap();
-            let offset =
-                parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-            Ok(offset
-                .from_local_datetime(&naive)
-                .single()
-                .unwrap()
-                .with_timezone(&Utc))
+            Ok(local_to_utc(tz, naive))
         } else {
             Err(format!("Unable to parse date '{}'", input))
         }
@@ -4224,8 +4217,7 @@ fn parse_datetime_text(input: &str, tz: Option<&str>) -> Result<DateTime<Utc>, S
             if let (Some(date), Some(hour), Some(minute)) = (date, time_parts.first().and_then(|v| v.parse::<u32>().ok()), time_parts.get(1).and_then(|v| v.parse::<u32>().ok())) {
                 let hour = if is_pm { if hour == 12 { 12 } else { hour + 12 } } else if hour == 12 { 0 } else { hour };
                 if let Some(naive) = date.and_hms_opt(hour, minute, 0) {
-                    let offset = parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-                    return Ok(offset.from_local_datetime(&naive).single().unwrap().with_timezone(&Utc));
+                    return Ok(local_to_utc(tz, naive));
                 }
             }
         }
@@ -4234,8 +4226,7 @@ fn parse_datetime_text(input: &str, tz: Option<&str>) -> Result<DateTime<Utc>, S
         let parsed = NaiveDateTime::parse_from_str(input, pattern)
             .or_else(|_| NaiveDateTime::parse_from_str(&input.to_ascii_uppercase(), pattern));
         if let Ok(parsed) = parsed {
-            let offset = parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-            return Ok(offset.from_local_datetime(&parsed).single().unwrap().with_timezone(&Utc));
+            return Ok(local_to_utc(tz, parsed));
         }
     }
     // "12/2025" is a two digit month and a four digit year: the first of that month. "1/2025" and "12/25" are not dates.
@@ -4245,8 +4236,7 @@ fn parse_datetime_text(input: &str, tz: Option<&str>) -> Result<DateTime<Utc>, S
         .and_then(|(month, year)| Some((month.parse::<u32>().ok()?, year.parse::<i32>().ok()?)))
     {
         let date = NaiveDate::from_ymd_opt(year, month, 1).ok_or_else(|| date_cast_error(input))?.and_hms_opt(0, 0, 0).unwrap();
-        let offset = parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-        return Ok(offset.from_local_datetime(&date).single().unwrap().with_timezone(&Utc));
+        return Ok(local_to_utc(tz, date));
     }
     // A time is two digit minutes (`1:5` is not one) with optional seconds.
     let clock_shape = input.split(':').skip(1).all(|part| part.len() >= 2 && part.chars().take(2).all(|c| c.is_ascii_digit()));
@@ -4256,8 +4246,7 @@ fn parse_datetime_text(input: &str, tz: Option<&str>) -> Result<DateTime<Utc>, S
         }
         if let Ok(parsed) = NaiveTime::parse_from_str(input, pattern) {
             let date = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap().and_time(parsed);
-            let offset = parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-            return Ok(offset.from_local_datetime(&date).single().unwrap().with_timezone(&Utc));
+            return Ok(local_to_utc(tz, date));
         }
     }
     for pattern in naive_patterns {
@@ -4266,26 +4255,28 @@ fn parse_datetime_text(input: &str, tz: Option<&str>) -> Result<DateTime<Utc>, S
             continue;
         }
         if let Ok(parsed) = NaiveDateTime::parse_from_str(input, pattern) {
-            let offset =
-                parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-            return Ok(offset
-                .from_local_datetime(&parsed)
-                .single()
-                .unwrap()
-                .with_timezone(&Utc));
+            return Ok(local_to_utc(tz, parsed));
         }
         if let Ok(parsed) = NaiveDate::parse_from_str(input, pattern) {
-            let offset =
-                parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-            return Ok(offset
-                .from_local_datetime(&parsed.and_hms_opt(0, 0, 0).unwrap())
-                .single()
-                .unwrap()
-                .with_timezone(&Utc));
+            return Ok(local_to_utc(tz, parsed.and_hms_opt(0, 0, 0).unwrap()));
         }
     }
 
     Err(date_cast_error(input))
+}
+
+/// The default time zone of the program (`setTimezone()` or the `timezone` setting of its `Application.bx`).
+pub(super) fn default_timezone(vm: &dyn BxVM) -> Option<String> {
+    vm.resolve_variable_path("__default_timezone").filter(|value| !value.is_null()).map(|value| vm.to_string(value))
+}
+
+/// The instant at which the clocks of the zone `tz` show `local`: `local` as UTC when there is no zone or it is
+/// unknown. A time the clocks of the zone skip or repeat is resolved as `java.time` does.
+pub(super) fn local_to_utc(tz: Option<&str>, local: NaiveDateTime) -> DateTime<Utc> {
+    match tz.and_then(zone::Zone::resolve) {
+        Some(zone) => zone.local_to_utc(local),
+        None => local.and_utc(),
+    }
 }
 
 pub(super) fn datetime_from_parts(
@@ -4303,12 +4294,7 @@ pub(super) fn datetime_from_parts(
     let naive = date
         .and_hms_milli_opt(hour, minute, second, millis)
         .ok_or_else(|| "Invalid time components".to_string())?;
-    let offset = parse_timezone_offset(tz).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
-    Ok(offset
-        .from_local_datetime(&naive)
-        .single()
-        .ok_or_else(|| "Could not resolve local datetime".to_string())?
-        .with_timezone(&Utc))
+    Ok(local_to_utc(tz, naive))
 }
 
 fn parse_date_value(vm: &dyn BxVM, value: BxValue) -> Result<DateTime<Utc>, String> {
@@ -4393,8 +4379,7 @@ fn date_diff_weekdays(left: DateTime<Utc>, right: DateTime<Utc>) -> i64 {
 fn now(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let now = Utc::now();
     if let Some(timezone) = args.first().map(|value| vm.to_string(*value)) {
-        parse_timezone_offset(Some(&timezone))
-            .ok_or_else(|| format!("Unknown timezone '{}'", timezone))?;
+        // As on the JVM, an unknown zone is not an error: the date is in UTC.
         return Ok(BxValue::new_ptr(vm.datetime_new_with_timezone(now, &timezone)));
     }
     Ok(BxValue::new_ptr(vm.datetime_new(now)))
@@ -4424,7 +4409,10 @@ fn create_date_time(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     if day == 0 {
         return Err("The day argument passed to this method must be greater than zero".to_string());
     }
-    let tz = args.get(7).filter(|v| !v.is_null()).map(|v| vm.to_string(*v));
+    // The fields are the clock of the zone asked for, else of the default zone (`setTimezone()`, `this.timezone`).
+    // As on the JVM, the date then lives in the default zone, whichever zone the fields were read in.
+    let default_zone = default_timezone(vm);
+    let tz = args.get(7).filter(|v| !v.is_null()).map(|v| vm.to_string(*v)).or_else(|| default_zone.clone());
     let dt = datetime_from_parts(
         year as i32,
         month as u32,
@@ -4435,7 +4423,10 @@ fn create_date_time(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
         int_arg(6, 0) as u32,
         tz.as_deref(),
     )?;
-    Ok(BxValue::new_ptr(vm.datetime_new(dt)))
+    Ok(BxValue::new_ptr(match default_zone.as_deref() {
+        Some(zone) => vm.datetime_new_with_timezone(dt, zone),
+        None => vm.datetime_new(dt),
+    }))
 }
 
 fn date_add(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -4548,12 +4539,14 @@ fn java_format_bif(vm: &mut dyn BxVM, args: &[BxValue], mode: java_time_format::
     }
     let value = args[0];
     let mask = args.get(1).filter(|v| !v.is_null()).map(|v| vm.to_string(*v));
+    // The date is shown in the zone asked for, else in the zone it carries (`now( "UTC" )`, `dateConvert()`), else in
+    // the default zone. BoxLang's own tests (`NowTest`, `DateConvertTest`) rely on the zone a date carries.
     let tz = args
         .get(2)
         .filter(|v| !v.is_null())
         .map(|v| vm.to_string(*v))
         .or_else(|| vm.datetime_timezone(value))
-        .or_else(|| vm.resolve_variable_path("__default_timezone").map(|v| vm.to_string(v)));
+        .or_else(|| default_timezone(vm));
     let locale = args
         .get(3)
         .filter(|v| !v.is_null())

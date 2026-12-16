@@ -33,6 +33,7 @@ bif-http = ["matchbox_vm/bif-http"]
 bif-zip = ["matchbox_vm/bif-zip"]
 bif-crypto = ["matchbox_vm/bif-crypto"]
 bif-cli = ["matchbox_vm/bif-cli"]
+timezones = ["matchbox_vm/timezones"]
 bif-tui = ["matchbox_tui"]
 
 [profile.release]

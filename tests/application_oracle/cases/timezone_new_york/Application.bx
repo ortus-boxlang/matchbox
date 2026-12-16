@@ -1,0 +1,5 @@
+class {
+	this.name = "tz";
+	this.timezone = "America/New_York";
+	this.locale = "de_DE";
+}

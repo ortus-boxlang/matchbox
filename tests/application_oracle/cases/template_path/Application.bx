@@ -1,0 +1,6 @@
+class {
+	this.name = "q";
+	println( "pseudo ctor=" & listLast( getCurrentTemplatePath(), "/\" ) );
+	function onRequestStart( t ) { println( "method=" & listLast( getCurrentTemplatePath(), "/\" ) ); return true; }
+	this.dir = listLast( getDirectoryFromPath( getCurrentTemplatePath() ), "/\\" ) != "";
+}

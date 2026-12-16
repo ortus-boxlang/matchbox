@@ -187,11 +187,23 @@ pub fn wrap_with_application(
         .map_err(|e| anyhow::anyhow!("Parse Error in {}: {e}", application_file.display()))?;
     let mut has_class = false;
     for statement in application.iter_mut() {
-        if let ast::StatementKind::ClassDecl { name, .. } = &mut statement.kind {
+        if let ast::StatementKind::ClassDecl { name, attributes, .. } = &mut statement.kind {
             if name.is_empty() {
                 *name = "Application".to_string();
             }
             has_class = true;
+            // `getCurrentTemplatePath()` in the class names the Application.bx, not the script it is inlined into.
+            let line = statement.line;
+            attributes.push(ast::Attribute {
+                name: matchbox_compiler::compiler::SOURCE_FILE_ATTRIBUTE.to_string(),
+                args: vec![ast::Argument {
+                    name: None,
+                    value: ast::Expression::new(
+                        ast::ExpressionKind::Literal(ast::Literal::String(vec![ast::StringPart::Text(absolute_path(&application_file))])),
+                        line,
+                    ),
+                }],
+            });
             // Globals are case insensitive and the program gets an `application` struct, so the
             // class cannot keep the name `Application`.
             *name = "__BxApplication".to_string();
@@ -213,8 +225,8 @@ pub fn wrap_with_application(
         r#"application = __bxScopeNew( "application" );
 __bxApp = __bxAppNew( "__BxApplication" );
 __bxAppSettings = __bxApplicationSettings( __bxApp, "{application_path}" );
-__bxAppNamed = len( __bxAppSettings.name ) > 0;
-if ( __bxAppNamed ) {{ application.applicationName = __bxAppSettings.name; __bxLogApplication( __bxApp.name ); }}
+application.applicationName = __bxAppSettings.name;
+__bxLogApplication( __bxAppSettings.name );
 __bxAppCaches = nullValue();
 try {{ __bxAppCaches = __bxApp.caches; }} catch ( any e ) {{ }}
 __bxAppDatasources = nullValue();
@@ -225,27 +237,43 @@ __bxAppQueryOptions = nullValue();
 try {{ __bxAppQueryOptions = __bxApp.queryOptions; }} catch ( any e ) {{ }}
 __bxAppQueryTransformers = nullValue();
 try {{ __bxAppQueryTransformers = __bxApp.queryTransformers; }} catch ( any e ) {{ }}
-if ( __bxAppNamed ) {{ __bxQueryApplicationStart( __bxAppQueryOptions, __bxAppQueryTransformers ); __bxDatasourceApplicationStart( __bxAppDatasources, __bxAppDefaultDatasource ); __bxCacheApplicationStart( __bxApp.name, __bxAppCaches ); }}
-__bxAppFailure = nullValue();
+__bxQueryApplicationStart( __bxAppQueryOptions, __bxAppQueryTransformers );
+__bxDatasourceApplicationStart( __bxAppDatasources, __bxAppDefaultDatasource );
+__bxCacheApplicationStart( __bxAppSettings.name, __bxAppCaches );
 try {{
+    // As on the JVM, an error in `onApplicationStart` ends the run: nothing else of the lifecycle runs.
+    __bxAppHook( __bxApp, "onApplicationStart", [], true );
     try {{
-        __bxAppProceed = true;
-        if ( __bxAppNamed ) {{ __bxAppProceed = __bxAppHook( __bxApp, "onApplicationStart", [], true ); }}
-        if ( __bxAppProceed && __bxAppHook( __bxApp, "onRequestStart", [ "{target}" ], true ) ) {{
-            __bxBody();
+        __bxAppFailure = nullValue();
+        try {{
+            if ( __bxAppHook( __bxApp, "onRequestStart", [ "{target}" ], true ) ) {{
+                __bxBody();
+            }}
+        }} catch ( any __bxError ) {{
+            __bxAppFailure = __bxError;
         }}
-    }} catch ( any __bxError ) {{
-        __bxAppFailure = __bxError;
+        try {{
+            __bxAppHook( __bxApp, "onRequestEnd", [], true );
+        }} catch ( any __bxError ) {{
+            if ( isNull( __bxAppFailure ) ) {{ __bxAppFailure = __bxError; }}
+        }}
+        // `onError` hears the failure after `onRequestEnd`. Its result does not matter: the failure is handled
+        // unless `onError` throws, and then the first failure is the one that ends the run.
+        if ( !isNull( __bxAppFailure ) ) {{
+            if ( !__bxAppHas( __bxApp, "onError" ) ) {{ throw __bxAppFailure; }}
+            try {{
+                __bxAppHook( __bxApp, "onError", [ __bxAppFailure, "" ], true );
+            }} catch ( any __bxHookError ) {{
+                throw __bxAppFailure;
+            }}
+        }}
     }} finally {{
-        __bxAppHook( __bxApp, "onRequestEnd", [], true );
+        // An error in `onApplicationEnd` is dropped.
+        try {{ __bxAppHook( __bxApp, "onApplicationEnd", [ application ], true ); }} catch ( any __bxError ) {{ }}
     }}
-    // As on the JVM, `onError` hears the failure after `onRequestEnd`.
-    if ( !isNull( __bxAppFailure ) && !__bxAppHook( __bxApp, "onError", [ __bxAppFailure, "" ], false ) ) {{ throw __bxAppFailure; }}
 }} finally {{
-    if ( __bxAppNamed ) {{
-        try {{ __bxAppHook( __bxApp, "onApplicationEnd", [ application ], true ); }}
-        finally {{ __bxCacheApplicationEnd( __bxApp.name, __bxAppCaches ); __bxDatasourceApplicationEnd( __bxAppDatasources, __bxAppDefaultDatasource ); }}
-    }}
+    __bxCacheApplicationEnd( __bxAppSettings.name, __bxAppCaches );
+    __bxDatasourceApplicationEnd( __bxAppDatasources, __bxAppDefaultDatasource );
 }}
 "#
     );

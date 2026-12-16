@@ -137,6 +137,21 @@ impl VM {
         Ok(scope)
     }
 
+    /// Returns the class's one static scope, running its static initializer first.
+    /// Every way of reaching the class (short name, full name, `static`) shares this scope.
+    ///
+    /// # Errors
+    /// Fails when the static initializer fails, now or on an earlier use.
+    fn class_static_scope(
+        &mut self,
+        receiver: BxValue,
+        class: &Rc<RefCell<BxClass>>,
+    ) -> Result<BxValue> {
+        self.initialize_class(receiver, class, &[])?;
+        let (filename, name) = scope_key(&class.borrow());
+        self.lexical_static_scope(filename, name)
+    }
+
     /// Reads a static field or returns a bound method. Propagates initializer and lookup errors.
     pub(super) fn class_member_value(
         &mut self,
@@ -144,14 +159,24 @@ impl VM {
         class: Rc<RefCell<BxClass>>,
         name: &str,
     ) -> Result<BxValue> {
-        self.initialize_class(receiver, &class, &[])?;
-        if let Some(Ok(scope)) = self.class_scopes.get(&scope_key(&class.borrow())) {
-            let scope = scope.as_gc_id().unwrap();
-            if self.struct_key_exists(scope, name) {
-                return Ok(self.struct_get(scope, name));
-            }
+        let scope = self.class_static_scope(receiver, &class)?.as_gc_id().unwrap();
+        if self.struct_key_exists(scope, name) {
+            return Ok(self.struct_get(scope, name));
         }
         self.method_reference(receiver, name, &[])
+    }
+
+    /// Returns the target of a write through `Class::name`: the class's static scope when
+    /// `value` is a class, else `value` unchanged.
+    ///
+    /// # Errors
+    /// Fails when the class's static initializer fails.
+    pub(super) fn static_write_target(&mut self, value: BxValue) -> Result<BxValue> {
+        let class = match value.as_gc_id().and_then(|id| self.heap.get_opt(id)) {
+            Some(GcObject::Class(class)) => Rc::clone(class),
+            _ => return Ok(value),
+        };
+        self.class_static_scope(value, &class)
     }
 
     /// Returns the current receiver's static scope, or none when there is no class receiver.

@@ -1,0 +1,4 @@
+class {
+ this.name = "hooks";
+ function onError( e, ev ) { println( "onError " & e.message ); return false; } function onRequestEnd() { println( "onRequestEnd" ); }
+}
