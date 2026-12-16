@@ -140,6 +140,37 @@ struct Connecting {
     outcome: Receiver<io::Result<TcpStream>>,
 }
 
+/// The event handlers of a socket: BoxLang functions, kept alive by [`SocketObject::trace`].
+#[derive(Default, Clone, Copy)]
+struct Handlers {
+    /// Runs once when the loop starts.
+    open: Option<BxValue>,
+    /// Runs once when the socket closes.
+    close: Option<BxValue>,
+    /// Runs for an error in a handler or in the socket.
+    error: Option<BxValue>,
+    /// Runs for each line.
+    line: Option<BxValue>,
+    /// Runs for each chunk of bytes.
+    data: Option<BxValue>,
+    /// Runs for each datagram.
+    datagram: Option<BxValue>,
+    /// Runs for each accepted client.
+    accept: Option<BxValue>,
+}
+
+impl Handlers {
+    /// Every handler that is set.
+    fn all(&self) -> [Option<BxValue>; 7] {
+        [self.open, self.close, self.error, self.line, self.data, self.datagram, self.accept]
+    }
+
+    /// True when a handler owns the incoming data, so the blocking reads must not take it.
+    fn owns_input(&self) -> bool {
+        self.line.is_some() || self.data.is_some() || self.datagram.is_some() || self.accept.is_some()
+    }
+}
+
 /// A `socketNew()` socket.
 pub(crate) struct SocketObject {
     /// unix, tcp or udp.
@@ -190,6 +221,12 @@ pub(crate) struct SocketObject {
     fiber: usize,
     /// How far into the inbox `readLine()` has looked for a line feed, so each byte is scanned once.
     scanned: usize,
+    /// The event handlers.
+    handlers: Handlers,
+    /// True once a fiber runs the read or accept loop of the handlers.
+    pumping: bool,
+    /// True once the close handler was started.
+    close_fired: bool,
 }
 
 impl fmt::Debug for SocketObject {
@@ -291,6 +328,9 @@ impl SocketObject {
             written: 0,
             fiber: 0,
             scanned: 0,
+            handlers: Handlers::default(),
+            pumping: false,
+            close_fired: false,
         }
     }
 
@@ -957,13 +997,122 @@ fn address_value(vm: &mut dyn BxVM, address: Option<Address>) -> BxValue {
 }
 
 impl SocketObject {
+    /// Starts the fiber that runs the read loop or the accept loop of the handlers, once.
+    ///
+    /// The loops are BoxLang functions of the prelude that read with the socket's blocking calls, so a waiting loop lets
+    /// the other fibers run, and they call the handlers one at a time.
+    fn start_pump(&mut self, vm: &mut dyn BxVM, id: usize, function: &str) -> Res<()> {
+        if self.pumping {
+            return Ok(());
+        }
+        let pump = vm.get_global_value(function).ok_or_else(|| Fail::Socket(format!("{function} is not loaded")))?;
+        let chunk = vm.current_chunk().ok_or_else(|| Fail::Socket("Handlers need a running script".to_string()))?;
+        vm.spawn_by_value(&pump, vec![BxValue::new_ptr(id)], 0, chunk).map_err(Fail::Socket)?;
+        self.pumping = true;
+        Ok(())
+    }
+
+    /// Starts the close handler on a fiber of its own, once.
+    fn fire_close(&mut self, vm: &mut dyn BxVM, id: usize) {
+        if self.handlers.close.is_none() || self.close_fired {
+            return;
+        }
+        self.close_fired = true;
+        if let (Some(function), Some(chunk)) = (vm.get_global_value("__bxSocketClosed"), vm.current_chunk()) {
+            let _ = vm.spawn_by_value(&function, vec![BxValue::new_ptr(id)], 0, chunk);
+        }
+    }
+
+    /// The handlers as a struct, with a null for each one that is not set. The loops of the prelude read them from it.
+    fn handlers_struct(&self, vm: &mut dyn BxVM) -> BxValue {
+        let result = vm.struct_new();
+        let named = [
+            ("open", self.handlers.open),
+            ("close", self.handlers.close),
+            ("error", self.handlers.error),
+            ("line", self.handlers.line),
+            ("data", self.handlers.data),
+            ("datagram", self.handlers.datagram),
+            ("accept", self.handlers.accept),
+        ];
+        for (key, handler) in named {
+            vm.struct_set(result, key, handler.unwrap_or_else(BxValue::new_null));
+        }
+        BxValue::new_ptr(result)
+    }
+
     /// Runs a method call. Errors are classified as [`Fail`] and turned into exceptions by [`finish`].
     fn dispatch(&mut self, vm: &mut dyn BxVM, id: usize, name: &str, args: &[BxValue]) -> Res<BxValue> {
         let this = BxValue::new_ptr(id);
         let boolean = BxValue::new_bool;
+        // The loops of the handlers read with `__readLine`, `__read`, `__receive` and `__accept`, which are the reads
+        // without the check that keeps scripts from taking bytes away from the handlers.
+        let (name, internal) = match name.strip_prefix("__") {
+            Some(rest @ ("readline" | "read" | "receive" | "accept")) => (rest, true),
+            _ => (name, false),
+        };
+        if !internal && matches!(name, "readline" | "read" | "receive" | "accept") && self.handlers.owns_input() {
+            return fail(format!("{name}() cannot be used on a socket with handlers, they read it"));
+        }
         match name {
+            "onopen" | "onclose" | "onerror" => {
+                let handler = handler_arg(vm, args)?;
+                match name {
+                    "onopen" => self.handlers.open = Some(handler),
+                    "onclose" => self.handlers.close = Some(handler),
+                    _ => self.handlers.error = Some(handler),
+                }
+                Ok(this)
+            }
+            "online" | "ondata" | "ondatagram" => {
+                let handler = handler_arg(vm, args)?;
+                let others = match name {
+                    "online" => self.handlers.data.is_some() || self.handlers.datagram.is_some(),
+                    "ondata" => self.handlers.line.is_some() || self.handlers.datagram.is_some(),
+                    _ => self.handlers.line.is_some() || self.handlers.data.is_some(),
+                };
+                if others {
+                    return fail(format!("{name}() cannot be used together with another data handler: a socket delivers lines, bytes or datagrams, not two of them"));
+                }
+                let ready = if self.kind == Kind::Udp { self.state != State::Closed } else { self.state == State::Connected };
+                if !ready {
+                    return fail(format!("{name}() needs a connected socket. Connect it first, then attach the handler."));
+                }
+                match name {
+                    "online" => self.handlers.line = Some(handler),
+                    "ondata" => self.handlers.data = Some(handler),
+                    _ => self.handlers.datagram = Some(handler),
+                }
+                self.start_pump(vm, id, "__bxSocketPump")?;
+                Ok(this)
+            }
+            "onaccept" => {
+                self.handlers.accept = Some(handler_arg(vm, args)?);
+                if self.state == State::Listening {
+                    self.start_pump(vm, id, "__bxSocketAccepting")?;
+                }
+                Ok(this)
+            }
+            "__handlers" => Ok(self.handlers_struct(vm)),
+            "__log" => {
+                let level = vm.to_string(args.first().copied().unwrap_or_else(BxValue::new_null));
+                let text = vm.to_string(args.get(1).copied().unwrap_or_else(BxValue::new_null));
+                let _ = matchbox_utility::logger::write(&text, &level, matchbox_utility::logger::SOCKET_LOGGER, false);
+                Ok(BxValue::new_null())
+            }
             "bind" => self.bind(vm, args).map(|()| this),
-            "listen" => self.listen(vm, args).map(|()| this),
+            "listen" => {
+                // listen( fn ) gives each client to a function; listen( [backlog] ) only listens.
+                let given = args.first().filter(|value| vm.function_info(**value).is_some()).copied();
+                if let Some(handler) = given {
+                    self.handlers.accept = Some(handler);
+                }
+                self.listen(vm, if given.is_some() { &[] } else { args })?;
+                if self.handlers.accept.is_some() {
+                    self.start_pump(vm, id, "__bxSocketAccepting")?;
+                }
+                Ok(this)
+            }
             "connect" => {
                 let timeout = None;
                 self.connect(vm, args, timeout).map(|()| this)
@@ -1042,6 +1191,7 @@ impl SocketObject {
             }
             "close" => {
                 self.close();
+                self.fire_close(vm, id);
                 Ok(BxValue::new_null())
             }
             "tostring" => Ok(BxValue::new_ptr(vm.string_new(format!("{self:?}")))),
@@ -1058,6 +1208,13 @@ impl BxNativeObject for SocketObject {
 
     /// Ignores the assignment, because socket properties are read-only.
     fn set_property(&mut self, _name: &str, _value: BxValue) {}
+
+    /// Keeps the handler functions alive while the socket does.
+    fn trace(&self, tracer: &mut dyn crate::types::Tracer) {
+        for handler in self.handlers.all().into_iter().flatten() {
+            tracer.mark(&handler);
+        }
+    }
 
     /// Runs a socket method, matched case-insensitively.
     ///
@@ -1096,6 +1253,14 @@ fn call_key(name: &str) -> &'static str {
         "receive" => "receive",
         "send" => "send",
         _ => "",
+    }
+}
+
+/// Reads the function a handler method was given.
+fn handler_arg(vm: &dyn BxVM, args: &[BxValue]) -> Res<BxValue> {
+    match args.first() {
+        Some(value) if vm.function_info(*value).is_some() => Ok(*value),
+        _ => fail("The handler must be a function"),
     }
 }
 

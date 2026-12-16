@@ -93,3 +93,13 @@ fn tls() {
 fn options_and_errors() {
     run("06_options_and_errors.bxs");
 }
+
+#[test]
+fn handlers() {
+    run("07_handlers.bxs");
+}
+
+#[test]
+fn device_protocol() {
+    run("08_device_protocol.bxs");
+}
