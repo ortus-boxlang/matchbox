@@ -4,7 +4,7 @@ The session scope of [MatchBox (RUST)](https://matchbox.boxlang.io): `this.sessi
 hooks `onSessionStart` and `onSessionEnd`, `sessionRotate()`, `sessionInvalidate()` and `sessionStartTime()`, for a
 script, a native binary and the web server. The reference is BoxLang 1.20.1. Every row below was recorded by running
 the script (or, for the web, the MiniServer) on BoxLang, and `tests/application_oracle` (`session_*`) and
-`crates/matchbox_server/tests/session_parity.rs` pin it.
+`crates/matchbox-server/tests/session_parity.rs` pin it.
 
 ## What BoxLang does
 
@@ -35,7 +35,7 @@ the script (or, for the web, the MiniServer) on BoxLang, and `tests/application_
   run a script's session. The web server calls `new_scope()` too, so a session has the same shape everywhere.
 - The wrapper of `src/app_descriptor.rs` starts the session after `onApplicationStart` and ends it in the `finally` that
   also ends the application, so the order above holds for every outcome. A native binary carries the wrapper.
-- The web server (`crates/matchbox_server/src/sessions.rs`) keeps its store, cookies and expiry. It registers its own
+- The web server (`crates/matchbox-server/src/sessions.rs`) keeps its store, cookies and expiry. It registers its own
   `sessionRotate()`, `sessionInvalidate()` and `sessionStartTime()`, which replace the script versions in a request.
 
 ## Deliberate differences

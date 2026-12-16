@@ -47,7 +47,7 @@ In a native binary the mappings and classes are fixed when the binary is built. 
 
 ## Sessions
 
-With `this.sessionManagement = true` a script run has a `session` scope, in source runs, native binaries and the web server alike. Each case is recorded from BoxLang in `tests/application_oracle` (`session_*`), and the web server is checked against what BoxLang's MiniServer does in `crates/matchbox_server/tests/session_parity.rs`. The plan and what was probed are in [session parity](design/session-parity.md).
+With `this.sessionManagement = true` a script run has a `session` scope, in source runs, native binaries and the web server alike. Each case is recorded from BoxLang in `tests/application_oracle` (`session_*`), and the web server is checked against what BoxLang's MiniServer does in `crates/matchbox-server/tests/session_parity.rs`. The plan and what was probed are in [session parity](design/session-parity.md).
 
 - The scope has the keys `sessionId` (`<application name>:<uuid>`), `jsessionID` (the uuid), `timeCreated` and `lastVisit`. Without `this.sessionManagement` there is no `session` scope and no session hook runs.
 - The order is `onApplicationStart`, `onSessionStart( jsessionID )`, `onRequestStart`, the script, `onRequestEnd`, `onError`, `onSessionEnd( session, application )`, `onApplicationEnd`.
