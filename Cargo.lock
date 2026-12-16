@@ -2232,6 +2232,7 @@ dependencies = [
  "encoding_rs",
  "filetime",
  "flate2",
+ "foldhash 0.2.0",
  "fs_extra",
  "getrandom 0.4.2",
  "globset",

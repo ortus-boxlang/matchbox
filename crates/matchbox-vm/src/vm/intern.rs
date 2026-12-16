@@ -1,9 +1,13 @@
-use std::collections::HashMap;
+// Every struct key and global name goes through these maps: foldhash is several times faster than the default
+// SipHash on short keys, and is still seeded at random.
+use foldhash::HashMap;
 
 pub type InternId = u32;
 
 pub struct StringInterner {
     strings: Vec<String>,
+    /// Each lowercase key, and each other spelling interned, to its id: a lookup by a spelling the program
+    /// uses finds it without folding the case first.
     lookup: HashMap<String, InternId>,
     exact_lookup: HashMap<String, InternId>,
 }
@@ -12,15 +16,15 @@ impl StringInterner {
     pub fn new() -> Self {
         StringInterner {
             strings: Vec::new(),
-            lookup: HashMap::new(),
-            exact_lookup: HashMap::new(),
+            lookup: HashMap::default(),
+            exact_lookup: HashMap::default(),
         }
     }
 
     /// Intern a string: preserve the first casing seen for presentation,
     /// but use its lowercase form for deduplication (case-insensitivity).
     pub fn intern(&mut self, s: &str) -> InternId {
-        // Direct hits are canonical lowercase keys and cannot upgrade presentation.
+        // A direct hit is a lowercase key, or a spelling already seen here: neither can upgrade presentation.
         if let Some(&id) = self.lookup.get(s) {
             return id;
         }
@@ -31,10 +35,14 @@ impl StringInterner {
                     *existing = s.to_string();
                 }
             }
+            self.lookup.insert(s.to_string(), id);
             return id;
         }
         let id = self.strings.len() as InternId;
         self.strings.push(s.to_string());
+        if s != lowered {
+            self.lookup.insert(s.to_string(), id);
+        }
         self.lookup.insert(lowered, id);
         id
     }

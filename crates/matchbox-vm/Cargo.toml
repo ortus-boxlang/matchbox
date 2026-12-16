@@ -22,6 +22,7 @@ serde_yaml = "0.9"
 toml = "0.8"
 regex = "1.11"
 rpds = "1.2.1"
+foldhash = "0.2"
 urlencoding = "2.1"
 base64 = "0.22"
 
