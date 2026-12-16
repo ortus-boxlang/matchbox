@@ -1,0 +1,8 @@
+class {
+	this.name = "sess";
+	this.sessionManagement = true;
+	this.sessionTimeout = createTimeSpan( 0, 1, 0, 0 );
+	this.sessionStorage = "memory";
+	this.sessionType = "native";
+	this.setClientCookies = false;
+}

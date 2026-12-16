@@ -1,0 +1,8 @@
+onApplicationStart
+onSessionStart
+onRequestStart
+body
+onRequestEnd
+onError boom in script
+onSessionEnd session=jsessionID,lastVisit,sessionId,timeCreated application=applicationName
+onApplicationEnd

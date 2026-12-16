@@ -1,0 +1,7 @@
+onApplicationStart
+onSessionStart
+onRequestStart
+body
+onRequestEnd
+onSessionEnd session=jsessionID,lastVisit,sessionId,timeCreated,user application=applicationName
+onApplicationEnd

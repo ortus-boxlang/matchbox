@@ -21,6 +21,7 @@ macro_rules! params {
 
 mod application;
 mod ast_visit;
+pub mod session;
 use crate::types::{NativeBif, BxNativeObject, BxVM, BxValue, Tracer};
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
@@ -244,6 +245,12 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     bifs.insert("__bxlogwrite".to_string(), NativeBif::positional(system::log_write));
     bifs.insert("__bxlogapplication".to_string(), NativeBif::positional(system::log_application));
     bifs.insert("__bxapplicationsettings".to_string(), NativeBif::positional(application::settings));
+    bifs.insert("__bxsessionenabled".to_string(), NativeBif::positional(session::enabled));
+    bifs.insert("__bxsessionstart".to_string(), NativeBif::positional(session::start));
+    bifs.insert("__bxsessionend".to_string(), NativeBif::positional(session::end));
+    bifs.insert("sessionrotate".to_string(), NativeBif { func: session::rotate, params: params![] });
+    bifs.insert("sessioninvalidate".to_string(), NativeBif { func: session::invalidate, params: params![] });
+    bifs.insert("sessionstarttime".to_string(), NativeBif { func: session::start_time, params: params![] });
     bifs.insert("getapplicationmetadata".to_string(), NativeBif { func: application::metadata, params: params![] });
     bifs.insert("getfunctioncalledname".to_string(), NativeBif { func: system::get_function_called_name, params: params![] });
     bifs.insert("getboxcontext".to_string(), NativeBif { func: system::get_box_context, params: params![] });
