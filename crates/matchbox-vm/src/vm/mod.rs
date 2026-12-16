@@ -643,6 +643,9 @@ pub struct VM {
     /// When each function that is announced was entered, by its context, for the `elapsedNanos` of BIF events.
     function_event_started: HashMap<usize, std::time::Instant>,
     automatic_event_depth: usize,
+    /// How many listeners each interception pool holds (global, then request), so a check finds an empty pool
+    /// without looking up a state. It may count more than are left, never fewer.
+    interception_observers: [usize; 2],
     /// The BoxLang name of each native BIF, found by its function, for the BIF events.
     bif_names: HashMap<usize, Rc<str>>,
     thread_futures: HashSet<usize>,
@@ -3387,6 +3390,7 @@ impl VM {
             function_events: HashMap::new(),
             function_event_started: HashMap::new(),
             automatic_event_depth: 0,
+            interception_observers: [0; 2],
             bif_names: HashMap::new(),
             thread_futures: HashSet::new(),
             datetime_timezones: HashMap::new(),

@@ -1,0 +1,46 @@
+// The fast paths of a call and of include keep their meaning: a function event fires only while something listens,
+// and an included template that changed runs its new text.
+
+function check( required boolean condition, required string message ) {
+	if ( !condition ) {
+		throw( message );
+	}
+}
+
+function work() {
+	return 1;
+}
+
+// Function events: nothing fires while nobody listens, and the first listener sees the next call
+seen = { count : 0 };
+listener = ( data ) => {
+	if ( data.name == "work" ) {
+		seen.count++;
+	}
+};
+work();
+check( seen.count == 0, "an event fired with no listener" );
+boxRegisterInterceptor( listener, "preFunctionInvoke" );
+work();
+check( seen.count == 1, "the listener did not see the call: " & seen.count );
+work();
+check( seen.count == 2, "the listener did not see the second call: " & seen.count );
+
+// include: the same template twice, then its text changes to one of the same length
+// The folder sits next to this script: include takes a path relative to the including file
+name = "hot_paths_" & createUUID();
+folder = getDirectoryFromPath( getCurrentTemplatePath() ) & name;
+directoryCreate( folder );
+template = name & "/template.bxs";
+fileWrite( folder & "/template.bxs", "result = 'one';" );
+include template;
+check( result == "one", "the template did not run: " & result );
+result = "";
+include template;
+check( result == "one", "the template did not run again: " & result );
+fileWrite( folder & "/template.bxs", "result = 'two';" );
+include template;
+check( result == "two", "the changed template ran its old text: " & result );
+directoryDelete( folder, true );
+
+println( "hot paths ok" );

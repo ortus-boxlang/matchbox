@@ -349,6 +349,7 @@ script_test!(vm_bare_block, "vm_bare_block.bxs");
 script_test!(vm_numeric_text_args, "vm_numeric_text_args.bxs");
 script_test!(vm_len_simple_values, "vm_len_simple_values.bxs");
 script_test!(vm_get_tick_count, "vm_get_tick_count.bxs");
+script_test!(vm_hot_paths, "vm_hot_paths.bxs");
 script_test!(struct_key_casing, "struct_key_casing.bxs");
 
 #[test]
