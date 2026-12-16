@@ -1,0 +1,8 @@
+m = getApplicationMetadata().mappings;
+here = getDirectoryFromPath( getCurrentTemplatePath() );
+keys = structKeyArray( m ); arraySort( keys, "textnocase" );
+for ( i = 1; i <= arrayLen( keys ); i++ ) {
+	v = m[ keys[ i ] ];
+	shown = isSimpleValue( v ) ? v : v.path & " external=" & v.external;
+	println( keys[ i ] & " => " & replace( replace( shown, here, "<dir>/" ), "\", "/", "all" ) );
+}

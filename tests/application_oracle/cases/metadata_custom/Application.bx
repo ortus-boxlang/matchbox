@@ -5,6 +5,6 @@ class {
 	this.javaSettings = { loadPaths = [ "x" ] };
 	this.sessionTimeout = createTimeSpan( 0, 0, 5, 0 );
 	this.applicationTimeout = 7;
-	this.mappings = { "/a" = "/tmp" };
+	this.mappings = { "/a" = "libs" };
 	this.datasources = { main = { driver = "sqlite", database = "x.db" } };
 }

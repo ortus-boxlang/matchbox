@@ -3,7 +3,10 @@ summer=2026-07-02 03:04:05 EDT -0400 -04:00
 winter=2026-01-02 03:04:05 EST -0500 -05:00
 epoch summer=1782975845000 winter=1767341045000
 parse=03:04 EDT
-info=America/New_York EST EDT Eastern Standard Time Eastern Daylight Time -18000 3600000 18000 -5 0
+info names=America/New_York EST EDT
+info long names=Eastern Standard Time | Eastern Daylight Time
+info offsets=-18000 3600000 18000
+info parts=-5 0
 created in utc=23:04 EDT
 created in tokyo=14:04 EDT
 explicit zone=03:04 EDT

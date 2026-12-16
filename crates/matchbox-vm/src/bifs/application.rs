@@ -7,12 +7,56 @@
 
 use crate::types::{BxValue, BxVM};
 use md5::{Digest, Md5};
+use std::path::{Component, Path, PathBuf};
 
 /// VM global that holds the settings struct of the running application.
 const APPLICATION_SETTINGS: &str = "__mb_application_settings";
 
 /// VM global that holds the default time zone of the program (`setTimezone()` sets it too).
 const DEFAULT_TIMEZONE: &str = "__default_timezone";
+
+/// The path a mapping of an `Application.bx` in the folder `base` points to, as BoxLang reports it: absolute and
+/// without `.` and `..` steps. A relative path starts in `base`, and so does an absolute one that does not exist.
+fn mapping_path(base: &Path, value: &str) -> String {
+    let given = Path::new(value);
+    let joined = if given.is_absolute() && given.exists() {
+        given.to_path_buf()
+    } else {
+        base.join(value.trim_start_matches(['/', '\\']))
+    };
+    let mut resolved = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            other => resolved.push(other.as_os_str()),
+        }
+    }
+    resolved.to_string_lossy().into_owned()
+}
+
+/// Rewrites every path of the `mappings` setting with [`mapping_path`]. A mapping is a path or a struct with a `path`.
+fn resolve_mappings(vm: &mut dyn BxVM, settings: usize, base: &Path) {
+    let mappings = vm.struct_get(settings, "mappings");
+    let Some(mappings) = mappings.as_gc_id().filter(|_| vm.is_struct_value(mappings)) else { return };
+    for key in vm.struct_key_array(mappings) {
+        let value = vm.struct_get(mappings, &key);
+        if let Some(definition) = value.as_gc_id().filter(|_| vm.is_struct_value(value)) {
+            let path = vm.struct_get(definition, "path");
+            if !path.is_null() {
+                let resolved = mapping_path(base, &vm.to_string(path));
+                let resolved = text(vm, &resolved);
+                vm.struct_set(definition, "path", resolved);
+            }
+        } else if vm.is_string_value(value) {
+            let resolved = mapping_path(base, &vm.to_string(value));
+            let resolved = text(vm, &resolved);
+            vm.struct_set(mappings, &key, resolved);
+        }
+    }
+}
 
 /// A string value.
 fn text(vm: &mut dyn BxVM, value: &str) -> BxValue {
@@ -146,6 +190,7 @@ pub fn settings(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
             }
         }
     }
+    resolve_mappings(vm, id, Path::new(&path).parent().unwrap_or_else(|| Path::new(".")));
     let file = text(vm, &path);
     vm.struct_set(id, "class", file);
     vm.struct_set(id, "source", file);
