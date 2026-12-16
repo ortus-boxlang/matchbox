@@ -164,8 +164,8 @@ matchbox --target native --runner ./runner-linux-aarch64 app.bxs -o app
 ```
 
 The platform is read from the runner's header. `--platform` is optional with `--runner`, and an error when it names
-another platform. `--target` takes `native`, `wasi`, `wasm`, `js` and `esp32`; a Rust target triple is no longer a
-target.
+another platform. `--target` takes `native`, `wasi`, `wasm`, `js` and `esp32`; a Rust target triple is not a target for a program
+build. (`--build-module` still takes a triple, because module artifacts are keyed by it.)
 
 A native build for another platform cannot use a `native/` folder or native modules built from source (Native
 Fusion compiles Rust for the machine it runs on). Modules that ship prebuilt artifacts for the platform work.
