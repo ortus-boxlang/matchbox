@@ -1,0 +1,4 @@
+class {
+	this.name = "mm";
+	this.mappings = { "/a" = "libs", "/b" = { path = "libs", external = false }, "/d" = "/abs/path", "/e" = "libs/", "/f" = "./libs/../libs" };
+}

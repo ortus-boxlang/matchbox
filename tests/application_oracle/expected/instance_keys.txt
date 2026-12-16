@@ -1,0 +1,12 @@
+keyExists this.a=true
+isNull=false
+bracket=1
+dyn=1
+keyList=a
+u keys=m,x
+u[x]=1
+u[y] ERR The key [y] was not found in the struct. Valid keys are ([m, x])
+u[m]=true
+u[none] ERR Application The key [none] was not found in the struct. Valid keys are ([m, x])
+set z=5 true
+structKeyExists(u,x)=true y=false m=true

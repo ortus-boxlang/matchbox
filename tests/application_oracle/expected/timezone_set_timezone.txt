@@ -1,0 +1,14 @@
+getTimezone=IT
+summer=2026-07-02 03:04:05 IST +0530 +05:30
+winter=2026-01-02 03:04:05 IST +0530 +05:30
+epoch summer=1782941645000 winter=1767303245000
+parse=03:04 IST
+info names=Asia/Kolkata IST IDT
+info long names=India Standard Time | India Daylight Time
+info offsets=19800 0 19800
+info parts=5 30
+created in utc=08:34 IST
+created in tokyo=23:34 IST
+explicit zone=17:34 EDT
+dateAdd=2026-07-03 03:04 IST
+locale=English (US)

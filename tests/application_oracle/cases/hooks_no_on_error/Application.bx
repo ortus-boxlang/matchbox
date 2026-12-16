@@ -1,0 +1,4 @@
+class {
+ this.name = "hooks";
+ function onRequestEnd() { println( "onRequestEnd" ); } function onApplicationEnd() { println( "onApplicationEnd" ); }
+}

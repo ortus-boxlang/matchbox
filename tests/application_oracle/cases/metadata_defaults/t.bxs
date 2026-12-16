@@ -1,0 +1,13 @@
+m = getApplicationMetadata();
+function showValue( label, v, depth = 0 ) {
+	var pad = repeatString( "  ", depth );
+	if ( isStruct( v ) ) {
+		println( pad & label & " = struct(" & structCount( v ) & ")" );
+		var keys = structKeyArray( v ); arraySort( keys, "textnocase" );
+		for ( var i = 1; i <= arrayLen( keys ); i++ ) showValue( keys[ i ], v[ keys[ i ] ], depth + 1 );
+	}
+	else if ( isArray( v ) ) { println( pad & label & " = array(" & arrayLen( v ) & ")" ); for ( var j = 1; j <= arrayLen( v ); j++ ) showValue( "[" & j & "]", v[ j ], depth + 1 ); }
+	else if ( isSimpleValue( v ) ) println( pad & label & " = [" & ( findNoCase( "Application.bx", v ) ? "<Application.bx>" : replace( v, getDirectoryFromPath( getCurrentTemplatePath() ), "<dir>/" ) ) & "] " & ( isNumeric( v ) ? "num" : ( isBoolean( v ) ? "bool" : "str" ) ) );
+	else println( pad & label & " = " & "object [" & v.toString() & "]" );
+}
+showValue( "metadata", m );

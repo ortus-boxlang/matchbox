@@ -1,0 +1,5 @@
+onApplicationStart
+name prefix=true
+name length=63
+same in metadata=true
+onApplicationEnd

@@ -17,6 +17,8 @@ pub struct JavaZone {
     pub id: String,
     pub region: bool,
     pub offset_secs: i32,
+    /// The short name of the zone at the formatted instant (`EST` or `EDT`), when the time zone data has one.
+    pub short_name: Option<String>,
 }
 
 impl JavaZone {
@@ -25,6 +27,7 @@ impl JavaZone {
             id: "UTC".to_string(),
             region: true,
             offset_secs: 0,
+            short_name: None,
         }
     }
 }
@@ -1014,6 +1017,9 @@ fn zone_text(loc: &JavaLocale, zone: &JavaZone, full: bool, generic: bool) -> St
     if !zone.region {
         return zone.id.clone();
     }
+    if let Some(short) = zone.short_name.as_ref().filter(|_| !full && !generic) {
+        return short.clone();
+    }
     match zone.id.as_str() {
         "UTC" | "Etc/UTC" => {
             loc.utc_names[usize::from(generic) * 2 + usize::from(full)].to_string()
@@ -1399,11 +1405,13 @@ mod golden_tests {
                 id: "GMT".to_string(),
                 region: true,
                 offset_secs: 0,
+                short_name: None,
             },
             "Z" | "+00:00" => JavaZone {
                 id: "Z".to_string(),
                 region: false,
                 offset_secs: 0,
+                short_name: None,
             },
             other => {
                 let sign = if other.starts_with('-') { -1 } else { 1 };
@@ -1413,6 +1421,7 @@ mod golden_tests {
                     id: other.to_string(),
                     region: false,
                     offset_secs: sign * (hh * 3600 + mm * 60),
+                    short_name: None,
                 }
             }
         }

@@ -1,0 +1,16 @@
+inst = new T();
+println( "keyExists this.a=" & structKeyExists( inst, "a" ) );
+println( "isNull=" & isNull( inst.a ) );
+println( "bracket=" & inst[ "a" ].b );
+k = "a";
+println( "dyn=" & inst[ k ].b );
+println( "keyList=" & structKeyList( inst ) );
+u = new U();
+println( "u keys=" & structKeyList( u ) );
+println( "u[x]=" & u[ "x" ] );
+try { println( "u[y]=" & u[ "y" ] ); } catch ( any e ) { println( "u[y] ERR " & e.message ); }
+println( "u[m]=" & isCustomFunction( u[ "m" ] ) );
+try { println( "u[none]=" & u[ "none" ] ); } catch ( any e ) { println( "u[none] ERR " & e.type & " " & e.message ); }
+u[ "z" ] = 5;
+println( "set z=" & u.z & " " & structKeyExists( u, "z" ) );
+println( "structKeyExists(u,x)=" & structKeyExists( u, "x" ) & " y=" & structKeyExists( u, "y" ) & " m=" & structKeyExists( u, "m" ) );

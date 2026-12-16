@@ -1,0 +1,5 @@
+/a => <dir>/libs
+/b => <dir>/libs external=false
+/d => <dir>/abs/path
+/e => <dir>/libs
+/f => <dir>/libs

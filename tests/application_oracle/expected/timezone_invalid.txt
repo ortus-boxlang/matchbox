@@ -1,0 +1,15 @@
+getTimezone=UTC
+summer=2026-07-02 03:04:05 UTC +0000 Z
+winter=2026-01-02 03:04:05 UTC +0000 Z
+epoch summer=1782961445000 winter=1767323045000
+parse=03:04 UTC
+info names=Etc/UTC UTC UTC
+info long names=Coordinated Universal Time | Coordinated Universal Time
+info offsets=0 0 0
+info parts=0 0
+created in utc=03:04 UTC
+created in tokyo=18:04 UTC
+explicit zone=23:04 EDT
+dateAdd=2026-07-03 03:04 UTC
+locale=English (US)
+metadata locale=de_DE

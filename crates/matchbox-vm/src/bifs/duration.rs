@@ -224,6 +224,16 @@ fn object(vm: &mut dyn BxVM, duration: DurationObject) -> BxValue {
     BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(duration))))
 }
 
+/// A new duration value of `days`, `hours`, `minutes` and `seconds`, as `createTimeSpan()` makes one.
+///
+/// # Panics
+///
+/// When the parts are out of range for a duration (the callers pass small constants).
+pub fn time_span(vm: &mut dyn BxVM, days: f64, hours: f64, minutes: f64, seconds: f64) -> BxValue {
+    let span = DurationObject::from_parts(days, hours, minutes, seconds, 0.0).expect("a small span is in range");
+    object(vm, span)
+}
+
 /// The duration a value is, `None` when it is not one.
 pub fn of(vm: &dyn BxVM, value: BxValue) -> Option<DurationObject> {
     let pointer = vm.native_object_data(value, BRAND)?;

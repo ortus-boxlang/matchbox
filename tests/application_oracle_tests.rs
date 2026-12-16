@@ -26,13 +26,19 @@ fn entry(case: &Path) -> &'static str {
     if case.join("Launcher.bx").exists() { "Launcher.bx" } else { "t.bxs" }
 }
 
+/// What a command prints on stdout and its exit code.
+fn run_command(command: &mut Command) -> Result<(String, i32), String> {
+    let out = command.output().map_err(|e| e.to_string())?;
+    Ok((String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code().unwrap_or(-1)))
+}
+
 /// What a command prints on stdout, or why it failed.
 fn stdout_of(command: &mut Command) -> Result<String, String> {
-    let out = command.output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr)));
+    let (stdout, code) = run_command(command)?;
+    if code != 0 {
+        return Err(format!("exited with {code}"));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(stdout)
 }
 
 /// The first line where `got` differs from `expected`.
@@ -50,16 +56,23 @@ fn first_difference(got: &str, expected: &str) -> String {
 /// Cases that do not pass yet. Empty: every case passes. A case that fails and is not listed fails the test.
 const PENDING: &[&str] = &[];
 
-/// Runs each case with `run` and reports every one that prints something else than BoxLang did.
-fn check(run: impl Fn(&Path, &str) -> Result<String, String>) {
+/// The exit code BoxLang ended a case with: the number in `expected/<case>.exit`, else 0.
+fn expected_code(name: &str) -> i32 {
+    fs::read_to_string(oracle_dir().join("expected").join(format!("{name}.exit"))).map_or(0, |text| text.trim().parse().expect("exit code"))
+}
+
+/// Runs each case with `run` and reports every one that prints something else than BoxLang did, or ends with
+/// another exit code.
+fn check(run: impl Fn(&Path, &str) -> Result<(String, i32), String>) {
     let mut failures = Vec::new();
     for name in cases() {
         let case = oracle_dir().join("cases").join(&name);
         let expected = fs::read_to_string(oracle_dir().join("expected").join(format!("{name}.txt"))).expect("expected output");
         let outcome = run(&case, entry(&case));
         let failure = match outcome {
-            Ok(got) if got == expected => None,
-            Ok(got) => Some(first_difference(&got, &expected)),
+            Ok((got, code)) if got == expected && code == expected_code(&name) => None,
+            Ok((got, _)) if got != expected => Some(first_difference(&got, &expected)),
+            Ok((_, code)) => Some(format!("exit code {code}, expected {}", expected_code(&name))),
             Err(error) => Some(error),
         };
         match (failure, PENDING.contains(&name.as_str())) {
@@ -76,7 +89,7 @@ fn the_cases_print_what_boxlang_prints() {
     check(|case, entry| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_matchbox"));
         command.arg(entry).current_dir(case);
-        stdout_of(&mut command)
+        run_command(&mut command)
     });
 }
 
@@ -89,7 +102,7 @@ fn a_native_binary_prints_what_boxlang_prints() {
         let mut build = Command::new(env!("CARGO_BIN_EXE_matchbox"));
         build.args(["--target", "native", "--output"]).arg(&exe).arg(entry).current_dir(case);
         stdout_of(&mut build)?;
-        stdout_of(Command::new(&exe).current_dir(case))
+        run_command(Command::new(&exe).current_dir(case))
     });
     fs::remove_dir_all(&out).ok();
 }
