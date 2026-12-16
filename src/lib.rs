@@ -1596,7 +1596,7 @@ fn run_inline_code(filename: &str, code: &str, no_shaking: bool, no_std_lib: boo
 static RUNNER_REQUEST: std::sync::OnceLock<runners::RunnerRequest> = std::sync::OnceLock::new();
 
 /// The targets `--target` accepts. For another operating system or processor use `--target native --platform`.
-const TARGETS: [&str; 5] = ["native", "wasi", "wasm", "js", "esp32"];
+const TARGETS: [&str; 6] = ["native", "wasi", "wasi-http", "wasm", "js", "esp32"];
 
 /// Runs `--list-platforms` and `--verify-payload`, which only report. Returns whether one of them ran.
 ///

@@ -126,3 +126,14 @@ fn build_module_still_takes_a_rust_target_triple() {
     let (ok, _, err) = matchbox(dir.path(), &["--build-module", "fixture", "--platform", "linux-aarch64", "--target", "native"]);
     assert!(!ok && err.contains("apply to native builds"), "{err}");
 }
+
+/// Every target a program build accepts passes the `--target` check (a later step may still fail without its
+/// toolchain, but never with `unknown --target`).
+#[test]
+fn every_program_target_passes_the_target_check() {
+    let dir = project();
+    for target in ["native", "wasi", "wasi-http", "wasm", "js", "esp32"] {
+        let (_, _, err) = matchbox(dir.path(), &["--target", target, "--output", "out", "app.bxs"]);
+        assert!(!err.contains("unknown --target"), "{target}: {err}");
+    }
+}
