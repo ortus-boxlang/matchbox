@@ -10440,6 +10440,18 @@ impl VM {
                             self.fibers[fiber_idx].stack.push(res);
                             return Ok(());
                         }
+                        Err(e) if e == crate::types::WOULD_BLOCK => {
+                            // The call cannot finish yet (a socket waiting for data). Put the receiver and the arguments
+                            // back and repeat the call after the other fibers had a turn.
+                            let fiber = &mut self.fibers[fiber_idx];
+                            fiber.stack.push(receiver_val);
+                            fiber.stack.extend(args);
+                            fiber.frames.last_mut().unwrap().ip = ip_at_start;
+                            fiber.wait_until = Some(Instant::now() + Duration::from_millis(1));
+                            fiber.yield_requested = true;
+                            fiber.blocked_on_future = true;
+                            return Ok(());
+                        }
                         Err(e) => {
                             return self.throw_error(fiber_idx, &e);
                         }

@@ -56,6 +56,10 @@ matchbox-plugin-sdk = { version = "0.1", path = "../matchbox-plugin-sdk" }
 jni = { version = "0.21.1", features = ["invocation"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+socket2 = { version = "0.6", features = ["all"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+webpki-roots = { version = "1", optional = true }
+p12-keystore = { version = "0.2", optional = true }
 crossterm = { version = "0.28", optional = true }
 cranelift-jit = { version = "0.129.1", optional = true }
 cranelift-frontend = { version = "0.129.1", optional = true }
@@ -86,6 +90,7 @@ js-host-abi = []
 jit = ["cranelift-jit", "cranelift-frontend", "cranelift-codegen", "cranelift-module", "cranelift-native"]
 bif-io = ["walkdir", "fs_extra", "filetime", "encoding_rs", "globset"]
 bif-http = ["reqwest", "rustls"]
+bif-socket = ["bif-io", "rustls", "socket2", "rustls-native-certs", "webpki-roots", "p12-keystore"]
 bif-zip = ["zip", "tar", "flate2", "bzip2"]
 bif-crypto = ["sha1", "hmac", "digest", "aes", "cipher", "des", "blowfish"]
 bif-cli = ["crossterm"]

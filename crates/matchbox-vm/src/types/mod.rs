@@ -724,6 +724,12 @@ pub(crate) fn take_wasm_future_thunk(id: u64) -> Option<WasmFutureThunk> {
     WASM_FUTURE_THUNKS.with(|registry| registry.borrow_mut().remove(&id))
 }
 
+/// The error a [`BxNativeObject::call_method`] returns when the call cannot finish yet, such as a socket read with no data.
+///
+/// The VM does not raise it. It puts the receiver and the arguments back on the stack, lets the other fibers run for a
+/// moment, and makes the same call again. The fiber that made the call waits, and no other fiber does.
+pub const WOULD_BLOCK: &str = "\u{1}matchbox:would-block";
+
 pub trait BxNativeObject: fmt::Debug {
     /// Internal language unwind payload; unlike ordinary exceptions it bypasses catch clauses.
     fn abort_signal(&self) -> Option<crate::vm::AbortSignal> { None }
