@@ -16,7 +16,7 @@ use std::{
 };
 
 /// The first bytes of every module bundle. The last byte is the file format version.
-pub const BUNDLE_MAGIC: &[u8; 8] = b"MBMODB\0\x02"; // \x02: module templates
+pub const BUNDLE_MAGIC: &[u8; 8] = b"MBMODB\0\x03"; // \x02: module templates, \x03: packed code tables
 
 /// The MatchBox version a bundle must have been built with. Bytecode changes between releases, so a
 /// bundle only loads in a runtime of the same version.
