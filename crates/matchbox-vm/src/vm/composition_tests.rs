@@ -261,12 +261,16 @@ fn logical_ticks_keep_backedge_quantum_clock_phase() {
         }
         if !cached { vm.fibers[0].frames[0].promoted_constants.clear(); }
         let probe = vm.composition_probe.as_mut().unwrap();
+        // The back-edge clock phase is counted by `slice_ticks`, separately from the logical tick counter,
+        // so seeding the logical counter must not move it.
         probe.initial_counter = 1018;
-        probe.stop_after_hits = Some(4); // A broken phase fails, never spins forever.
+        probe.stop_after_hits = Some(2048); // A broken phase fails, never spins forever.
         assert!(vm.run_fiber_inner(0, Some(Instant::now())).unwrap().is_none());
         assert_eq!(vm.fibers[0].frames[0].ip, 0);
         assert_eq!(vm.fibers[0].stack.len(), 2);
-        assert_eq!(hits(&vm), usize::from(cached));
+        // The expired time slice is noticed at exactly the 1024th back-edge whether or not the add was fused.
+        // With the constant cache cleared the first pass takes the slow path and fills it, so one pass is not fused.
+        assert_eq!(hits(&vm), if cached { 1024 } else { 1023 });
     }
 }
 
