@@ -20,6 +20,36 @@ Follow the prompts, then restart your shell or run `source $HOME/.cargo/env`.
 
 ---
 
+## Quick Install (recommended)
+
+`install-matchbox` installs [MatchBox](https://matchbox.boxlang.io) (RUST), the MatchBox Version Manager (`mvm`) and the module manager (`mx-module`), for your user or system wide. It needs no Rust toolchain, no Java and no other runtime.
+
+```bash
+# Linux and macOS
+curl -fsSL https://raw.githubusercontent.com/ortus-boxlang/matchbox-quick-installer/main/install/install.sh | bash
+```
+
+```powershell
+# Windows PowerShell
+irm https://raw.githubusercontent.com/ortus-boxlang/matchbox-quick-installer/main/install/install.ps1 | iex
+```
+
+The installer is saved next to MVM, so you can run it again later:
+
+```bash
+install-matchbox                 # the latest stable release, for your user
+install-matchbox snapshot        # the rolling development build
+install-matchbox 1.2.3           # an exact version
+sudo install-matchbox --system   # system wide, for every user
+install-matchbox --uninstall     # remove it again
+```
+
+A user install lives in `~/.mvm` with the runtime home in `~/.matchbox`. A system install lives in `/usr/local/mvm` with commands in `/usr/local/bin` (`C:\MatchBox` on Windows). On Linux the binaries need glibc, so Alpine is not supported. See the [installation page of the site](https://matchbox.boxlang.io) for every option and [`mx-module`](../differences-from-boxlang.md#executable-modules) for modules.
+
+Install modules with `mx-module install <module>`, and run a module's `main()` with `matchbox module:<name> args`.
+
+---
+
 ## Option 1: Build from Source
 
 Clone the repository and build a release binary:
