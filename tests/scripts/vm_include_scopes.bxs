@@ -1,0 +1,19 @@
+// An included template runs in the scopes of the code that includes it, as in BoxLang, whatever form its path has:
+// in a function it reads the arguments and locals, writes unscoped names to `local`, and sees the class `variables`.
+g = new include_scopes.Greeter();
+assert g.literal( "lit" ) == "hello from lit (greeter)";
+assert g.dynamic( "dyn" ) == "hello from dyn (greeter)";
+assert g.scopes( "s" ).toList() == "true,false,true";
+assert g.script() == 42;
+
+// A function outside a class.
+function render( name ) { var path = "include_scopes/greeting.bxm"; include path; return result; }
+owner = "script";
+assert render( "fn" ) == "hello from fn (script)";
+
+// At the top of a script the template reads and writes the script's variables.
+name = "top";
+path = "include_scopes/greeting.bxm";
+include path;
+assert result == "hello from top (script)";
+println( "include scopes ok" );

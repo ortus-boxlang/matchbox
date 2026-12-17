@@ -1,0 +1,12 @@
+class {
+	variables.owner = "greeter";
+
+	function literal( name ) { include "greeting.bxm"; return result; }
+	function dynamic( name ) { var path = "gree" & "ting.bxm"; include path; return result; }
+	function scopes( name ) {
+		var path = "greeting.bxm";
+		include path;
+		return [ local.keyExists( "result" ), variables.keyExists( "result" ), arguments.keyExists( "seen" ) ];
+	}
+	function script() { var base = 41; var path = "calc.bxs"; include path; return x; }
+}

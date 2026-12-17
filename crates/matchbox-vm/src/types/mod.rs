@@ -166,6 +166,14 @@ pub trait BxVM {
         String::new()
     }
     fn interpret_chunk(&mut self, chunk: crate::vm::chunk::Chunk) -> Result<BxValue, String>;
+    /// Runs an included template (a chunk from `Compiler::compile_template`) in the scopes of the code that
+    /// includes it, and returns when the template ends.
+    ///
+    /// # Errors
+    /// Fails when the template throws, or when the host cannot run templates.
+    fn run_template(&mut self, _chunk: crate::vm::chunk::Chunk) -> Result<BxValue, String> {
+        Err("Templates are unavailable in this host".into())
+    }
     fn interpret_chunk_with_receiver(&mut self, chunk: crate::vm::chunk::Chunk, receiver: Option<BxValue>) -> Result<BxValue, String> {
         if receiver.is_some() { return Err("Class-context templates are unavailable in this host".into()); }
         self.interpret_chunk(chunk)

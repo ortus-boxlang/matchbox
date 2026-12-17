@@ -2175,9 +2175,7 @@ fn process_file_with_args(
         #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
         if matchbox_vm::payload::locate(&bytes).is_ok() {
             let app = matchbox_vm::bundle::Application::from_executable(&bytes)?;
-            let mut vm = vm::VM::new_with_args(cli_args);
-            #[cfg(feature = "jit")]
-            vm.enable_jit();
+            let mut vm = source_host_vm(cli_args);
             app.run(&mut vm, &matchbox_vm::bundle::cache_root())?;
             return Ok(());
         }
@@ -2240,7 +2238,10 @@ fn process_file_with_args(
         let absolute_source = std::path::absolute(source_path).unwrap_or_else(|_| source_path.to_path_buf());
         // A native program has no compiler: its templates are compiled now, and the tree shaker keeps what they use.
         let mut keep_symbols = keep_symbols;
-        let packed_templates = pack_templates(orig_target, &absolute_source, !modules_info.is_empty() || modules_home().is_some(), &mut keep_symbols)?;
+        let uses_modules = !modules_info.is_empty() || modules_home().is_some();
+        // A program `.bxb` that carries modules is an application envelope, which packs templates like a native program.
+        let packs = matches!(orig_target, Some("native" | "wasm" | "wasi")) || (is_build && uses_modules);
+        let packed_templates = pack_templates(packs, &absolute_source, uses_modules, &mut keep_symbols)?;
         let mut chunk = matchbox_compiler::compile_with_treeshaking(
             // absolute, so a binary built from a relative path knows its template wherever it runs
             absolute_source.to_str().unwrap_or("unknown"),
@@ -2264,12 +2265,12 @@ fn process_file_with_args(
             if modules_info.iter().any(|module| module.has_native) {
                 bail!("Source-only native modules require --target native; publish prebuilt artifacts to create a module bytecode bundle");
             }
-            let bytes = if modules_info.is_empty() && modules_home().is_none() { matchbox_vm::types::shared::encode(&chunk)? } else {
+            let bytes = if !uses_modules { matchbox_vm::types::shared::encode(&chunk)? } else {
                 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
                 { matchbox_vm::bundle::Application {
                     chunk: chunk.clone(), modules: module_programs::prepare(&modules_info, matchbox_vm::bundle::TARGET)?,
                     resources: Default::default(), mappings: runtime_mappings(), modules_home: modules_home(),
-                    scheduler: Some(scheduler_boot_chunk()?), templates: Default::default(),
+                    scheduler: Some(scheduler_boot_chunk()?), templates: packed_templates,
                 }.append_to(&[])? }
                 #[cfg(any(target_family = "wasm", target_os = "espidf"))]
                 { bail!("Module application envelopes currently require a desktop host"); }
@@ -2450,23 +2451,24 @@ pub fn run_chunk(chunk: Chunk, modules: &[modules::ModuleInfo]) -> Result<()> {
     run_chunk_with_args(chunk, modules, args)
 }
 
-/// The templates a native build packs (every template under the entry script's folder and its mappings), compiled
-/// before the program so that `keep_symbols` can name the prelude functions they use. Native and WASI (`wasm`,
-/// `wasi`) programs have no compiler, so they pack; other targets get none.
+/// The templates a build packs when `packs` (every template under the entry script's folder and its mappings, module
+/// folders included), compiled before the program so that `keep_symbols` can name the prelude functions they use.
+/// Native and WASI programs have no compiler, and a program `.bxb` that carries modules runs from its envelope, so
+/// those pack; other builds get none.
 fn pack_templates(
-    target: Option<&str>,
+    packs: bool,
     entry_script: &Path,
     runtime_module_classes: bool,
     keep_symbols: &mut Vec<String>,
 ) -> Result<matchbox_vm::templates::Templates> {
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-    if matches!(target, Some("native" | "wasm" | "wasi")) {
+    if packs {
         let compiled = matchbox_compiler::templates::compile_dir(entry_script, &matchbox_compiler::mappings::current_mappings(), runtime_module_classes)?;
         keep_symbols.extend(compiled.keep_symbols);
         report_templates(&compiled.report, compiled.templates.chunks.len());
         return Ok(compiled.templates);
     }
-    let _ = (target, entry_script, runtime_module_classes, keep_symbols);
+    let _ = (packs, entry_script, runtime_module_classes, keep_symbols);
     Ok(matchbox_vm::templates::Templates::default())
 }
 
@@ -2502,12 +2504,9 @@ fn runtime_mappings() -> Vec<matchbox_vm::paths::PathMapping> {
         .collect()
 }
 
-fn run_chunk_with_args(
-    chunk: Chunk,
-    modules: &[modules::ModuleInfo],
-    args: Vec<String>,
-) -> Result<()> {
-
+/// A VM for a program the CLI runs with its compiler at hand: from source, or from a `.bxb`. Its `include` serves
+/// the program's packed templates and compiles any other template it finds.
+fn source_host_vm(args: Vec<String>) -> vm::VM {
     let mut external_bifs = HashMap::new();
     #[allow(unused_mut)]
     let mut native_classes = HashMap::new();
@@ -2534,11 +2533,19 @@ fn run_chunk_with_args(
     // A script is a process: it ends when its main fiber does, whatever threads still run.
     types::BxVM::set_exit_when_main_ends(&mut vm, true);
     vm.set_cli_args(args);
-    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-    vm.set_path_mappings(runtime_mappings());
-
     #[cfg(feature = "jit")]
     vm.enable_jit();
+    vm
+}
+
+fn run_chunk_with_args(
+    chunk: Chunk,
+    modules: &[modules::ModuleInfo],
+    args: Vec<String>,
+) -> Result<()> {
+    let mut vm = source_host_vm(args);
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
+    vm.set_path_mappings(runtime_mappings());
 
     matchbox_vm::services::set_boot_loader(load_scheduler_boot);
     let ran: Result<()> = (|| {
