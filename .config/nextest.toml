@@ -1,0 +1,49 @@
+# cargo-nextest settings (https://nexte.st/docs/configuration/).
+#
+# CI (.github/workflows/tests.yml) runs the suite in two jobs side by side:
+#   cargo nextest run --profile ci         everything but the native builds
+#   cargo nextest run --profile ci-fusion  the native builds, on Ubuntu only
+# The nightly run uses --profile ci-all, everything in one job.
+#
+# The native builds are the tests that build a native runtime with cargo (Native Fusion and the
+# plugin tests). Each takes minutes, so together they set the length of a run; in their own job
+# they run beside the rest. The filter below names them; it appears twice, keep both the same.
+
+[profile.default]
+# Report a test that runs past a minute; the native builds take several, so a slow test is
+# reported, never stopped.
+slow-timeout = { period = "60s" }
+
+[profile.ci]
+default-filter = "not (test(/fusion/) & (binary(integration_tests) | binary(native_plugin_tests) | binary(packed_templates) | binary(native_fusion_builtins)))"
+# Run every test and report all failures, as cargo test --no-fail-fast would.
+fail-fast = false
+slow-timeout = { period = "60s" }
+# Print the output of failing tests at the end, where the log ends.
+failure-output = "final"
+
+[profile.ci-fusion]
+default-filter = "test(/fusion/) & (binary(integration_tests) | binary(native_plugin_tests) | binary(packed_templates) | binary(native_fusion_builtins))"
+fail-fast = false
+slow-timeout = { period = "60s" }
+failure-output = "final"
+
+[profile.ci-all]
+fail-fast = false
+slow-timeout = { period = "60s" }
+failure-output = "final"
+
+[test-groups]
+# The native builds share one build folder (MATCHBOX_FUSION_TARGET_DIR in CI). One at a time, the
+# first builds the runtime and the others reuse it; side by side they block each other and rebuild.
+fusion = { max-threads = 1 }
+# Both cache oracle tests run the JDBC store case against one SQLite file in tests/cache_oracle/config.
+cache-oracle = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "test(/fusion/) & (binary(integration_tests) | binary(native_plugin_tests) | binary(packed_templates) | binary(native_fusion_builtins))"
+test-group = "fusion"
+
+[[profile.default.overrides]]
+filter = "binary(cache_oracle_tests)"
+test-group = "cache-oracle"

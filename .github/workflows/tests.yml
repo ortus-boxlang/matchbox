@@ -1,8 +1,14 @@
 name: Tests
 
-# The test suite on Linux, macOS and Windows, and the live database tests. Runs on every pull
-# request. The release workflow calls it twice: Linux, macOS and the live databases gate the
-# release; Windows runs alongside and gates nothing.
+# The test suite and the live database tests. Pull requests run it on Linux and macOS. Windows
+# takes about 45 minutes, so it runs nightly (the schedule below, with macOS), on a stable release
+# and on demand (workflow_dispatch). The release workflow calls it twice: Linux, macOS and the live
+# databases gate the release; Windows runs alongside on stable releases and gates nothing.
+#
+# The suite runs under cargo-nextest, which runs the test binaries side by side. The six tests that
+# build a native runtime with cargo take about ten minutes in a row, so they run in a job of their
+# own on Ubuntu ("native builds"), beside the rest. The nightly run covers them on macOS and
+# Windows. .config/nextest.toml names them and holds the profiles each job uses.
 #
 # Live databases: locally, set MATCHBOX_TEST_<ENGINE> (POSTGRESQL, MYSQL, MARIADB, MSSQL) to
 # host,port,database,user,password and run
@@ -21,7 +27,19 @@ on:
         description: Skip the live database tests.
         type: boolean
         default: false
+      native_builds:
+        description: Run the native build tests in an Ubuntu job of their own.
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      os:
+        description: Runners for the test suite, as a JSON array.
+        type: string
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+  # Nightly at 03:17 UTC: the whole suite on Windows and macOS, on develop.
+  schedule:
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
@@ -35,7 +53,7 @@ concurrency:
 
 jobs:
   test:
-    name: Test - ${{ matrix.os }}
+    name: Test - ${{ matrix.os }}${{ matrix.suite == 'fusion' && ' (native builds)' || '' }}
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -44,8 +62,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests and manual runs get all three; inputs.os is empty for them.
-        os: ${{ fromJSON(inputs.os || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        # inputs.os is empty for pull requests (Linux and macOS) and for the nightly run (Windows, macOS).
+        os: ${{ fromJSON(inputs.os || (github.event_name == 'schedule' && '["windows-latest", "macos-latest"]' || '["ubuntu-latest", "macos-latest"]')) }}
+        suite: [main]
+        # The native builds get an Ubuntu job of their own, except nightly (each job runs everything)
+        # and when the caller turns it off (the release workflow's Windows call).
+        # format() turns an absent input into '', which a plain == false would match.
+        include: >-
+          ${{ fromJSON((github.event_name == 'schedule' || format('{0}', inputs.native_builds) == 'false') && '[]' || '[{"os": "ubuntu-latest", "suite": "fusion"}]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
@@ -92,6 +116,10 @@ jobs:
         run: |
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       - name: Install wasm-bindgen-cli
         shell: bash
         run: |
@@ -148,7 +176,10 @@ jobs:
           # The Native Fusion and plugin tests each build a release runtime. Sharing one build
           # folder means only the first of those builds compiles the dependencies.
           MATCHBOX_FUSION_TARGET_DIR: ${{ runner.temp }}/fusion-target
-        run: cargo test
+          # ci: everything but the native builds; ci-fusion: the native builds; ci-all: both.
+          NEXTEST_PROFILE: ${{ github.event_name == 'schedule' && 'ci-all' || (matrix.suite == 'fusion' && 'ci-fusion' || 'ci') }}
+        # The root package has no doc tests, which nextest does not run.
+        run: cargo nextest run --profile "$NEXTEST_PROFILE"
       - name: sccache statistics
         if: always() && matrix.os != 'ubuntu-latest'
         shell: bash
@@ -156,8 +187,9 @@ jobs:
 
   live:
     name: Live databases
-    # inputs.skip_live is empty for pull requests and manual runs, so they run it.
-    if: ${{ !inputs.skip_live }}
+    # inputs.skip_live is empty for pull requests and manual runs, so they run it. The nightly
+    # run is for Windows and macOS; the live databases run on Ubuntu.
+    if: ${{ !inputs.skip_live && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
