@@ -82,9 +82,60 @@ impl StringInterner {
     }
 }
 
+/// The intern id of each name constant a compiled program reads, filled the first time an instruction
+/// reads it. Ids never change once given, so a program pays for hashing a name once instead of on
+/// every run of the instruction that reads it. Each entry keeps its program alive, so the address
+/// that keys it is never reused for another program while the entry exists.
+#[derive(Default)]
+pub struct NameIds {
+    programs: HashMap<usize, (std::sync::Arc<crate::vm::chunk::ChunkProgram>, Vec<InternId>)>,
+}
+
+impl NameIds {
+    const UNKNOWN: InternId = InternId::MAX;
+
+    /// The id cached for constant `index` of `program`, if an earlier read stored one.
+    #[inline]
+    pub fn get(&self, program: &std::sync::Arc<crate::vm::chunk::ChunkProgram>, index: usize) -> Option<InternId> {
+        let ids = &self.programs.get(&(std::sync::Arc::as_ptr(program) as usize))?.1;
+        ids.get(index).copied().filter(|&id| id != Self::UNKNOWN)
+    }
+
+    /// Remembers that constant `index` of `program` interns to `id`.
+    pub fn set(&mut self, program: &std::sync::Arc<crate::vm::chunk::ChunkProgram>, index: usize, id: InternId) {
+        let entry = self
+            .programs
+            .entry(std::sync::Arc::as_ptr(program) as usize)
+            .or_insert_with(|| (std::sync::Arc::clone(program), vec![Self::UNKNOWN; program.constants.len()]));
+        if let Some(slot) = entry.1.get_mut(index) {
+            *slot = id;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::StringInterner;
+
+    #[test]
+    fn name_ids_remember_each_constant_per_program() {
+        use super::NameIds;
+        use crate::vm::chunk::ChunkProgram;
+        use std::sync::Arc;
+        let mut first = ChunkProgram::default();
+        first.constants = vec![crate::types::Constant::Null, crate::types::Constant::Null];
+        let first = Arc::new(first);
+        let second = Arc::new(ChunkProgram::default());
+        let mut ids = NameIds::default();
+        assert_eq!(ids.get(&first, 1), None);
+        ids.set(&first, 1, 7);
+        assert_eq!(ids.get(&first, 1), Some(7));
+        assert_eq!(ids.get(&first, 0), None);
+        assert_eq!(ids.get(&second, 1), None);
+        // an index past the constants is ignored rather than stored
+        ids.set(&first, 5, 9);
+        assert_eq!(ids.get(&first, 5), None);
+    }
 
     #[test]
     fn preserves_first_seen_spelling_while_matching_case_insensitively() {
