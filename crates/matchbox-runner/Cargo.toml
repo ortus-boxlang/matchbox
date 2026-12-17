@@ -16,6 +16,7 @@ serde = { version = "1.0", features = ["derive"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matchbox_utility = { path = "../matchbox-utility" }
+mimalloc = { version = "0.1", optional = true, default-features = false }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wasm-bindgen = "0.2"
@@ -25,7 +26,7 @@ web-sys = { version = "0.3", features = ["Window"] }
 console_error_panic_hook = "0.1"
 
 [features]
-default = []
+default = ["mimalloc"]
 jit = ["matchbox_vm/jit"]
 js = ["matchbox_vm/js"]
 bif-io = ["matchbox_vm/bif-io"]
@@ -36,6 +37,8 @@ bif-crypto = ["matchbox_vm/bif-crypto"]
 bif-cli = ["matchbox_vm/bif-cli"]
 timezones = ["matchbox_vm/timezones"]
 bif-tui = ["matchbox_tui"]
+# mimalloc as the global allocator on desktop targets. WASM keeps the default allocator.
+mimalloc = ["dep:mimalloc"]
 
 [profile.release]
 opt-level = "z"
