@@ -1,0 +1,19 @@
+class {
+    property name="x";
+    property name="y";
+
+    function init( x, y ) {
+        variables.x = arguments.x;
+        variables.y = arguments.y;
+        return this;
+    }
+
+    function sum() {
+        return variables.x + variables.y;
+    }
+
+    function move( dx ) {
+        variables.x = variables.x + arguments.dx;
+        return this;
+    }
+}

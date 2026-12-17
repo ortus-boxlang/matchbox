@@ -6,6 +6,11 @@ use std::env as std_env;
 use std::fs;
 use postcard;
 
+/// mimalloc serves the VM's many small, short-lived allocations faster than the system allocator.
+#[cfg(all(feature = "mimalloc", not(target_family = "wasm")))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 const MAGIC_FOOTER: &[u8; 8] = b"BOXLANG\x02"; // \x02: classes and interfaces are stored once (types::shared)
 

@@ -44,8 +44,9 @@ use crate::types::{register_wasm_future_thunk, take_wasm_future_thunk};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::cell::RefCell;
-use std::collections::HashSet;
-use std::collections::{HashMap, VecDeque};
+use foldhash::{HashSet, HashSetExt};
+use foldhash::{HashMap, HashMapExt};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -3284,12 +3285,12 @@ impl VM {
     }
 
     pub fn new() -> Self {
-        Self::new_with_bifs(HashMap::new(), HashMap::new())
+        Self::new_with_bifs(Default::default(), Default::default())
     }
 
     /// Create a VM with custom GC tuning parameters.
     pub fn with_config(config: GCConfig) -> Self {
-        let mut vm = Self::new_with_bifs(HashMap::new(), HashMap::new());
+        let mut vm = Self::new_with_bifs(Default::default(), Default::default());
         vm.heap = Heap::with_config(config.clone());
         vm.config = config;
         vm
@@ -3348,8 +3349,8 @@ impl VM {
     }
 
     pub fn new_with_bifs(
-        external_bifs: HashMap<String, BxNativeFunction>,
-        native_classes: HashMap<String, BxNativeFunction>,
+        external_bifs: std::collections::HashMap<String, BxNativeFunction>,
+        native_classes: std::collections::HashMap<String, BxNativeFunction>,
     ) -> Self {
         let (native_future_tx, native_future_rx) = mpsc::channel();
         let mut vm = VM {

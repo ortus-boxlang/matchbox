@@ -1,7 +1,7 @@
 use crate::types::{NativeBif, BxNativeObject, BxVM, BxValue};
 use std::path::Path;
 
-pub fn register_net_bifs(bifs: &mut std::collections::HashMap<String, NativeBif>) {
+pub fn register_net_bifs(bifs: &mut super::BifMap) {
     bifs.insert("getlocalhostip".to_string(), NativeBif { func: get_localhost_ip, params: params!["all" = Bool(false), "refresh" = Bool(false)] });
     bifs.insert("soap".to_string(), NativeBif { func: soap, params: params!["url"] });
 }

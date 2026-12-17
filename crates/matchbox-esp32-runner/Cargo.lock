@@ -1404,6 +1404,7 @@ name = "matchbox_vm"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "archery",
  "base64",
  "bincode",
  "chrono",

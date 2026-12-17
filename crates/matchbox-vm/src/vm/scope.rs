@@ -10,7 +10,8 @@
 use super::{VM, gc::GcObject};
 use crate::types::{BxStruct, BxVM};
 use crate::types::BxValue;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use foldhash::HashMap;
+use std::{cell::RefCell, rc::Rc};
 
 /// The store behind a `variables` scope, and whether it is the script scope (backed by the VM globals).
 pub(super) type ScopeStore = (Rc<RefCell<HashMap<String, BxValue>>>, bool);

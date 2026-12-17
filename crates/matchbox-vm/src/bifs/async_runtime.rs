@@ -97,7 +97,7 @@ impl BxNativeObject for ExecutorObject {
     }
 }
 
-pub fn register_async_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_async_bifs(bifs: &mut super::BifMap) {
     bifs.insert("futurenew".to_string(), NativeBif { func: future_new, params: params!["value", "executor"] });
     bifs.insert("asyncrun".to_string(), NativeBif { func: async_run, params: params!["callback", "executor"] });
     bifs.insert("futurecomplete".to_string(), NativeBif::positional(future_complete));

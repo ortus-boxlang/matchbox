@@ -4,9 +4,8 @@
 
 use crate::types::{NativeBif, BxVM, BxValue};
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
-pub fn register_array_callback_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_array_callback_bifs(bifs: &mut super::BifMap) {
     bifs.insert("arrayeach".to_string(), NativeBif { func: array_each, params: params!["array", "callback", "parallel" = Bool(false), "maxthreads", "ordered" = Bool(false), "virtual" = Bool(false)] });
     bifs.insert("arrayfilter".to_string(), NativeBif { func: array_filter, params: params!["array", "callback", "parallel" = Bool(false), "maxthreads", "virtual" = Bool(false)] });
     bifs.insert("arrayreduce".to_string(), NativeBif { func: array_reduce, params: params!["array", "callback", "initialvalue"] });

@@ -175,7 +175,7 @@ pub fn to_modifiable(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     if args.is_empty() {
         return Err("toModifiable() expects 1 argument".to_string());
     }
-    let mut seen = std::collections::HashMap::new();
+    let mut seen = foldhash::HashMap::default();
     super::duplicate_value(vm, args[0], true, &mut seen)
 }
 
