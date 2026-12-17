@@ -1,0 +1,5 @@
+class {
+	this.name = "sess";
+	this.sessionManagement = true;
+	function onSessionStart() { println( "onSessionStart" ); }
+}

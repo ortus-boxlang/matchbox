@@ -1,0 +1,5 @@
+m = getApplicationMetadata();
+println( "sessionManagement=" & m.sessionManagement );
+println( "sessionTimeout=" & m.sessionTimeout.toString() );
+println( "storage=" & m.sessionStorage & " type=" & m.sessionType & " cookies=" & m.setClientCookies );
+println( "session defined=" & !isNull( session ) );

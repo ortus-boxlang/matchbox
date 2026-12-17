@@ -1,0 +1,7 @@
+class {
+	this.name = "sess";
+	this.sessionManagement = true;
+	function onSessionStart() { println( "onSessionStart" ); }
+	function onSessionEnd( s, a ) { var keys = structKeyArray( s ); arraySort( keys, "textnocase" ); println( "onSessionEnd keys=" & arrayToList( keys ) ); }
+	function onRequestEnd() { println( "onRequestEnd" ); }
+}

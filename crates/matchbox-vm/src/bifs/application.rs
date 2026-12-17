@@ -139,7 +139,96 @@ fn defaults(vm: &mut dyn BxVM) -> usize {
     ] {
         vm.struct_set(id, key, BxValue::new_bool(value));
     }
+    if let Some((config, _home)) = crate::services::process_config() {
+        apply_config(vm, id, &config);
+    }
     id
+}
+
+/// A value of the merged configuration (`boxlang.json`, `--bx-config`), looked up without regard to case.
+fn config_value<'a>(config: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    config.as_object()?.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)).map(|(_, value)| value)
+}
+
+/// A boolean setting of the configuration: a JSON boolean, or the text `true` or `false`.
+fn config_bool(config: &serde_json::Value, key: &str) -> Option<bool> {
+    match config_value(config, key)? {
+        serde_json::Value::Bool(value) => Some(*value),
+        serde_json::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" => Some(true),
+            "false" | "no" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A text setting of the configuration that is not empty.
+fn config_text<'a>(config: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    config_value(config, key)?.as_str().map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// A timespan setting of the configuration, written `days,hours,minutes,seconds` (`0,0,30,0`).
+fn config_time_span(vm: &mut dyn BxVM, config: &serde_json::Value, key: &str) -> Option<BxValue> {
+    let parts: Vec<f64> = config_text(config, key)?.split(',').map(|part| part.trim().parse().ok()).collect::<Option<_>>()?;
+    let [days, hours, minutes, seconds] = parts[..] else { return None };
+    Some(super::duration::time_span(vm, days, hours, minutes, seconds))
+}
+
+/// A number or boolean of a configuration struct as a script value.
+fn config_scalar(value: &serde_json::Value) -> Option<BxValue> {
+    match value {
+        serde_json::Value::Bool(value) => Some(BxValue::new_bool(*value)),
+        serde_json::Value::Number(number) => number.as_i64().map(|n| BxValue::new_int(n as i32)).or_else(|| number.as_f64().map(BxValue::new_number)),
+        _ => None,
+    }
+}
+
+/// Lays the application defaults of the configuration over the built-in ones, as BoxLang does: every application
+/// starts from `sessionManagement`, `sessionTimeout`, `applicationTimeout`, `sessionStorage`, `timezone`, `locale`,
+/// `defaultDatasource`, `invokeImplicitAccessor`, `queries` (the `queryOptions`) and `xml` (the `XMLSettings`) of the
+/// merged configuration. What the `Application.bx` declares replaces them.
+fn apply_config(vm: &mut dyn BxVM, settings: usize, config: &serde_json::Value) {
+    for key in ["timezone", "locale", "sessionStorage"] {
+        if let Some(value) = config_text(config, key) {
+            let value = text(vm, value);
+            vm.struct_set(settings, key, value);
+        }
+    }
+    if let Some(datasource) = config_text(config, "defaultDatasource") {
+        for key in ["defaultDatasource", "datasource"] {
+            let value = text(vm, datasource);
+            vm.struct_set(settings, key, value);
+        }
+    }
+    for key in ["sessionManagement", "invokeImplicitAccessor"] {
+        if let Some(value) = config_bool(config, key) {
+            vm.struct_set(settings, key, BxValue::new_bool(value));
+        }
+    }
+    for key in ["applicationTimeout", "sessionTimeout"] {
+        if let Some(value) = config_time_span(vm, config, key) {
+            vm.struct_set(settings, key, value);
+        }
+    }
+    // The names of the `queries` section and of the `queryOptions` setting differ in case for two of the keys.
+    for (section, setting, names) in [
+        ("queries", "queryOptions", &[("timeout", "timeout"), ("returnType", "returnType"), ("fetchSize", "fetchsize"), ("maxrows", "maxRows"), ("cacheProvider", "cacheProvider")][..]),
+        ("xml", "XMLSettings", &[("allowExternalEntities", "allowExternalEntities"), ("disallowDoctypeDeclaration", "disallowDoctypeDeclaration"), ("lenientProcessing", "lenientProcessing"), ("secureProcessing", "secureProcessing")][..]),
+    ] {
+        let Some(values) = config_value(config, section).and_then(|value| value.as_object()) else { continue };
+        let Some(target) = vm.struct_get(settings, setting).as_gc_id() else { continue };
+        for (from, to) in names {
+            let Some((_, value)) = values.iter().find(|(name, _)| name.eq_ignore_ascii_case(from)) else { continue };
+            let value = match value.as_str() {
+                Some(string) => Some(text(vm, string)),
+                None => config_scalar(value),
+            };
+            if let Some(value) = value {
+                vm.struct_set(target, to, value);
+            }
+        }
+    }
 }
 
 /// The name BoxLang gives an application that declares none: a fixed prefix and the MD5 of the absolute path of
@@ -161,15 +250,14 @@ pub fn settings(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
         return Err("__bxApplicationSettings() expects (app, file)".to_string());
     };
     let id = defaults(vm);
-    let mut declared_timezone = None;
     for (key, value) in vm.instance_properties(*app) {
-        if key.eq_ignore_ascii_case("timezone") {
-            declared_timezone = Some(vm.to_string(value));
-        }
         vm.struct_set(id, &key, value);
     }
-    // `this.timezone` is the default time zone of the program. A name that is no zone is ignored, as on the JVM.
-    if let Some(timezone) = declared_timezone.filter(|timezone| super::zone::Zone::resolve(timezone).is_some()) {
+    // The time zone of the settings (the configuration's, or `this.timezone`) is the default time zone of the program.
+    // A name that is no zone is ignored, as on the JVM.
+    let timezone = vm.struct_get(id, "timezone");
+    let timezone = vm.to_string(timezone);
+    if !timezone.eq_ignore_ascii_case("Etc/UTC") && super::zone::Zone::resolve(&timezone).is_some() {
         let timezone = text(vm, &timezone);
         vm.insert_global(DEFAULT_TIMEZONE.to_string(), timezone);
     }

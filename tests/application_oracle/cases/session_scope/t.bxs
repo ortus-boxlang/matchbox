@@ -1,0 +1,14 @@
+keys = structKeyArray( session ); arraySort( keys, "textnocase" );
+println( "keys=" & arrayToList( keys ) );
+println( "id prefix=" & ( left( session.sessionId, 5 ) == "sess:" ) & " length=" & len( session.sessionId ) );
+println( "jsessionID matches=" & ( session.jsessionID == listLast( session.sessionId, ":" ) ) );
+println( "timeCreated is date=" & isDate( session.timeCreated ) & " lastVisit is date=" & isDate( session.lastVisit ) );
+println( "sessionStartTime matches=" & ( sessionStartTime() == session.timeCreated ) );
+session.user = "ann";
+session[ "Mixed" ] = 1;
+println( "user=" & session.user & " mixed=" & session.mixed & " isDefined=" & isDefined( "session.user" ) );
+println( "structKeyExists=" & structKeyExists( session, "USER" ) );
+lock scope="session" type="exclusive" timeout="5" { session.locked = true; }
+println( "locked=" & session.locked );
+println( "lockName has session=" & findNoCase( "session", session.getLockName() ) );
+println( "application has session? " & structKeyExists( application, "sessionId" ) );

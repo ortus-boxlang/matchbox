@@ -1,0 +1,7 @@
+session.user = "ann";
+before = session.sessionId;
+sessionInvalidate();
+println( "invalidated=" & ( before != session.sessionId ) );
+println( "user after invalidate=" & ( session.user ?: "gone" ) );
+keys = structKeyArray( session ); arraySort( keys, "textnocase" );
+println( "keys=" & arrayToList( keys ) );
