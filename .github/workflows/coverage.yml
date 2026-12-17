@@ -41,8 +41,10 @@ jobs:
           cache-bin: false
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
+      # Test failures are reported by the Test workflow, which gates. This job only measures coverage,
+      # so a failing test must not stop the report from being produced.
       - name: Run tests with coverage
-        run: cargo llvm-cov --workspace --lib --no-report
+        run: cargo llvm-cov --workspace --lib --no-report --ignore-run-fail
       - name: Generate reports
         if: always()
         run: |
