@@ -1,0 +1,11 @@
+total = 0;
+data = {};
+for ( i = 1; i <= 50000; i++ ) {
+    p = new Point( i, i * 2 );
+    p.move( 1 );
+    total += p.sum();
+    s = { "a": i, "b": p.getY() };
+    s.c = s.a + s.b;
+    data[ "k" & ( i % 100 ) ] = s.c;
+}
+println( total & " " & structCount( data ) );

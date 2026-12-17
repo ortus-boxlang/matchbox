@@ -3,6 +3,8 @@
 - [Cross-runtime performance suite](runtime/README.md): verified AWFY workloads
   on MatchBox, Node.js and JVM BoxLang, with a standalone Python runner.
 - [Compiler benchmarks](compiler/README.md): separate source-processing workloads.
+- [Startup and allocation](startup/README.md): hello world and a class-heavy script as native binaries,
+  with the foldhash and mimalloc report.
 - QoQ workloads below: query construction and execution comparisons.
 
 ## QoQ 1M Row Benchmark
