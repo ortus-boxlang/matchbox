@@ -1,6 +1,7 @@
 pub mod chunk;
 pub mod gc;
 pub mod intern;
+pub mod packed_words;
 #[cfg(not(target_os = "espidf"))]
 mod members;
 mod calls;

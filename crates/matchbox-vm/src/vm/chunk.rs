@@ -54,8 +54,10 @@ impl ConstantKey {
 /// constants, line tables, filename and source text for every request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChunkProgram {
+    #[serde(with = "super::packed_words")]
     pub code: Vec<u32>,
     pub constants: Vec<Constant>,
+    #[serde(with = "super::packed_words")]
     pub lines: Vec<u32>,
     pub filename: String,
     pub source: String,
