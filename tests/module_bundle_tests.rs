@@ -469,3 +469,101 @@ fn a_link_that_leaves_the_module_is_refused_with_its_target() {
         assert!(message.contains("escapes module package") && message.replace('\\', "/").contains(&real), "{name}: {message}");
     }
 }
+
+/// A module `greet` in `root/greet` whose class includes its own templates: a `.bxm` view and a `.bxs` script
+/// with no class, by a literal path and by a path held in a variable. Returns the module folder.
+fn write_view_module(root: &Path) -> PathBuf {
+    let module = root.join("greet");
+    fs::create_dir_all(module.join("views")).unwrap();
+    fs::write(module.join("ModuleConfig.bx"), r#"class { this.title = "greet"; this.version = "1.0.0"; function configure() {} }"#).unwrap();
+    fs::write(module.join("views/hello.bxm"), r#"<bx:set result = "hello from " & name & " " & uCase( "x" )>"#).unwrap();
+    fs::write(module.join("views/calc.bxs"), "x = 41 + 1;").unwrap();
+    fs::write(
+        module.join("Greeter.bx"),
+        r#"class {
+	function render( name ) { include "views/hello.bxm"; return result; }
+	function calc() { include "views/calc.bxs"; return x; }
+	function dyn( name ) { var path = "views/" & "hello.bxm"; include path; return result; }
+}"#,
+    )
+    .unwrap();
+    module
+}
+
+/// The app that uses [`write_view_module`].
+const VIEW_APP: &str = r#"
+g = new bxModules.greet.Greeter();
+println( "bxm: " & g.render( "mod" ) );
+println( "bxs: " & g.calc() );
+println( "dynamic bxm: " & g.dyn( "dyn" ) );
+"#;
+
+/// Checks the output of [`VIEW_APP`]: what BoxLang prints.
+fn assert_views(output: &Output) {
+    success(output);
+    let out = text(&output.stdout);
+    for line in ["bxm: hello from mod X", "bxs: 42", "dynamic bxm: hello from dyn X"] {
+        assert!(out.lines().any(|l| l == line), "missing `{line}` in:\n{out}");
+    }
+}
+
+#[test]
+fn a_dynamic_include_in_a_module_function_sees_its_arguments_from_source_and_native() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = write_view_module(&dir.path().join("mods"));
+    fs::create_dir_all(dir.path().join("app")).unwrap();
+    fs::write(dir.path().join("app/main.bxs"), VIEW_APP).unwrap();
+    assert_views(&matchbox(dir.path(), &["--module", module.to_str().unwrap(), "app/main.bxs"]));
+
+    let program = dir.path().join(if cfg!(windows) { "prog.exe" } else { "prog" });
+    success(&matchbox(dir.path(), &["--target", "native", "--module", module.to_str().unwrap(), "--output", program.to_str().unwrap(), "app/main.bxs"]));
+    fs::remove_dir_all(dir.path().join("mods")).unwrap();
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert_views(&run_app(&empty, &program));
+}
+
+#[test]
+fn a_program_bxb_carries_the_templates_of_its_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = write_view_module(&dir.path().join("mods"));
+    fs::create_dir_all(dir.path().join("app")).unwrap();
+    fs::write(dir.path().join("app/main.bxs"), VIEW_APP).unwrap();
+    success(&matchbox(dir.path(), &["--build", "--module", module.to_str().unwrap(), "--output", "main.bxb", "app/main.bxs"]));
+    // the module and the app folders are gone: the program serves the templates itself
+    fs::remove_dir_all(dir.path().join("mods")).unwrap();
+    fs::remove_dir_all(dir.path().join("app")).unwrap();
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert_views(&matchbox(&empty, &[dir.path().join("main.bxb").to_str().unwrap()]));
+}
+
+#[test]
+fn a_module_bundle_carries_its_templates_compiled() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let module = write_view_module(&dir.path().join("mods"));
+    let built = build_module(dir.path(), &module, &home.join("greet.bxb"), &[]);
+    success(&built);
+    assert!(!text(&built.stderr).contains("not in the bundle"), "{}", text(&built.stderr));
+    let bundle = ModuleBundle::from_bytes(&fs::read(home.join("greet.bxb")).unwrap()).unwrap();
+    let keys: Vec<_> = bundle.modules[0].templates.chunks.keys().cloned().collect();
+    assert_eq!(keys, ["/bxModules/greet/views/calc.bxs", "/bxModules/greet/views/hello.bxm"]);
+
+    let app = build_app(dir.path(), VIEW_APP, &home, &[]);
+    fs::remove_dir_all(dir.path().join("mods")).unwrap();
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert_views(&run_app(&empty, &app));
+}
+
+#[test]
+fn a_module_template_that_does_not_compile_fails_the_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = write_view_module(&dir.path().join("mods"));
+    fs::write(module.join("views/broken.bxs"), "x = ;").unwrap();
+    let built = build_module(dir.path(), &module, &dir.path().join("greet.bxb"), &[]);
+    assert!(!built.status.success());
+    assert!(text(&built.stderr).contains("Cannot compile module template"), "{}", text(&built.stderr));
+}

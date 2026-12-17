@@ -16,7 +16,7 @@ use std::{
 };
 
 pub const TARGET: &str = env!("MATCHBOX_TARGET");
-pub const MAGIC: &[u8; 8] = b"MBMODS\0\x0F"; // \x0F: precompiled templates; \x0E: module resources and modules home; \x0D: resources; \x0C: classes and interfaces are stored once (types::shared)
+pub const MAGIC: &[u8; 8] = b"MBMODS\0\x10"; // \x10: module templates; \x0F: precompiled templates; \x0E: module resources and modules home; \x0D: resources; \x0C: classes and interfaces are stored once (types::shared)
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SharedLibrary {
@@ -260,6 +260,9 @@ pub struct Module {
     pub artifact: Option<Artifact>,
     /// The module's `resources/` folder, read with `resourceRead( "path@module" )`.
     pub resources: crate::resources::Resources,
+    /// The module's templates compiled for a module bundle, which has no folder to read them from (see
+    /// [`crate::templates::use_module_packed`]). Empty for a module built into a program, whose build packs them.
+    pub templates: crate::templates::Templates,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Application {
@@ -399,6 +402,7 @@ impl LoadedModules {
         let result = (|| -> Result<()> {
             for module in &mut modules {
                 crate::resources::use_module_packed(&module.name, std::mem::take(&mut module.resources));
+                crate::templates::use_module_packed(&module.name, std::mem::take(&mut module.templates));
             }
             let services = crate::module_services::Services::for_vm(vm);
             vm.register_component_runtime()?;
