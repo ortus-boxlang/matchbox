@@ -133,6 +133,8 @@ pub(crate) mod transaction;
 mod file_handle;
 mod fs;
 mod http;
+#[cfg(all(feature = "bif-socket", not(target_arch = "wasm32"), not(target_os = "espidf")))]
+mod socket;
 mod i18n;
 mod java_time_format;
 mod zone;
@@ -178,6 +180,9 @@ const GATED: &[(&str, &[&str])] = &[
     ("bif-http", &[
         "http",
     ]),
+    ("bif-socket", &[
+        "socketnew",
+    ]),
     ("bif-zip", &[
         "compress", "extract", "iszipfile",
     ]),
@@ -212,6 +217,7 @@ mod gated_tests {
                 "bif-cli" => cfg!(feature = "bif-cli"),
                 "bif-io" => cfg!(feature = "bif-io"),
                 "bif-http" => cfg!(feature = "bif-http"),
+                "bif-socket" => cfg!(feature = "bif-socket"),
                 "bif-zip" => cfg!(feature = "bif-zip"),
                 "bif-datasource" => cfg!(feature = "bif-datasource"),
                 other => panic!("unknown feature {other}"),
@@ -221,6 +227,14 @@ mod gated_tests {
             }
         }
     }
+}
+
+/// `socketNew()` where sockets cannot exist (WebAssembly and ESP32): it throws a `BoxSocketException` that says so, which a script can catch.
+#[cfg(all(feature = "bif-socket", any(target_arch = "wasm32", target_os = "espidf")))]
+fn socket_unavailable(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
+    let message = "socketNew() is not available on this platform".to_string();
+    let _ = vm.raise_typed_exception("BoxSocketException", &message, "");
+    Err(message)
 }
 
 pub fn register_all() -> HashMap<String, NativeBif> {
@@ -584,6 +598,10 @@ pub fn register_all() -> HashMap<String, NativeBif> {
     }
 
     // HTTP BIFs
+    #[cfg(all(feature = "bif-socket", not(target_arch = "wasm32"), not(target_os = "espidf")))]
+    bifs.insert("socketnew".to_string(), NativeBif { func: socket::socket_new, params: params!["type", "options"] });
+    #[cfg(all(feature = "bif-socket", any(target_arch = "wasm32", target_os = "espidf")))]
+    bifs.insert("socketnew".to_string(), NativeBif { func: socket_unavailable, params: params!["type", "options"] });
     #[cfg(feature = "bif-http")]
     bifs.insert("http".to_string(), NativeBif { func: http::http_bif, params: params!["url", "connectiontimeout" = Int(15), "redirect" = Bool(true), "httpversion" = Str("HTTP/2"), "proxyserver", "proxyport", "proxyuser", "proxypassword", "clientcert", "clientcertpassword"] });
 

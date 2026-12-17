@@ -87,7 +87,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      RUNNER_FEATURES: bif-io,bif-http,bif-zip,bif-crypto,bif-cli,jit,bif-tui
+      RUNNER_FEATURES: bif-io,bif-http,bif-socket,bif-zip,bif-crypto,bif-cli,jit,bif-tui
     strategy:
       fail-fast: false
       matrix:
