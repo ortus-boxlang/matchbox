@@ -607,6 +607,8 @@ pub struct VM {
     pub heap: Heap,
     pub native_classes: HashMap<String, BxNativeFunction>,
     pub interner: StringInterner,
+    /// The intern id of each name constant already read, per program (see [`intern::NameIds`]).
+    name_ids: intern::NameIds,
     pub cli_args: Vec<String>,
     soap_clients: HashMap<String, BxValue>,
     /// VM-owned class scopes, shared by repeated promotions of the same source class.
@@ -3364,6 +3366,7 @@ impl VM {
                 .map(|(k, v)| (k.to_lowercase(), v))
                 .collect(),
             interner: StringInterner::new(),
+            name_ids: intern::NameIds::default(),
             cli_args: Vec::new(),
             soap_clients: HashMap::new(),
             class_scopes: HashMap::new(),
@@ -10854,15 +10857,18 @@ impl VM {
 
     /// Identifier operands are immutable metadata, not per-frame GC values.
     fn read_intern_id(&mut self, fiber_idx: usize, idx: usize) -> Result<u32> {
-        let mut name = {
-            let frame = self.fibers[fiber_idx].frames.last().unwrap();
-            let chunk = frame.chunk.borrow();
-            match &chunk.constants()[idx] {
-                Constant::String(name) => name.clone(),
-                other => bail!("Constant at index {} is not a string: {:?}", idx, other),
-            }
+        let frame = self.fibers[fiber_idx].frames.last().unwrap();
+        let chunk = frame.chunk.borrow();
+        if let Some(id) = self.name_ids.get(&chunk.program, idx) {
+            return Ok(id);
+        }
+        let mut name = match &chunk.constants()[idx] {
+            Constant::String(name) => name.clone(),
+            other => bail!("Constant at index {} is not a string: {:?}", idx, other),
         };
-        Ok(self.interner.intern(name.as_flat_str()))
+        let id = self.interner.intern(name.as_flat_str());
+        self.name_ids.set(&chunk.program, idx, id);
+        Ok(id)
     }
 
     #[cfg(all(target_arch = "wasm32", feature = "js"))]
