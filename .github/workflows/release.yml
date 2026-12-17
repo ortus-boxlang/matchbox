@@ -68,15 +68,18 @@ jobs:
     with:
       os: '["ubuntu-latest", "macos-latest"]'
 
-  # Windows runs alongside and gates nothing: no job needs it. When it fails the run shows red,
-  # but the release has already gone out; fix it and the next run checks it again.
+  # Windows runs alongside a stable release and gates nothing: no job needs it. When it fails the
+  # run shows red, but the release has already gone out; fix it and the next run checks it again.
+  # A snapshot skips it (about 45 minutes); the nightly run of tests.yml covers Windows on develop.
   test-windows:
     name: Test (Windows, not gating)
+    if: ${{ !inputs.snapshot }}
     needs: version
     uses: ./.github/workflows/tests.yml
     with:
       os: '["windows-latest"]'
       skip_live: true
+      native_builds: false
 
   # The runners `matchbox --platform` builds other platforms' programs from. They are published beside the CLIs
   # (see the publish job). Each CLI also embeds its own runner, which its build script builds.
