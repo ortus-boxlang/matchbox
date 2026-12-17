@@ -1,0 +1,78 @@
+name: Coverage
+
+# Code coverage for the Rust workspace using cargo-llvm-cov. It runs on pull requests and on demand,
+# never from the release workflow, and nothing gates on it. Results go to the job summary and to
+# artifacts (LCOV, Cobertura XML and an HTML report); no external service is involved.
+#
+# Scope: the library unit tests of the native workspace crates (`--lib`). The Native Fusion, plugin
+# and browser tests each build a release runtime or need Firefox, so they are left out here to keep
+# the job short and to avoid instrumenting those child builds.
+
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  coverage:
+    name: Coverage - ubuntu-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          key: coverage
+          cache-bin: false
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Run tests with coverage
+        run: cargo llvm-cov --workspace --lib --no-report
+      - name: Generate reports
+        if: always()
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov report --lcov --output-path coverage/lcov.info
+          cargo llvm-cov report --cobertura --output-path coverage/cobertura.xml
+          cargo llvm-cov report --html --output-dir coverage/html
+          cargo llvm-cov report --json --summary-only --output-path coverage/summary.json
+      - name: Coverage summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          path = "coverage/summary.json"
+          out = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+          if not os.path.exists(path):
+              out.write("### Code Coverage\n\nNo coverage report was produced.\n")
+          else:
+              totals = json.load(open(path))["data"][0]["totals"]
+              out.write("### Code Coverage (workspace library tests)\n\n| Metric | Covered | Total | Coverage |\n|---|---:|---:|---:|\n")
+              for name in ("lines", "functions", "regions", "instantiations"):
+                  if name in totals:
+                      t = totals[name]
+                      out.write(f"| {name.title()} | {t['covered']} | {t['count']} | {t['percent']:.2f}% |\n")
+          out.close()
+          PY
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-ubuntu-latest
+          path: coverage
+          if-no-files-found: ignore
