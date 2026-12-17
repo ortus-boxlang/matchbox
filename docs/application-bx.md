@@ -28,6 +28,10 @@ Run `matchbox Launcher.bx a b` and the instance method `main( args )` of `Launch
 
 `getApplicationMetadata()` returns BoxLang's defaults overlaid with the `this.*` values, plus `class` and `source`, the path of the `Application.bx`.
 
+### Defaults from the configuration
+
+A setting the `Application.bx` leaves out takes its value from the merged `boxlang.json`, as on the JVM: `sessionManagement`, `sessionTimeout`, `applicationTimeout`, `sessionStorage`, `timezone`, `locale`, `defaultDatasource` (also the `datasource` setting), `invokeImplicitAccessor`, `queries` (as `queryOptions`) and `xml` (as `XMLSettings`). A `this.*` value replaces the configured one whole, structs are not merged. A default datasource name that is not registered does not stop the application from starting, the first query without a datasource fails.
+
 ### Mapping order
 
 A path is resolved as in [path resolution](design/path-resolution.md): the longest mapping name that starts the path, then the folder of the calling template, then the root mapping `/`. `this.mappings[ "/" ]` replaces the default root, which is the working folder. Application mappings override the ones in `boxlang.json`.
@@ -47,7 +51,7 @@ In a native binary the mappings and classes are fixed when the binary is built. 
 
 ## Sessions
 
-With `this.sessionManagement = true` a script run has a `session` scope, in source runs, native binaries and the web server alike. Each case is recorded from BoxLang in `tests/application_oracle` (`session_*`), and the web server is checked against what BoxLang's MiniServer does in `crates/matchbox-server/tests/session_parity.rs`. The plan and what was probed are in [session parity](design/session-parity.md).
+With `this.sessionManagement = true` a script run has a `session` scope, in source runs, native binaries and the web server alike. Each case is recorded from BoxLang in `tests/application_oracle` (`session_*`), and the web server is checked against what BoxLang's MiniServer does in `crates/matchbox-server/tests/session_parity.rs`.
 
 - The scope has the keys `sessionId` (`<application name>:<uuid>`), `jsessionID` (the uuid), `timeCreated` and `lastVisit`. Without `this.sessionManagement` there is no `session` scope and no session hook runs.
 - The order is `onApplicationStart`, `onSessionStart( jsessionID )`, `onRequestStart`, the script, `onRequestEnd`, `onError`, `onSessionEnd( session, application )`, `onApplicationEnd`.
