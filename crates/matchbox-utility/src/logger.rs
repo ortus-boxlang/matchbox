@@ -19,6 +19,8 @@ use std::{
 pub const RUNTIME_LOGGER: &str = "runtime";
 /// The name of the logger `writeLog()` and `bx:log` use when they name none, which writes `application.log`.
 pub const APPLICATION_LOGGER: &str = "application";
+/// The name of the socket logger, which writes `socket.log`: sockets that opened, accepted and closed, and the errors of their handlers.
+pub const SOCKET_LOGGER: &str = "socket";
 /// The application name used when a script has none, as in BoxLang.
 pub const DEFAULT_APPLICATION: &str = "no-application";
 

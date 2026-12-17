@@ -75,7 +75,7 @@ impl Charset {
     /// Encodes `text` in this charset.
     ///
     /// A character the charset cannot hold becomes `?`, as Java's encoders do.
-    fn encode(self, text: &str) -> Vec<u8> {
+    pub(crate) fn encode(self, text: &str) -> Vec<u8> {
         match self {
             Self::Utf8 => text.as_bytes().to_vec(),
             Self::Ascii => text

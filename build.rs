@@ -150,6 +150,9 @@ fn main() {
     if env::var("CARGO_FEATURE_BIF_HTTP").is_ok() {
         features.push("bif-http");
     }
+    if env::var("CARGO_FEATURE_BIF_SOCKET").is_ok() {
+        features.push("bif-socket");
+    }
     if env::var("CARGO_FEATURE_BIF_ZIP").is_ok() {
         features.push("bif-zip");
     }
@@ -178,6 +181,7 @@ fn main() {
 
     // ZIP's native C codecs require a C sysroot and are not available in
     // WASM/WASI runners. Enabling desktop ZIP must not remove the web runner.
+    // `bif-socket` stays: a WASM/WASI runner has no sockets, and with it `socketNew()` throws a catchable BoxSocketException.
     let wasm_features: Vec<_> = features
         .iter()
         .copied()
