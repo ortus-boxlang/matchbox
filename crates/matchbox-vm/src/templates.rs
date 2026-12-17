@@ -182,8 +182,30 @@ pub fn packed_template(resolved: &Path, run_root: &Path) -> Option<crate::Chunk>
     if let Some(chunk) = packed().and_then(|store| store.find(resolved, run_root).cloned()) {
         return Some(chunk);
     }
-    let key = resolved.to_string_lossy().replace('\\', "/").to_lowercase();
+    let key = module_key(resolved);
     MODULES.read().unwrap_or_else(|e| e.into_inner()).values().find_map(|chunks| chunks.get(&key).cloned())
+}
+
+/// The [`MODULES`] key a resolved include path is looked up by: lowercase, with `/` separators and without a
+/// Windows drive, so `C:\bxModules\greet\x.bxm` (the resolver anchors `/bxModules/...` to the current drive)
+/// finds `/bxmodules/greet/x.bxm`.
+fn module_key(resolved: &Path) -> String {
+    use std::path::Component;
+    let mut key = String::new();
+    for component in resolved.components() {
+        match component {
+            Component::Prefix(_) => {}
+            Component::RootDir => key.push('/'),
+            Component::CurDir => {}
+            other => {
+                if !key.is_empty() && !key.ends_with('/') {
+                    key.push('/');
+                }
+                key.push_str(&other.as_os_str().to_string_lossy());
+            }
+        }
+    }
+    key.to_lowercase()
 }
 
 /// Resolves and runs the include named by `args[0]` from the packed store; `force_relative` is BoxLang's flag.
@@ -209,6 +231,17 @@ mod tests {
 
     fn roots() -> Vec<TemplateRoot> {
         Templates::roots_for(Path::new("/build/app"), &[PathMapping::new("/lib", "/elsewhere/lib", true), PathMapping::new("/", "/ignored", true)])
+    }
+
+    #[test]
+    fn module_keys_are_lowercase_with_forward_slashes() {
+        assert_eq!(module_key(Path::new("/bxModules/greet/views/Hello.bxm")), "/bxmodules/greet/views/hello.bxm");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn module_keys_drop_the_windows_drive() {
+        assert_eq!(module_key(Path::new(r"C:\bxModules\greet\views\hello.bxm")), "/bxmodules/greet/views/hello.bxm");
     }
 
     #[test]
