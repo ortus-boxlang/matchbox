@@ -67,7 +67,6 @@ With `this.sessionManagement = true` a script run has a `session` scope, in sour
 
 - `this.javaSettings` is stored and returned by `getApplicationMetadata()`, and does nothing (no JVM, no jars).
 - `this.sessionStorage` other than `memory`, `this.sessionType` and `this.setClientCookies` are stored and returned, and change nothing in a script run. The web server keeps sessions in memory, and `this.setClientCookies = false` stops it sending the cookie.
-- BoxLang's MiniServer 1.20.1 never called `onSessionEnd` in the probes (rotate, invalidate, 200 seconds idle with a 3 second timeout, shutdown). The web server here does call it when a session times out or is replaced, as the scripts do.
 - Time zone names come from the tz database of the `chrono-tz` crate, so a zone the JVM changed more recently can differ (`America/Vancouver` has daylight saving time here). The names `ET`, `EST`, `JST` and the long names are recorded from BoxLang for the zones people use; any other zone prints the abbreviation of the tz database, which is a number for some zones. `zzzz` (the long name in a format mask) knows only a few zones.
 - A build without the `timezones` feature knows UTC, offsets and a few fixed regions only.
 - BoxLang 1.20.1 formats a date in the default zone even when it carries another one (`now( "UTC" )`), while the BoxLang tests this project transfers (`NowTest`, `DateConvertTest`) expect the zone the date carries. This runtime follows those tests.
