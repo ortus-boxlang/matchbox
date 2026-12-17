@@ -1,0 +1,4 @@
+onApplicationStart
+onSessionStart
+onSessionEnd
+onApplicationEnd

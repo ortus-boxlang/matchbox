@@ -1,0 +1,9 @@
+onSessionStart
+onSessionEnd keys=jsessionID,lastVisit,sessionId,timeCreated,user
+onSessionEnd keys=
+onSessionStart
+invalidated=true
+user after invalidate=gone
+keys=jsessionID,lastVisit,sessionId,timeCreated
+onRequestEnd
+onSessionEnd keys=jsessionID,lastVisit,sessionId,timeCreated

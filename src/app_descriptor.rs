@@ -159,17 +159,16 @@ fn evaluate(file: &Path, statements: &[ast::Statement], source: &str) -> Result<
 }
 
 /// Runs the program inside the lifecycle of the `Application.bx` next to it, like `boxlang` does for
-/// scripts and classes (docs: Application.bx, "Multi-Runtime Support"):
+/// scripts and classes (docs: `docs/application-bx.md`):
 ///
-/// `onApplicationStart` once (only when `this.name` is set; `false` stops the run), `onRequestStart(
-/// targetPage )` (`false` stops the run), the program, `onRequestEnd()` always, then `onError( exception, "" )`
-/// for an uncaught error (`true` means handled, otherwise the error propagates), and
-/// `onApplicationEnd( application )` at the end. `onRequest` is not used for scripts. Session
-/// hooks never fire in the CLI. The class is created without calling `init()`.
+/// `onApplicationStart` once (an error ends the run), `onSessionStart` when `this.sessionManagement` is on,
+/// `onRequestStart( targetPage )` (`false` skips the program), the program, `onRequestEnd()` always, then
+/// `onError( exception, "" )` for an error (it handles the error unless it throws), `onSessionEnd( session,
+/// application )` and `onApplicationEnd( application )`. The last two run whatever happened before, and their errors
+/// are dropped. `onRequest` is not used for scripts. The class is created without calling `init()`.
 ///
-/// There is no `application` scope in MatchBox yet, so a plain struct named `application` is
-/// created for the run. Declarations (`import`, `class`, `function`) stay outside the guarded
-/// block so they are available to the hooks.
+/// The run gets an `application` scope, and a `session` scope when sessions are on. Declarations (`import`, `class`,
+/// `function`) stay outside the guarded block so they are available to the hooks.
 pub fn wrap_with_application(
     program: Vec<ast::Statement>,
     source_path: &Path,
@@ -231,8 +230,7 @@ __bxAppCaches = nullValue();
 try {{ __bxAppCaches = __bxApp.caches; }} catch ( any e ) {{ }}
 __bxAppDatasources = nullValue();
 try {{ __bxAppDatasources = __bxApp.datasources; }} catch ( any e ) {{ }}
-__bxAppDefaultDatasource = nullValue();
-try {{ __bxAppDefaultDatasource = __bxApp.datasource; }} catch ( any e ) {{ }}
+__bxAppDefaultDatasource = __bxAppSettings.datasource;
 __bxAppQueryOptions = nullValue();
 try {{ __bxAppQueryOptions = __bxApp.queryOptions; }} catch ( any e ) {{ }}
 __bxAppQueryTransformers = nullValue();
@@ -243,7 +241,11 @@ __bxCacheApplicationStart( __bxAppSettings.name, __bxAppCaches );
 try {{
     // As on the JVM, an error in `onApplicationStart` ends the run: nothing else of the lifecycle runs.
     __bxAppHook( __bxApp, "onApplicationStart", [], true );
+    __bxSessionOn = __bxSessionEnabled( __bxAppSettings );
     try {{
+        // With `this.sessionManagement` the run has a session. An error in `onSessionStart` skips the request, and
+        // the session still ends below.
+        if ( __bxSessionOn ) {{ __bxSessionStart( __bxApp, __bxAppSettings.name ); }}
         __bxAppFailure = nullValue();
         try {{
             if ( __bxAppHook( __bxApp, "onRequestStart", [ "{target}" ], true ) ) {{
@@ -268,7 +270,8 @@ try {{
             }}
         }}
     }} finally {{
-        // An error in `onApplicationEnd` is dropped.
+        // The session ends after the request hooks and before `onApplicationEnd`. Errors in either hook are dropped.
+        if ( __bxSessionOn ) {{ __bxSessionEnd( application ); }}
         try {{ __bxAppHook( __bxApp, "onApplicationEnd", [ application ], true ); }} catch ( any __bxError ) {{ }}
     }}
 }} finally {{

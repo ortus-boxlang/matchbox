@@ -1,0 +1,7 @@
+class {
+	this.name = "sess";
+	this.sessionManagement = true;
+	function onRequestEnd() { println( "onRequestEnd" ); }
+	function onSessionEnd() { println( "onSessionEnd" ); throw( message = "boom in session end" ); }
+	function onApplicationEnd() { println( "onApplicationEnd" ); }
+}

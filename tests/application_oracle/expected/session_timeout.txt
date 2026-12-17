@@ -1,0 +1,4 @@
+sessionManagement=true
+sessionTimeout=PT1H
+storage=memory type=native cookies=false
+session defined=true

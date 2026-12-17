@@ -1,0 +1,1 @@
+println( "body" ); println( "session defined=" & !isNull( session ) );

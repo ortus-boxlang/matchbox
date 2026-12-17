@@ -236,9 +236,29 @@ fn this_datasource_is_the_default_datasource_of_a_query() {
 }
 
 #[test]
-fn an_unknown_default_datasource_fails_the_run() {
+fn an_unknown_default_datasource_does_not_fail_the_start() {
     let app = r#"class { this.name = "ds"; this.datasource = "nowhere"; }"#;
     let dir = project("unknown-datasource", &[("Application.bx", app), ("main.bxs", "println( 1 );")]);
-    let (ok, _, err) = run(&dir, &["main.bxs"]);
-    assert!(!ok && err.contains("nowhere"), "{err}");
+    let (ok, out, err) = run(&dir, &["main.bxs"]);
+    assert!(ok && lines(&out) == ["1"], "{out}{err}");
+}
+
+#[test]
+fn application_settings_default_from_the_configuration() {
+    let app = r#"class {
+        this.name = "cfg";
+        function onSessionStart( id ) { println( "start" ); }
+        function onSessionEnd( s, a ) { println( "end" ); }
+    }"#;
+    let script = r#"
+        m = getApplicationMetadata();
+        println( m.sessionManagement );
+        println( m.sessionTimeout );
+        println( m.queryOptions.fetchsize );
+    "#;
+    let dir = project("config-defaults", &[("Application.bx", app), ("main.bxs", script), ("cfg.json", r#"{"sessionManagement":true,"sessionTimeout":"0,0,5,0","queries":{"fetchSize":77}}"#)]);
+    let (ok, out, err) = run(&dir, &["--bx-config", "cfg.json", "main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(lines(&out)[0], "start", "{out}");
+    assert!(out.contains("true") && out.contains("77") && lines(&out).last() == Some(&"end"), "{out}");
 }

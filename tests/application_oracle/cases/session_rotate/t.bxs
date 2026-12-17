@@ -1,0 +1,6 @@
+session.user = "ann";
+before = session.sessionId;
+sessionRotate();
+println( "rotated=" & ( before != session.sessionId ) );
+println( "user after rotate=" & ( session.user ?: "gone" ) );
+println( "same prefix=" & ( left( session.sessionId, 5 ) == "sess:" ) );

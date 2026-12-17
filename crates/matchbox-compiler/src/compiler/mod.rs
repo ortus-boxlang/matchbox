@@ -284,6 +284,28 @@ impl Compiler {
         self.compile(ast, source)
     }
 
+    /// Compiles a template that `include` runs at run time (a `.bxm`, or a `.bxs` with no class).
+    ///
+    /// BoxLang runs an included template in the scopes of the code that includes it: inside a function it reads
+    /// and writes that function's `local` and `arguments` and its class's `variables`. The template is compiled
+    /// as the body of a function that borrows those scopes ([`FunctionKind::ComponentBody`], as a tag body is),
+    /// so unscoped names are looked up at run time. `VM::run_template` runs the chunk with the scopes of the
+    /// calling frame; at the top of a script there are none, and the template reads and writes the script's
+    /// variables.
+    ///
+    /// # Errors
+    /// Fails when a statement does not compile.
+    pub fn compile_template(&mut self, ast: &[Statement], source: &str) -> Result<Chunk> {
+        let _cache = CacheScope::open();
+        self.chunk.source = source.to_string();
+        self.predeclare_class_inits(ast);
+        let name = self.chunk.filename.clone();
+        let body = FunctionBody::Block(ast.to_vec());
+        let mut chunk = self.compile_function(&name, &[], &body, AstFunctionModifiers::default(), FunctionKind::ComponentBody)?.chunk;
+        chunk.source = source.to_string();
+        Ok(chunk)
+    }
+
     pub fn compile(&mut self, ast: &[Statement], source: &str) -> Result<Chunk> {
         let _cache = CacheScope::open();
         self.chunk.source = source.to_string();

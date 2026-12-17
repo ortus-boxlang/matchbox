@@ -28,6 +28,10 @@ Run `matchbox Launcher.bx a b` and the instance method `main( args )` of `Launch
 
 `getApplicationMetadata()` returns BoxLang's defaults overlaid with the `this.*` values, plus `class` and `source`, the path of the `Application.bx`.
 
+### Defaults from the configuration
+
+A setting the `Application.bx` leaves out takes its value from the merged `boxlang.json`, as on the JVM: `sessionManagement`, `sessionTimeout`, `applicationTimeout`, `sessionStorage`, `timezone`, `locale`, `defaultDatasource` (also the `datasource` setting), `invokeImplicitAccessor`, `queries` (as `queryOptions`) and `xml` (as `XMLSettings`). A `this.*` value replaces the configured one whole, structs are not merged. A default datasource name that is not registered does not stop the application from starting, the first query without a datasource fails.
+
 ### Mapping order
 
 A path is resolved as in [path resolution](design/path-resolution.md): the longest mapping name that starts the path, then the folder of the calling template, then the root mapping `/`. `this.mappings[ "/" ]` replaces the default root, which is the working folder. Application mappings override the ones in `boxlang.json`.
@@ -45,6 +49,16 @@ In a native binary the mappings and classes are fixed when the binary is built. 
 - An error in `onApplicationEnd` is dropped.
 - `onRequest` and `onMissingTemplate` are not used for scripts.
 
+## Sessions
+
+With `this.sessionManagement = true` a script run has a `session` scope, in source runs, native binaries and the web server alike. Each case is recorded from BoxLang in `tests/application_oracle` (`session_*`), and the web server is checked against what BoxLang's MiniServer does in `crates/matchbox-server/tests/session_parity.rs`.
+
+- The scope has the keys `sessionId` (`<application name>:<uuid>`), `jsessionID` (the uuid), `timeCreated` and `lastVisit`. Without `this.sessionManagement` there is no `session` scope and no session hook runs.
+- The order is `onApplicationStart`, `onSessionStart( jsessionID )`, `onRequestStart`, the script, `onRequestEnd`, `onError`, `onSessionEnd( session, application )`, `onApplicationEnd`.
+- An error in `onSessionStart` skips the request hooks and ends the run, but the session and the application still end. An error in `onSessionEnd` is dropped.
+- `sessionRotate()` keeps the data under a new id and `sessionInvalidate()` starts a new empty session. Both end the old session with `onSessionEnd` (twice, the second time with an empty scope, as BoxLang does) and start the new one with `onSessionStart`. `sessionStartTime()` is `session.timeCreated`.
+- In the web server the session lives between requests and follows the `jsessionid` cookie (`Path=/; HttpOnly; SameSite=Lax`, valid for 30 years). A session that timed out comes back new under the id of the cookie.
+
 ## Dates and time zones
 
 `this.timezone` is the default time zone, like `setTimezone()`. `createDateTime()`, `createTime()` and `parseDateTime()` read their fields as the clock of that zone (a date from `createDateTime()` lives in the default zone, as on the JVM), `dateTimeFormat()` shows a date in the zone you ask for, else in the zone the date carries (`now( "UTC" )`), else in the default zone, and `z`, `Z` and `XXX` follow daylight saving time. `getTimezone()` and `getTimezoneInfo()` answer with the names BoxLang uses (`ET`, `JT`, `Eastern Standard Time`). A name that is no zone is ignored by `this.timezone` and is an error in `setTimezone()`. `this.locale` is stored and, as on the JVM, changes nothing in a script.
@@ -52,7 +66,8 @@ In a native binary the mappings and classes are fixed when the binary is built. 
 ## What is different from the JVM
 
 - `this.javaSettings` is stored and returned by `getApplicationMetadata()`, and does nothing (no JVM, no jars).
-- The session scope and `this.sessionManagement` are not implemented, so `onSessionStart` and `onSessionEnd` never fire. The plan is in [session parity](design/session-parity.md).
+- `this.sessionStorage` other than `memory`, `this.sessionType` and `this.setClientCookies` are stored and returned, and change nothing in a script run. The web server keeps sessions in memory, and `this.setClientCookies = false` stops it sending the cookie.
+- BoxLang's MiniServer 1.20.1 never called `onSessionEnd` in the probes (rotate, invalidate, 200 seconds idle with a 3 second timeout, shutdown). The web server here does call it when a session times out or is replaced, as the scripts do.
 - Time zone names come from the tz database of the `chrono-tz` crate, so a zone the JVM changed more recently can differ (`America/Vancouver` has daylight saving time here). The names `ET`, `EST`, `JST` and the long names are recorded from BoxLang for the zones people use; any other zone prints the abbreviation of the tz database, which is a number for some zones. `zzzz` (the long name in a format mask) knows only a few zones.
 - A build without the `timezones` feature knows UTC, offsets and a few fixed regions only.
 - BoxLang 1.20.1 formats a date in the default zone even when it carries another one (`now( "UTC" )`), while the BoxLang tests this project transfers (`NowTest`, `DateConvertTest`) expect the zone the date carries. This runtime follows those tests.

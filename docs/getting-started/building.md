@@ -68,6 +68,10 @@ matchbox hello.bxb
 
 Bytecode files are compact and load faster than source, because the parsing and compilation step is already done.
 
+A `.bxb` built with modules (`--module`, `--modules-home`) also carries the modules and the program's templates
+compiled, the views of its modules included, so a dynamic `include` finds them from any folder (see
+[Templates](../building-and-deploying/native-builds.md#templates)).
+
 ### Stripping Source for Smaller Binaries
 
 By default, `.bxb` files embed the full source text of your script to enable rich error snippets like:
@@ -97,7 +101,7 @@ A class file that creates itself while it is being compiled (`new lib.Node()` in
 
 ### Bytecode Format Versions
 
-When a MatchBox release changes the bytecode format (as the release that stores classes once did), rebuild your `.bxb` files and native binaries with that release. Native binaries carry a format marker (`BOXLANG\x02`, module bundles `MBMODS\0\x0C`) and a runner refuses one it does not know; `.bxb` files have no marker, so an old one fails to load.
+When a MatchBox release changes the bytecode format (as the release that stores classes once did), rebuild your `.bxb` files and native binaries with that release. Native binaries carry a format marker (`BOXLANG\x02`; a program with modules `MBMODS\0\x10`, a module bundle `MBMODB\0\x02`) and a runner refuses one it does not know; `.bxb` files have no marker, so an old one fails to load.
 
 ---
 
