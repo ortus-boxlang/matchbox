@@ -2383,3 +2383,114 @@ function boxAnnounceAsync(required string state, struct data = {}, string poolna
         return data;
     });
 }
+
+// ---- socket handlers ----
+// The loops behind socketNew() handlers. A fiber runs one per socket and calls the handlers one at a time.
+
+// Calls a handler with a value and the socket. An error goes to the socket log and to onError; the result says whether the loop goes on.
+function __bxSocketCall(socket, handler, value) {
+    if (isNull(handler)) {
+        return true;
+    }
+    try {
+        handler(value, socket);
+        return true;
+    } catch (any e) {
+        socket.__log("error", socket.toString() & " handler failed: " & e.message);
+        var onError = socket.__handlers().error;
+        if (isNull(onError)) {
+            return false;
+        }
+        try {
+            onError(e, socket);
+            return true;
+        } catch (any inner) {
+            socket.__log("error", socket.toString() & " error handler failed: " & inner.message);
+            return false;
+        }
+    }
+}
+
+// Reads lines, bytes or datagrams until the socket ends, and calls the handler for each.
+function __bxSocketPump(socket) {
+    var h = socket.__handlers();
+    socket.__log("information", socket.toString() & " reading");
+    __bxSocketCall(socket, h.open, socket);
+    try {
+        var running = true;
+        while (running && socket.isOpen()) {
+            var item = null;
+            var handler = null;
+            if (!isNull(h.line)) {
+                item = socket.__readLine(0);
+                handler = h.line;
+            } else if (!isNull(h.data)) {
+                item = socket.__read(8192, 0);
+                handler = h.data;
+            } else {
+                item = socket.__receive(65507, 0);
+                handler = h.datagram;
+            }
+            if (isNull(item)) {
+                running = false;
+            } else {
+                running = __bxSocketCall(socket, handler, item);
+            }
+        }
+    } catch (any e) {
+        if (socket.isOpen()) {
+            socket.__log("error", socket.toString() & " failed: " & e.message);
+            if (!isNull(h.error)) {
+                try {
+                    h.error(e, socket);
+                } catch (any inner) {
+                    socket.__log("error", socket.toString() & " error handler failed: " & inner.message);
+                }
+            }
+        }
+    } finally {
+        socket.close();
+    }
+}
+
+// Gives one accepted client to the client handler on a fiber of its own. A client the handler fails on is closed.
+function __bxSocketServe(client, handler) {
+    return asyncRun(() => {
+        if (!__bxSocketCall(client, handler, client)) {
+            client.close();
+        }
+    });
+}
+
+// Accepts clients until the socket closes, and gives each to the client handler.
+function __bxSocketAccepting(socket) {
+    var h = socket.__handlers();
+    socket.__log("information", socket.toString() & " accepting");
+    __bxSocketCall(socket, h.open, socket);
+    try {
+        while (socket.isOpen()) {
+            var client = socket.__accept(0);
+            socket.__log("information", socket.toString() & " accepted " & client.toString());
+            __bxSocketServe(client, h.accept);
+        }
+    } catch (any e) {
+        if (socket.isOpen()) {
+            socket.__log("error", socket.toString() & " failed: " & e.message);
+            if (!isNull(h.error)) {
+                try {
+                    h.error(e, socket);
+                } catch (any inner) {
+                    socket.__log("error", socket.toString() & " error handler failed: " & inner.message);
+                }
+            }
+        }
+    } finally {
+        socket.close();
+    }
+}
+
+// Runs the close handler of a socket that closed.
+function __bxSocketClosed(socket) {
+    socket.__log("information", socket.toString() & " closed");
+    __bxSocketCall(socket, socket.__handlers().close, socket);
+}

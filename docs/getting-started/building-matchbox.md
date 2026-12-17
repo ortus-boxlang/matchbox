@@ -65,6 +65,7 @@ MatchBox allows you to toggle specific BIF libraries to reduce binary size:
 
 - `bif-io`: File system access (`fileRead`, `directoryList`, etc.).
 - `bif-http`: Network requests (`http`).
+- `bif-socket`: Sockets (`socketNew`), with TLS. Needs `bif-io`.
 - `bif-crypto`: Cryptographic functions (`hash`, `encrypt`).
 - `bif-zip`: Zip file manipulation.
 - `bif-cli`: Terminal colors and interactive CLI utilities.

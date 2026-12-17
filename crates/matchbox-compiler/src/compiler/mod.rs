@@ -4782,6 +4782,12 @@ impl DependencyTracker {
             ExpressionKind::FunctionCall { base, args } => {
                 if let ExpressionKind::Identifier(name) = &base.kind {
                     self.used_symbols.insert(name.to_lowercase());
+                    // The loops behind the handlers of a socket are prelude functions that only the socket runs.
+                    if name.eq_ignore_ascii_case("socketnew") {
+                        self.used_symbols.extend(
+                            ["__bxsocketpump", "__bxsocketaccepting", "__bxsocketclosed"].map(String::from),
+                        );
+                    }
                 } else {
                     self.track_expression(base);
                 }
