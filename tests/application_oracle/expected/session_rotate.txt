@@ -1,0 +1,9 @@
+onSessionStart
+onSessionEnd keys=jsessionID,lastVisit,sessionId,timeCreated,user
+onSessionEnd keys=
+onSessionStart
+rotated=true
+user after rotate=ann
+same prefix=true
+onRequestEnd
+onSessionEnd keys=jsessionID,lastVisit,sessionId,timeCreated,user

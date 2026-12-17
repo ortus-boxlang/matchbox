@@ -1,0 +1,6 @@
+onApplicationStart
+onRequestStart
+body
+session defined=false
+onRequestEnd
+onApplicationEnd

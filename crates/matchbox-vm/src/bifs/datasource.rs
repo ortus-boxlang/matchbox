@@ -55,11 +55,12 @@ pub fn application_datasources_start(vm: &mut dyn BxVM, datasources: Option<BxVa
 
 /// Makes the datasource named by an application's `this.datasource` the default one, the one a query uses when
 /// it names none. The setting is the name of a datasource that is already registered, or a struct that defines
-/// one inline. A blank setting changes nothing.
+/// one inline. A blank setting changes nothing, and so does a name that is not registered: like BoxLang, the
+/// application starts and the first query without a datasource fails.
 ///
 /// # Errors
 ///
-/// Fails when the name is not a registered datasource, or the inline definition cannot be registered.
+/// Fails when the inline definition cannot be registered.
 #[cfg(feature = "bif-datasource")]
 pub fn application_default_datasource(vm: &mut dyn BxVM, setting: Option<BxValue>) -> Result<(), String> {
     let Some(setting) = setting.filter(|value| !value.is_null()) else { return Ok(()) };
@@ -71,10 +72,9 @@ pub fn application_default_datasource(vm: &mut dyn BxVM, setting: Option<BxValue
     if name.trim().is_empty() {
         return Ok(());
     }
-    let not_found = || format!("Datasource with name [{name}] not found. Use datasourceRegister() first.");
-    let driver = registry::get(&name).ok_or_else(not_found)?;
-    let config = registry::config(&name).ok_or_else(not_found)?;
-    registry::register(DEFAULT_DATASOURCE, driver, config);
+    if let (Some(driver), Some(config)) = (registry::get(&name), registry::config(&name)) {
+        registry::register(DEFAULT_DATASOURCE, driver, config);
+    }
     Ok(())
 }
 

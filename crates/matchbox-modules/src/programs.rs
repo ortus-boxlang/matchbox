@@ -116,7 +116,8 @@ fn bundle_files(directory: &Path) -> Result<Vec<std::path::PathBuf>> {
     Ok(files)
 }
 
-/// Files outside `resources/` that a bundle leaves out although they are not code, for the build warning.
+/// Files outside `resources/` that a bundle leaves out although they are not code (`.bx`, `.bxs`, `.bxm`, which
+/// it compiles), for the build warning.
 ///
 /// # Errors
 /// Returns an error when a folder cannot be listed.
@@ -138,7 +139,7 @@ pub fn left_out_files(root: &Path) -> Result<Vec<String>> {
                 continue;
             }
             let lower = name.to_lowercase();
-            let code = path.extension().is_some_and(|e| e == "bx" || e == "bxs");
+            let code = path.extension().is_some_and(|e| e == "bx" || e == "bxs" || e == "bxm");
             let doc = lower == "box.json" || lower.starts_with("readme") || lower.starts_with("license") || lower.starts_with("changelog") || lower.ends_with(".md");
             if !code && !doc {
                 out.push(path.strip_prefix(root)?.to_string_lossy().replace('\\', "/"));
@@ -225,9 +226,16 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, settings: Settings) -> 
         .iter()
         .map(|module| {
             let id = internal_id(&module.name);
-            // A bundle has no folder: files are named from the module, not from the build machine.
+            // A bundle has no folder: its files are named under the module's mapping, `/bxModules/<name>/`, not from
+            // the build machine, so a relative include in them resolves to a template the bundle carries.
             let file_name = |relative: &str, absolute: &Path| -> String {
-                if settings.publish { format!("bxModules/{}/{relative}", module.name) } else { absolute.to_string_lossy().into_owned() }
+                if settings.publish { format!("/bxModules/{}/{relative}", module.name) } else { absolute.to_string_lossy().into_owned() }
+            };
+            // A module built into a program has its templates packed by the program's build.
+            let templates = if settings.publish {
+                Some(matchbox_compiler::templates::compile_module(&module.path, &module.name)?)
+            } else {
+                None
             };
             let source = fs::read_to_string(module.path.join("ModuleConfig.bx"))?;
             let class = format!("__mb_config_{id}");
@@ -239,11 +247,13 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, settings: Settings) -> 
                 &format!("{instance} = new {class}();"),
                 None,
             )?);
+            // The descriptor runs when the module loads, so it carries the prelude functions its templates use.
             let descriptor = compile(
                 &ast,
                 &source,
                 &file_name("ModuleConfig.bx", &module.path.join("ModuleConfig.bx")),
                 modules,
+                templates.as_ref().map(|t| t.keep_symbols.clone()).unwrap_or_default(),
             )?;
             let mut bifs_ast = Vec::new();
             let mut bif_registrations = Vec::new();
@@ -290,6 +300,7 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, settings: Settings) -> 
                 "",
                 &file_name("bifs/module-bifs.bx", &module.path.join("bifs/module-bifs.bx")),
                 modules,
+                Vec::new(),
             )?;
             let mut classes = Vec::new();
             let mut components = Vec::new();
@@ -338,7 +349,7 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, settings: Settings) -> 
                 rename_class(&mut ast, &global)?;
                 classes.push(ModuleClass {
                     path: relative.to_string_lossy().into_owned(), global,
-                    chunk: compile(&ast, &source, &display, modules)
+                    chunk: compile(&ast, &source, &display, modules, Vec::new())
                         .with_context(|| format!("Cannot compile module class {}", file.display()))?,
                 });
             }
@@ -364,6 +375,7 @@ fn prepare_modules(modules: &[ModuleInfo], target: &str, settings: Settings) -> 
                 settings: module.settings.clone(),
                 artifact,
                 resources,
+                templates: templates.map(|t| t.templates).unwrap_or_default(),
             })
         })
         .collect()
@@ -551,17 +563,23 @@ fn rename_class(ast: &mut [Statement], name: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Compiles one module program (descriptor, BIFs or a class) with the prelude functions it uses, and those named in
+/// `keep`.
+///
+/// # Errors
+/// Fails when the code does not compile.
 fn compile(
     ast: &[Statement],
     source: &str,
     filename: &str,
     modules: &[ModuleInfo],
+    keep: Vec<String>,
 ) -> Result<Chunk> {
     matchbox_compiler::compile_with_treeshaking(
         filename,
         ast,
         source,
-        vec![],
+        keep,
         false,
         false,
         !modules.is_empty(),

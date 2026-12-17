@@ -1,0 +1,11 @@
+onSessionStart
+keys=jsessionID,lastVisit,sessionId,timeCreated
+id prefix=true length=41
+jsessionID matches=true
+timeCreated is date=true lastVisit is date=true
+sessionStartTime matches=true
+user=ann mixed=1 isDefined=true
+structKeyExists=true
+locked=true
+lockName has session=1
+application has session? false

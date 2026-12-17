@@ -1,0 +1,7 @@
+class {
+	this.name = "sess";
+	this.sessionManagement = true;
+	function onApplicationStart() { println( "onApplicationStart" ); throw( message = "boom in app start" ); }
+	function onSessionStart() { println( "onSessionStart" ); }
+	function onSessionEnd() { println( "onSessionEnd" ); }
+}

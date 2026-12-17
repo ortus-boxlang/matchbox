@@ -224,19 +224,9 @@ fn call(
 fn open(vm: &mut dyn BxVM, ctx: &SessionRequest) -> Result<(), String> {
     let id = ctx.id.borrow().clone();
     if !ctx.store.borrow().contains_key(&id) {
-        let scope = vm.struct_new();
-        vm.struct_set_scope(scope, "session");
+        // The same scope a script run gets: the four keys of a session, with the names BoxLang spells them.
+        let scope = matchbox_vm::bifs::session::new_scope(vm, &ctx.name, &id);
         let root = vm.retain_value(BxValue::new_ptr(scope))?;
-        for (key, value) in [
-            ("jsessionid", id.clone()),
-            ("sessionid", format!("{}:{id}", ctx.name)),
-        ] {
-            let value = BxValue::new_ptr(vm.string_new(value));
-            vm.struct_set(scope, key, value);
-        }
-        let date = BxValue::new_ptr(vm.datetime_new(Utc::now()));
-        vm.struct_set(scope, "timeCreated", date);
-        vm.struct_set(scope, "lastVisit", date);
         ctx.store.borrow_mut().insert(
             id.clone(),
             SessionState {
@@ -273,9 +263,7 @@ fn open(vm: &mut dyn BxVM, ctx: &SessionRequest) -> Result<(), String> {
             return Err(error);
         }
     }
-    let scope = vm.get_global_value("cookie").unwrap().as_gc_id().unwrap();
-    let value = BxValue::new_ptr(vm.string_new(ctx.id.borrow().clone()));
-    vm.struct_set(scope, "jsessionid", value);
+    // The `cookie` scope holds the cookies the request came with, so a new session is not in it until the next request.
     ctx.settings.emit(&ctx.jar, &ctx.id.borrow())?;
     Ok(())
 }

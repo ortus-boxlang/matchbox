@@ -2,7 +2,8 @@
 //!
 //! A native program has no parser or compiler, so a native build compiles every `.bxm`, `.bxs` and `.bx` file under
 //! the entry script's folder and under the program's non-root mappings, and packs the chunks
-//! ([`matchbox_vm::templates::Templates`]). `include` finds them through the one path resolver
+//! ([`matchbox_vm::templates::Templates`], see [`compile_dir`]). A module bundle carries the templates of its module
+//! the same way ([`compile_module`]). `include` finds them through the one path resolver
 //! (`matchbox_vm::paths`); see `matchbox_vm::templates` for how a template is keyed.
 //!
 //! What is packed is only what the build compiled: raw files are never packed (a file a program reads at run time
@@ -150,35 +151,82 @@ pub fn compile_dir(entry_script: &Path, mappings: &[Mapping], runtime_module_cla
     // only where the templates are looked for, so the keys do not depend on where the entry script lives.
     let root_folder = matchbox_vm::paths::normalize(&matchbox_vm::templates::root_folder(&vm_mappings));
     let roots = Templates::roots_for(&root_folder, &vm_mappings);
+    let search: Vec<(PathBuf, String)> = std::iter::once((entry_folder.to_path_buf(), "entry folder".to_string()))
+        .chain(roots.iter().filter(|r| r.name != "/").map(|r| (r.folder.clone(), r.name.clone())))
+        .collect();
+    let mut compiled = compile_found(&search, &roots, &[], Some(&entry_script), runtime_module_classes)?;
+    compiled.templates.roots = roots;
+    Ok(compiled)
+}
 
+/// The folders at the top of a module that hold no templates of its own: compiled BIFs, nested modules, the
+/// `resources/` it reads as files, and build output.
+const MODULE_SKIPPED_FOLDERS: [&str; 6] = ["bifs", "modules", "resources", "build", "dist", "target"];
+
+/// Compiles the templates of the module `name` in `folder` for a module bundle.
+///
+/// A bundle has no folder: its files live under `/bxModules/<name>/`, the module's mapping, so a template is keyed
+/// `/bxModules/<name>/<path in the module>` and carries no path of the machine that built it. The module's
+/// `box.json` `ignore` list leaves files out.
+///
+/// # Errors
+/// Fails when a folder or file cannot be read, the `ignore` list is bad, or a template does not compile (the
+/// report says which; a module ships no template that cannot run).
+pub fn compile_module(folder: &Path, name: &str) -> Result<CompiledTemplates> {
+    let folder = matchbox_vm::paths::normalize(folder);
+    let roots = [TemplateRoot { name: format!("/bxModules/{name}/"), folder: folder.clone() }];
+    let compiled = compile_found(&[(folder, format!("module {name}"))], &roots, &MODULE_SKIPPED_FOLDERS, None, true)?;
+    if let Some(failed) = compiled.report.failed.first() {
+        anyhow::bail!(
+            "Cannot compile module template {}: {} (leave it out with `ignore` in the module's box.json)",
+            failed.path.display(),
+            failed.error
+        );
+    }
+    Ok(compiled)
+}
+
+/// Compiles the templates found in the `search` folders (folder and label), keyed under `roots`. `skip` names
+/// folders at the top of a searched folder that are not walked, and `entry_script` is never packed.
+fn compile_found(
+    search: &[(PathBuf, String)],
+    roots: &[TemplateRoot],
+    skip: &[&str],
+    entry_script: Option<&Path>,
+    runtime_module_classes: bool,
+) -> Result<CompiledTemplates> {
     let mut report = TemplateReport::default();
     // The first folder to find a file owns it, so a mapping inside the entry folder does not count it twice.
     let mut files = BTreeSet::new();
     let mut origin: BTreeMap<PathBuf, usize> = BTreeMap::new();
-    let search = std::iter::once((entry_folder, "entry folder".to_string()))
-        .chain(roots.iter().filter(|r| r.name != "/").map(|r| (r.folder.as_path(), r.name.clone())));
     for (folder, label) in search {
         if !folder.is_dir() {
             continue;
         }
         let mut found = BTreeSet::new();
         walk(folder, &IgnoreRules::read(folder)?, &mut found, &mut report.ignored)?;
+        found.retain(|file| {
+            let top = file.strip_prefix(folder).ok().and_then(|rest| rest.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned());
+            !top.is_some_and(|top| file.parent() != Some(folder.as_path()) && skip.contains(&top.as_str()))
+        });
         let index = report.roots.len();
         for file in found {
             if files.insert(file.clone()) {
                 origin.insert(file, index);
             }
         }
-        report.roots.push(RootReport { folder: folder.to_path_buf(), label, templates: 0 });
+        report.roots.push(RootReport { folder: folder.clone(), label: label.clone(), templates: 0 });
     }
-    files.remove(&entry_script);
+    if let Some(entry_script) = entry_script {
+        files.remove(entry_script);
+    }
 
     let _cache = compiler::CacheScope::open();
     compiler::clear_loaded_sources();
-    let mut out = Templates { roots: roots.clone(), ..Templates::default() };
+    let mut out = Templates::default();
     let mut tracker = DependencyTracker::new();
     for path in files {
-        let key = key_for(&roots, &path);
+        let key = key_for(roots, &path);
         match compile_one(&path, &key, runtime_module_classes) {
             Ok((chunk, ast)) => {
                 tracker.track_statements(&ast);
@@ -218,7 +266,9 @@ fn compile_one(path: &Path, key: &str, runtime_module_classes: bool) -> Result<(
     compiler.runtime_module_classes = runtime_module_classes;
     compiler.source_dir = path.parent().map(Path::to_path_buf);
     compiler.root_dir = compiler.source_dir.clone();
-    let mut chunk = compiler.compile(&ast, &source).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // A class file is compiled only to check it and to find what it uses; it is not packed.
+    let compiled = if declares_class(&ast) { compiler.compile(&ast, &source) } else { compiler.compile_template(&ast, &source) };
+    let mut chunk = compiled.map_err(|e| anyhow::anyhow!("{e}"))?;
     chunk.strip_source();
     Ok((chunk, ast))
 }

@@ -5,6 +5,9 @@
 //! the compiler's literal include: both resolve the path with the one path resolver, [`matchbox_vm::paths`].
 //! This module only runs what the resolver found.
 //!
+//! The templates a program was built with (see `matchbox_vm::templates`) are a virtual disk behind the resolver
+//! too, and a packed template runs as the build compiled it.
+//!
 //! The program's `resources/` are a virtual disk behind the resolver: a path that resolves to nothing on disk
 //! but names a resource (`resourceRead`) is read from there. It never changes the resolver's order.
 use crate::compiler::Compiler;
@@ -45,7 +48,7 @@ fn compiled_template(source: String, source_path: &str) -> Result<Chunk, String>
     let ast = if source_path.ends_with(".bxm") { parser::parse_bxm(&source, Some(source_path)) } else { parser::parse(&source, Some(source_path)) }
         .map_err(|e| format!("Parse error in include {source_path}: {e}"))?;
     let chunk = Compiler::new(source_path)
-        .compile(&ast, &source)
+        .compile_template(&ast, &source)
         .map_err(|e| format!("Compile error in include {source_path}: {e}"))?;
     let fresh = chunk.clone_without_runtime_caches();
     COMPILED.with(|compiled| {
@@ -85,11 +88,9 @@ fn include_template(vm: &mut dyn BxVM, args: &[BxValue], force_relative: bool) -
 
     // The resource a resolved path stands for is its path under the root mapping (or the working folder), or
     // under the folder of the including file.
-    let root = vm
-        .path_mappings()
-        .into_iter()
-        .find(|m| m.name == "/")
-        .map_or_else(|| std::env::current_dir().unwrap_or_default(), |m| m.path);
+    let root = matchbox_vm::templates::root_folder(&vm.path_mappings());
+    let run_root = root.clone();
+    let packed = move |path: &Path| matchbox_vm::templates::packed_template(path, &run_root);
     let template_dir = vm.current_chunk().and_then(|c| Path::new(c.borrow().filename()).parent().map(Path::to_path_buf));
     let resource_key = move |path: &Path| -> Option<String> {
         [Some(root.as_path()), template_dir.as_deref()]
@@ -103,7 +104,12 @@ fn include_template(vm: &mut dyn BxVM, args: &[BxValue], force_relative: bool) -
                 Err(_) => resources::exists(key).is_err(),
             })
     };
-    let target = matchbox_vm::paths::resolve_include_for_vm(vm, &include_path, force_relative, &|p| resource_key(p).is_some())?;
+    let target = matchbox_vm::paths::resolve_include_for_vm(vm, &include_path, force_relative, &|p| packed(p).is_some() || resource_key(p).is_some())?;
+    // A template the program was built with (a `.bxb` packs them) runs as it was compiled then.
+    if let Some(chunk) = target.is_template.then(|| packed(&target.path)).flatten() {
+        vm.run_template(chunk)?;
+        return Ok(BxValue::new_null());
+    }
 
     let on_disk = target.path.exists();
     let (source, source_path) = if on_disk {
@@ -121,7 +127,7 @@ fn include_template(vm: &mut dyn BxVM, args: &[BxValue], force_relative: bool) -
 
     let chunk = compiled_template(source, &source_path)?;
 
-    // Run in the calling task so the template finishes before `include` returns.
-    vm.interpret_chunk_with_receiver(chunk, None)?;
+    // Run in the calling task and the caller's scopes, so the template finishes before `include` returns.
+    vm.run_template(chunk)?;
     Ok(BxValue::new_null())
 }

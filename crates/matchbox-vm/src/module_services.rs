@@ -588,6 +588,7 @@ mod tests {
             settings: serde_json::json!({}),
             artifact: None,
             resources: Default::default(),
+            templates: Default::default(),
         };
         let settings = BxValue::new_ptr(vm.struct_new());
         let record = record(&mut vm, &module, BxValue::new_null(), settings, chrono::Utc::now()).unwrap();

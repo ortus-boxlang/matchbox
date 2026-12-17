@@ -82,6 +82,30 @@ A module folder may contain symbolic links (`models -> lib`): classes and BIFs a
   `boxlang.json` mappings. The program is patched into a fixed 1 MiB region of the runner, so the bytecode and the
   packed templates together must fit in it: a larger program fails the build with a message that says so (leave views
   out with a `box.json` `ignore` list). `--target js` (the browser bundle) has no file system and packs no templates.
+- A program `.bxb` built with modules (`matchbox --build --module mods/greet main.bxs`, or `--modules-home`) packs its
+  templates the same way, so `matchbox main.bxb` serves them from any folder, without the module or app folders.
+  `matchbox` still compiles a template it finds on disk that the program did not pack.
+
+### Templates of modules
+
+A module's views and scripts (`.bxm` files, and `.bxs` files that declare no class) are templates too, and they live
+under the module's mapping, `/bxModules/<name>/`:
+
+- A module built into a program (`--module`) is a mapping of the program, so the build packs its templates with the
+  program's own.
+- A module bundle (`matchbox --build-module mods/greet --output greet.bxb`) carries its templates compiled, keyed
+  `/bxModules/greet/views/hello.bxm`, so a module can ship in compiled form with its views. An app that loads the
+  bundle from its modules home (`--modules-home`) serves them like packed templates. The folders `bifs/`, `modules/`
+  (nested modules have their own), `resources/` (read as files), `build/`, `dist/` and `target/` at the top of the
+  module are not searched, and the `ignore` list of the module's `box.json` leaves files out. A template that does not
+  compile fails the bundle build and names the file.
+
+`include "views/hello.bxm";` in `Greeter.bx` of the module and `include path;` with `path = "views/hello.bxm"` find the
+same template, from source, in a native binary, in a `.bxb` and from a bundle.
+
+An included template runs in the scopes of the code that includes it, whatever form its path has, as in BoxLang:
+inside a function it reads that function's `arguments` and `local` variables, an unscoped assignment goes to `local`,
+and it sees the `variables` of the class. At the top of a script it reads and writes the script's variables.
 
 ---
 

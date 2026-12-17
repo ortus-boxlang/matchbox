@@ -1,0 +1,10 @@
+class {
+	this.name = "sess";
+	function onApplicationStart() { println( "onApplicationStart" ); }
+	function onSessionStart() { println( "onSessionStart" ); }
+	function onRequestStart( target ) { println( "onRequestStart" ); return true; }
+	function onRequestEnd() { println( "onRequestEnd" ); }
+	function onSessionEnd( sessionScope, applicationScope ) { var keys = structKeyArray( sessionScope ); arraySort( keys, "textnocase" ); var appKeys = structKeyArray( applicationScope ); arraySort( appKeys, "textnocase" ); println( "onSessionEnd session=" & arrayToList( keys ) & " application=" & arrayToList( appKeys ) ); }
+	function onApplicationEnd( applicationScope ) { println( "onApplicationEnd" ); }
+	function onError( exception, event ) { println( "onError " & exception.message ); }
+}

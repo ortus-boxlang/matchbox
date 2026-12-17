@@ -854,6 +854,10 @@ impl BxVM for VM {
         VM::interpret_chunk_with_receiver(self, &chunk, receiver).map_err(|error| error.to_string())
     }
 
+    fn run_template(&mut self, chunk: Chunk) -> Result<BxValue, String> {
+        VM::run_template(self, chunk).map_err(|error| error.to_string())
+    }
+
     fn interpret_chunk(&mut self, chunk: Chunk) -> Result<BxValue, String> {
         // Legacy consuming execution path. Keep this behavior intact so the
         // main VM can migrate to the borrowed path incrementally later.
@@ -4282,6 +4286,42 @@ impl VM {
         let result = self.interpret_chunk_shared_current_task(Chunk::default(), Rc::new(RefCell::new(chunk)), receiver);
         self.current_fiber_idx = previous;
         // Page aborts stop this template, not its including caller or request hooks.
+        if result.as_ref().err().and_then(|error| error.downcast_ref::<AbortSignal>()).is_some_and(|signal| signal.kind == "page") {
+            self.native_callback_exception = None;
+            return Ok(BxValue::new_null());
+        }
+        result
+    }
+
+    /// Runs an included template (a chunk from `Compiler::compile_template`) in the scopes of the frame that
+    /// includes it, as BoxLang does: the template reads and writes that frame's `local` and `arguments` and the
+    /// `variables` of its instance. At the top of a script the frame has no function scopes, so the template uses
+    /// the script's variables. A `bx:abort type="page"` ends the template, not the code that included it.
+    ///
+    /// # Errors
+    /// Fails when the template throws.
+    pub fn run_template(&mut self, chunk: Chunk) -> Result<BxValue> {
+        let (receiver, scopes) = match self.current_fiber_idx.filter(|&fiber| self.fibers.get(fiber).is_some_and(|f| !f.frames.is_empty())) {
+            Some(fiber) => (self.fibers[fiber].frames.last().unwrap().receiver, self.capture_scopes(fiber)),
+            None => (None, Vec::new()),
+        };
+        // The template runs in the caller's execution context, which its tags reach as a tag body does.
+        let context: Vec<BxValue> = VM::execution_context(self).ok().into_iter().collect();
+        let template = BxCompiledFunction {
+            name: chunk.filename.clone(),
+            kind: crate::types::FunctionKind::ComponentBody,
+            arity: 1, // the implicit `arguments`, which a template borrows from its caller
+            min_arity: 0,
+            params: Vec::new(),
+            modifiers: crate::types::FunctionModifiers::default(),
+            captured_receiver: receiver,
+            captured_scopes: scopes,
+            bif: None,
+            builtin: false,
+            chunk,
+        };
+        let template = BxValue::new_ptr(self.heap.alloc(GcObject::CompiledFunction(Rc::new(template))));
+        let result = self.call_function_value(template, context, None);
         if result.as_ref().err().and_then(|error| error.downcast_ref::<AbortSignal>()).is_some_and(|signal| signal.kind == "page") {
             self.native_callback_exception = None;
             return Ok(BxValue::new_null());

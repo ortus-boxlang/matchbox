@@ -6,6 +6,9 @@
 //! same order a program run from source uses, and only then asks the packed store whether the resolved file is
 //! there. Packed templates never change the resolver's order.
 //!
+//! A module bundle carries the templates of its module, keyed by the path they are included by,
+//! `/bxModules/<name>/<path>`; loading the module serves them too ([`use_module_packed`]).
+//!
 //! A template is stored under its **key**: the mapping name plus the rest of the path (`/app/x.bxm`), or `/` plus
 //! the path under the root mapping (`/app/views/page.bxm`). The root mapping is the folder `/` stands for in a
 //! program run from source: the `/` mapping, or else the working folder. A file under none of the roots is keyed by
@@ -159,23 +162,44 @@ pub fn include_template_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxVal
     include_packed(vm, args, false)
 }
 
+/// The templates of each module loaded from a bundle, by lowercase module name, then by lowercase key. A bundle has
+/// no folder, so its templates are keyed by the path they are included by: `/bxModules/<name>/<path>`.
+static MODULES: RwLock<BTreeMap<String, Arc<HashMap<String, crate::Chunk>>>> = RwLock::new(BTreeMap::new());
+
+/// Serve the templates a bundle of `module` carries (see [`MODULES`]). A module without templates is not registered.
+pub fn use_module_packed(module: &str, templates: Templates) {
+    if !templates.chunks.is_empty() {
+        let chunks = templates.chunks.into_iter().map(|(key, chunk)| (key.to_lowercase(), chunk)).collect();
+        MODULES.write().unwrap_or_else(|e| e.into_inner()).insert(module.to_lowercase(), Arc::new(chunks));
+    }
+}
+
+/// The packed template a resolved include path names, for a program whose `/` stands for `run_root` (see
+/// [`root_folder`]): one the program was built with, else one a module bundle carries. `None` when nothing packed
+/// is there.
+#[must_use]
+pub fn packed_template(resolved: &Path, run_root: &Path) -> Option<crate::Chunk> {
+    if let Some(chunk) = packed().and_then(|store| store.find(resolved, run_root).cloned()) {
+        return Some(chunk);
+    }
+    let key = resolved.to_string_lossy().replace('\\', "/").to_lowercase();
+    MODULES.read().unwrap_or_else(|e| e.into_inner()).values().find_map(|chunks| chunks.get(&key).cloned())
+}
+
 /// Resolves and runs the include named by `args[0]` from the packed store; `force_relative` is BoxLang's flag.
 fn include_packed(vm: &mut dyn BxVM, args: &[BxValue], force_relative: bool) -> Result<BxValue, String> {
     let path = args.first().map(|v| vm.to_string(*v)).ok_or("include() expects 1 argument")?;
     let root = root_folder(&vm.path_mappings());
-    let store = packed();
-    let in_store = |candidate: &Path| store.as_ref().is_some_and(|s| s.find(candidate, &root).is_some());
+    let in_store = |candidate: &Path| packed_template(candidate, &root).is_some();
     let target = crate::paths::resolve_include_for_vm(vm, &path, force_relative, &in_store)?;
     if !target.is_template {
         let text = std::fs::read_to_string(&target.path).map_err(|e| format!("Failed to read include file {}: {e}", target.path.display()))?;
         vm.write_output(&text);
         return Ok(BxValue::new_null());
     }
-    let chunk = store
-        .as_ref()
-        .and_then(|s| s.find(&target.path, &root))
+    let chunk = packed_template(&target.path, &root)
         .ok_or_else(|| format!("Template {} is not compiled into this program: a native build packs the templates under the entry script's folder and its mappings", target.path.display()))?;
-    vm.interpret_chunk_with_receiver(chunk.clone(), None)?;
+    vm.run_template(chunk)?;
     Ok(BxValue::new_null())
 }
 
