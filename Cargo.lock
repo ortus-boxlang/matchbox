@@ -2347,6 +2347,7 @@ version = "0.2.0"
 dependencies = [
  "aes",
  "anyhow",
+ "archery",
  "base64 0.22.1",
  "bincode",
  "blowfish",

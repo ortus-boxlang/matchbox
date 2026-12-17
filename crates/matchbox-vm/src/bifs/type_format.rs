@@ -775,7 +775,7 @@ fn apply_number_mask(number: f64, mask: &str) -> String {
     format!("{}{}", prefix, result)
 }
 
-pub fn register_type_format_bifs(bifs: &mut std::collections::HashMap<String, NativeBif>) {
+pub fn register_type_format_bifs(bifs: &mut super::BifMap) {
     bifs.insert("isclosure".to_string(), NativeBif { func: is_closure_bif, params: params!["object"] });
     bifs.insert("iscustomfunction".to_string(), NativeBif { func: is_custom_function_bif, params: params!["object", "type"] });
     bifs.insert("isdateobject".to_string(), NativeBif { func: is_date_object_bif, params: params!["value"] });

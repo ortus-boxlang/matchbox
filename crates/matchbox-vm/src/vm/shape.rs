@@ -1,5 +1,6 @@
+use archery::RcK;
 use rpds::{HashTrieMap, Vector};
-use std::collections::HashMap;
+use foldhash::{HashMap, HashMapExt};
 
 /// Index of a layout in the [`ShapeRegistry`].
 pub type ShapeId = u32;
@@ -8,8 +9,8 @@ pub type ShapeId = u32;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
     // Prefix layouts share HAMT nodes instead of retaining a full map copy per field.
-    /// Case-folded key id -> slot.
-    pub fields: HashTrieMap<u32, u32>,
+    /// Case-folded key id -> slot. Hashed with foldhash: every struct key lookup goes through it.
+    pub fields: HashTrieMap<u32, u32, RcK, foldhash::fast::RandomState>,
     /// Slot -> interned key as written. Lookups fold case through `fields`; this keeps each
     /// layout's own spelling, so `{ mean: 1 }` stays `mean` after another layout used `Mean`.
     pub names: Vector<u32>,
@@ -21,7 +22,7 @@ impl Shape {
     /// The empty layout.
     pub fn new() -> Self {
         Shape {
-            fields: HashTrieMap::new(),
+            fields: HashTrieMap::new_with_hasher_and_ptr_kind(Default::default()),
             names: Vector::new(),
             transitions: HashMap::new(),
         }

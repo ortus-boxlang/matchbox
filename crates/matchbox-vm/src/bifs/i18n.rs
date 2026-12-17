@@ -1,5 +1,4 @@
 use crate::types::{NativeBif, BxVM, BxValue};
-use std::collections::HashMap;
 
 const DEFAULT_LOCALE: &str = "__default_locale";
 
@@ -155,7 +154,7 @@ fn struct_set_string(vm: &mut dyn BxVM, id: usize, key: &str, value: &str) {
     vm.struct_set(id, key, value);
 }
 
-pub fn register_i18n_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_i18n_bifs(bifs: &mut super::BifMap) {
     bifs.insert("getlocale".to_string(), NativeBif { func: get_locale, params: params![] });
     bifs.insert("setlocale".to_string(), NativeBif { func: set_locale, params: params!["locale"] });
     bifs.insert("clearlocale".to_string(), NativeBif { func: clear_locale, params: params![] });

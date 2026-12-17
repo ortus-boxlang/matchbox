@@ -22,6 +22,8 @@ serde_yaml = "0.9"
 toml = "0.8"
 regex = "1.11"
 rpds = "1.2.1"
+# The pointer kind rpds maps are generic over, to name a map with a non-default hasher.
+archery = "1.2"
 foldhash = "0.2"
 urlencoding = "2.1"
 base64 = "0.22"

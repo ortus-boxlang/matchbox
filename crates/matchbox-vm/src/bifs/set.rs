@@ -31,7 +31,7 @@ fn get_set_metadata(id: usize) -> SetMetadata {
     })
 }
 
-pub fn register_set_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_set_bifs(bifs: &mut super::BifMap) {
     bifs.insert("setnew".to_string(), NativeBif { func: set_new, params: params!["type" = Str("default"), "values", "casesensitive" = Bool(false), "issynchronized" = Bool(true)] });
     bifs.insert("setof".to_string(), NativeBif { func: set_of, params: params![] });
     bifs.insert("listtoset".to_string(), NativeBif { func: list_to_set, params: params!["list", "delimiter" = Str(","), "type", "casesensitive" = Bool(false)] });

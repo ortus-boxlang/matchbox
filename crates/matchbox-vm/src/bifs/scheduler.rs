@@ -2015,7 +2015,7 @@ fn scheduler_lifecycle(vm: &mut dyn BxVM, args: &[BxValue], restart: bool) -> Re
 }
 
 /// Registers the `scheduler*` BIFs.
-pub fn register_scheduler_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_scheduler_bifs(bifs: &mut super::BifMap) {
     bifs.insert("__bxschedulernew".to_string(), NativeBif::positional(scheduler_new));
     bifs.insert("__bxschedulerbootpaths".to_string(), NativeBif::positional(boot_paths));
     bifs.insert("__bxschedulerlog".to_string(), NativeBif::positional(log_bif));

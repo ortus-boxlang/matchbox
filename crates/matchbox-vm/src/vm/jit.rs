@@ -13,7 +13,8 @@ use crate::types::BxVM;
 ///     block-params (registers) throughout; only the final values are written
 ///     back to the VM's locals array on exit.  This eliminates interpreter
 ///     dispatch overhead without cheating on the iteration count.
-use std::collections::{BTreeSet, HashMap};
+use foldhash::{HashMap, HashMapExt};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use cranelift_codegen::Context;

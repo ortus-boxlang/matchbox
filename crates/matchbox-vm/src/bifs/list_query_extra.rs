@@ -6,11 +6,10 @@ use crate::datasource::traits::QueryColumn;
 use crate::types::{NativeBif, BxVM, BxValue};
 #[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 use std::cell::RefCell;
-use std::collections::HashMap;
 #[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 use std::rc::Rc;
 
-pub fn register_list_query_extra_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_list_query_extra_bifs(bifs: &mut super::BifMap) {
     bifs.insert("gettoken".to_string(), NativeBif { func: get_token, params: params!["string", "index", "delimiter" = Str(",")] });
     bifs.insert("listavg".to_string(), NativeBif { func: list_avg, params: params!["list", "delimiter" = Str(","), "multicharacterdelimiter" = Bool(false)] });
     bifs.insert("listchangedelims".to_string(), NativeBif { func: list_change_delims, params: params!["list", "newdelimiter", "delimiter" = Str(","), "includeemptyfields" = Bool(false), "multicharacterdelimiter" = Bool(false)] });

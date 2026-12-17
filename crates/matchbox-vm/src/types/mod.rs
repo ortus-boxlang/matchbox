@@ -8,7 +8,7 @@ pub use self::shared::Shared;
 mod macros_test;
 
 use std::fmt;
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::rc::Rc;
 use std::cell::RefCell;
 use std::sync::mpsc::Sender;
@@ -704,7 +704,7 @@ pub type WasmFutureThunk = Box<dyn FnOnce(&mut dyn BxVM) -> Result<BxValue, Stri
 
 #[cfg(all(target_arch = "wasm32", feature = "js"))]
 thread_local! {
-    static WASM_FUTURE_THUNKS: RefCell<HashMap<u64, WasmFutureThunk>> = RefCell::new(HashMap::new());
+    static WASM_FUTURE_THUNKS: RefCell<HashMap<u64, WasmFutureThunk>> = RefCell::new(HashMap::default());
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "js"))]
@@ -1110,7 +1110,7 @@ pub struct BxStruct {
     pub scope: Option<ScopeKind>,
     /// VM-interned names protected from rebinding. Only scopes declaring a final key allocate a set.
     #[serde(skip)]
-    pub final_keys: Option<Box<std::collections::HashSet<u32>>>,
+    pub final_keys: Option<Box<foldhash::HashSet<u32>>>,
     pub shape_id: u32,
     pub properties: Vec<BxValue>,
     pub case_sensitive: bool,

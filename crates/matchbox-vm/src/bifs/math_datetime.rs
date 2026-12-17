@@ -1,13 +1,12 @@
 use crate::types::{NativeBif, BxVM, BxValue};
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
-use std::collections::HashMap;
 use std::iter::Peekable;
 use std::str::Chars;
 
 use super::zone::Zone;
 use super::{datetime_from_parts, parse_datetime_input, parse_timezone_offset};
 
-pub fn register_math_datetime_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_math_datetime_bifs(bifs: &mut super::BifMap) {
     bifs.insert("incrementvalue".to_string(), NativeBif { func: increment_value, params: params!["number"] });
     bifs.insert("decrementvalue".to_string(), NativeBif { func: decrement_value, params: params!["number"] });
     bifs.insert("fix".to_string(), NativeBif { func: fix_bif, params: params!["number"] });

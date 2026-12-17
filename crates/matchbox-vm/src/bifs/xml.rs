@@ -1,12 +1,11 @@
 use crate::types::{NativeBif, BxVM, BxValue};
-use std::collections::HashMap;
 
 const XML_KIND: &str = "__xml_kind";
 const XML_DOCUMENT: &str = "DOCUMENT";
 const XML_ELEMENT: &str = "ELEMENT";
 const XML_ATTRIBUTE: &str = "ATTRIBUTE";
 
-pub fn register_xml_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_xml_bifs(bifs: &mut super::BifMap) {
     bifs.insert("xmlnew".to_string(), NativeBif { func: xml_new, params: params!["casesensitive" = Bool(false)] });
     bifs.insert("xmlparse".to_string(), NativeBif { func: xml_parse_bif, params: params!["xml", "casesensitive" = Bool(true), "validator", "lenient"] });
     bifs.insert("xmlelemnew".to_string(), NativeBif { func: xml_elem_new, params: params!["xml", "childname", "namespace"] });

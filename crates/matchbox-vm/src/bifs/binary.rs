@@ -1,7 +1,6 @@
 use crate::types::{NativeBif, BxVM, BxValue};
-use std::collections::HashMap;
 
-pub fn register_binary_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_binary_bifs(bifs: &mut super::BifMap) {
     bifs.insert("binarydecode".to_string(), NativeBif { func: binary_decode, params: params!["string", "encoding"] });
     bifs.insert("binaryencode".to_string(), NativeBif { func: binary_encode, params: params!["binary", "encoding"] });
     bifs.insert("bitand".to_string(), NativeBif { func: bit_and, params: params!["number1", "number2"] });

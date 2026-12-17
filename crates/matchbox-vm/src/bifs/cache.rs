@@ -13,7 +13,6 @@ use crate::types::{BxNativeObject, BxVM, BxValue, NativeBif};
 use crate::vm::gc::RootedValue;
 use chrono::{DateTime, Utc};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1694,7 +1693,7 @@ fn system_cache_clear_of<V: CacheValue>(vm: &mut dyn BxVM, name: &str) -> Result
 }
 
 /// Registers the BoxLang cache BIFs.
-pub fn register_cache_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_cache_bifs(bifs: &mut super::BifMap) {
     bifs.insert("cache".to_string(), NativeBif { func: cache, params: params!["cachename" = Str("default")] });
     bifs.insert("cacheFilter".to_string(), NativeBif { func: cache_filter, params: params!["filter", "useregex" = Bool(false)] });
     bifs.insert("cacheNames".to_string(), NativeBif { func: cache_names, params: params![] });

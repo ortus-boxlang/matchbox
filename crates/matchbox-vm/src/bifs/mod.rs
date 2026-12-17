@@ -27,7 +27,7 @@ use chrono::{
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
@@ -236,7 +236,10 @@ fn socket_unavailable(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, S
     Err(message)
 }
 
-pub fn register_all() -> HashMap<String, NativeBif> {
+/// Every native BIF by name, as [`register_all`] builds it.
+pub type BifMap = HashMap<String, NativeBif>;
+
+pub fn register_all() -> BifMap {
     let mut bifs = HashMap::new();
 
     bifs.insert("systemexecute".to_string(), NativeBif { func: system_execute::system_execute, params: params!["name", "arguments", "timeout", "terminateontimeout" = Bool(false), "directory", "output", "error", "inheritenvironment" = Bool(true), "environment", "online", "iscancelled", "mergeerrors" = Bool(false)] });

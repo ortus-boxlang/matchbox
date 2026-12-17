@@ -1,5 +1,5 @@
 use crate::types::{NativeBif, BxNativeObject, BxVM, BxValue};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -201,7 +201,7 @@ fn snapshot_paths(roots: &[PathBuf]) -> HashSet<PathBuf> {
         .collect()
 }
 
-pub fn register_watcher_bifs(bifs: &mut HashMap<String, NativeBif>) {
+pub fn register_watcher_bifs(bifs: &mut super::BifMap) {
     bifs.insert("watcherExists".to_string(), NativeBif { func: watcher_exists, params: params!["name"] });
     bifs.insert("watcherGet".to_string(), NativeBif { func: watcher_get, params: params!["name"] });
     bifs.insert("watcherGetAll".to_string(), NativeBif { func: watcher_get_all, params: params![] });
