@@ -4,9 +4,10 @@ name: Coverage
 # never from the release workflow, and nothing gates on it. Results go to the job summary and to
 # artifacts (LCOV, Cobertura XML and an HTML report); no external service is involved.
 #
-# Scope: the library unit tests of the native workspace crates (`--lib`). The Native Fusion, plugin
-# and browser tests each build a release runtime or need Firefox, so they are left out here to keep
-# the job short and to avoid instrumenting those child builds.
+# Scope: the library unit tests plus every integration test target of the native workspace crates. Targets
+# that need a browser, wasm tooling or a release build of their own are left out (see EXCLUDE below): the
+# browser and bundle tests need Firefox and the wasm stubs, and the Native Fusion and plugin tests build a
+# release runtime in a separate folder, which this job would not instrument anyway.
 
 on:
   pull_request:
@@ -24,7 +25,7 @@ jobs:
   coverage:
     name: Coverage - ubuntu-latest
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -44,7 +45,20 @@ jobs:
       # Test failures are reported by the Test workflow, which gates. This job only measures coverage,
       # so a failing test must not stop the report from being produced.
       - name: Run tests with coverage
-        run: cargo llvm-cov --workspace --lib --no-report --ignore-run-fail
+        env:
+          # Integration test targets that need Firefox, wasm tooling or their own release build.
+          EXCLUDE: '^(browser_bundle_integration_tests|browser_js_tests|js_bundle_tests|native_fusion_builtins|native_plugin_tests|wasm_module_bundle)$'
+        run: |
+          TESTS=$(python3 - <<'PY'
+          import json, os, re, subprocess
+          exclude = re.compile(os.environ["EXCLUDE"])
+          meta = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"]))
+          names = sorted({t["name"] for p in meta["packages"] for t in p["targets"] if "test" in t["kind"] and not exclude.search(t["name"])})
+          print(" ".join(f"--test {n}" for n in names))
+          PY
+          )
+          echo "Test targets: $TESTS"
+          cargo llvm-cov --workspace --lib --bins $TESTS --no-report --ignore-run-fail
       - name: Generate reports
         if: always()
         run: |
@@ -64,7 +78,7 @@ jobs:
               out.write("### Code Coverage\n\nNo coverage report was produced.\n")
           else:
               totals = json.load(open(path))["data"][0]["totals"]
-              out.write("### Code Coverage (workspace library tests)\n\n| Metric | Covered | Total | Coverage |\n|---|---:|---:|---:|\n")
+              out.write("### Code Coverage (workspace library and integration tests)\n\n| Metric | Covered | Total | Coverage |\n|---|---:|---:|---:|\n")
               for name in ("lines", "functions", "regions", "instantiations"):
                   if name in totals:
                       t = totals[name]
