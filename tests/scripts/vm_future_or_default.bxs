@@ -1,0 +1,36 @@
+// joinOrDefault() and getOrDefault() wait for the future, like BoxLang, whether it is
+// still running or already finished when they are called.
+
+// A future that finished before the call: its null result takes the default.
+done = asyncRun( () => null );
+done.get();
+assert done.joinOrDefault( 42 ) == 42 : "finished null, joinOrDefault";
+assert done.getOrDefault( 42 ) == 42 : "finished null, getOrDefault";
+
+// A future still running when called: the call waits for its value.
+slow = asyncRun( () => {
+	sleep( 50 );
+	return 7;
+} );
+assert slow.joinOrDefault( 42 ) == 7 : "running value, joinOrDefault";
+
+slow = asyncRun( () => {
+	sleep( 50 );
+	return 7;
+} );
+assert slow.getOrDefault( 42 ) == 7 : "running value, getOrDefault";
+
+// A finished value is kept.
+assert asyncRun( () => 5 ).joinOrDefault( 42 ) == 5 : "value, joinOrDefault";
+
+// A failed future throws instead of returning the default.
+failed = asyncRun( () => {
+	throw( message = "boom" );
+} );
+threw = false;
+try {
+	failed.joinOrDefault( 42 );
+} catch ( any e ) {
+	threw = true;
+}
+assert threw : "failed future throws";
