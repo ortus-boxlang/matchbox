@@ -276,10 +276,14 @@ fn future_value_or_default(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValu
     if args.len() < 2 {
         return Err("Future default methods expect a default value".to_string());
     }
-    match vm.future_status(args[0]) {
-        Some(FutureStatus::Completed) => Ok(vm.future_value(args[0]).unwrap_or(args[1])),
-        Some(FutureStatus::Failed(_)) | Some(FutureStatus::Pending) | None => Ok(args[1]),
-    }
+    // Like BoxLang: wait for the future, rethrow its failure, and use the default for a null result.
+    let value = match vm.future_status(args[0]) {
+        Some(FutureStatus::Completed) => vm.future_value(args[0]).unwrap_or(BxValue::new_null()),
+        Some(FutureStatus::Pending) => vm.future_wait(args[0])?,
+        Some(FutureStatus::Failed(error)) => return Err(vm.to_string(error)),
+        None => return Err("Future default methods expect a future".to_string()),
+    };
+    Ok(if value.is_null() { args[1] } else { value })
 }
 
 /// Implements `future.orTimeout( timeout, [unit] )`: when the future is still pending after the timeout,
