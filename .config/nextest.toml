@@ -39,6 +39,10 @@ failure-output = "final"
 fusion = { max-threads = 1 }
 # Both cache oracle tests run the JDBC store case against one SQLite file in tests/cache_oracle/config.
 cache-oracle = { max-threads = 1 }
+# The plugin tests build a fixture plugin with cargo into target/plugin-fixture*. Each test process
+# builds it once; side by side one process rewrites the library while another loads it ("no such
+# file" on macOS). One at a time, the first builds it and the others find it up to date.
+plugin-fixture = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = "test(/fusion/) & (binary(integration_tests) | binary(native_plugin_tests) | binary(packed_templates) | binary(native_fusion_builtins))"
@@ -47,3 +51,8 @@ test-group = "fusion"
 [[profile.default.overrides]]
 filter = "binary(cache_oracle_tests)"
 test-group = "cache-oracle"
+
+# After the fusion override: the plugin test that builds through Native Fusion stays in that group.
+[[profile.default.overrides]]
+filter = "binary(native_plugin_tests)"
+test-group = "plugin-fixture"
