@@ -179,6 +179,8 @@ jobs:
           # ci: everything but the native builds; ci-fusion: the native builds; ci-all: both.
           NEXTEST_PROFILE: ${{ github.event_name == 'schedule' && 'ci-all' || (matrix.suite == 'fusion' && 'ci-fusion' || 'ci') }}
         # The root package has no doc tests, which nextest does not run.
+        # bash on every OS: Windows defaults to PowerShell, where $NEXTEST_PROFILE is not the env variable.
+        shell: bash
         run: cargo nextest run --profile "$NEXTEST_PROFILE"
       - name: sccache statistics
         if: always() && matrix.os != 'ubuntu-latest'
