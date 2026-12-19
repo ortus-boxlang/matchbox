@@ -63,7 +63,7 @@ jobs:
       fail-fast: false
       matrix:
         # inputs.os is empty for pull requests (Linux and macOS) and for the nightly run (Windows, macOS).
-        os: ${{ fromJSON(inputs.os || (github.event_name == 'schedule' && '["windows-latest", "macos-latest"]' || '["ubuntu-latest", "macos-latest"]')) }}
+        os: ${{ fromJSON(inputs.os || (github.event_name == 'schedule' && '["windows-latest", "macos-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]')) }}
         suite: [main]
         # The native builds get an Ubuntu job of their own, except nightly (each job runs everything)
         # and when the caller turns it off (the release workflow's Windows call).
@@ -177,7 +177,7 @@ jobs:
           # folder means only the first of those builds compiles the dependencies.
           MATCHBOX_FUSION_TARGET_DIR: ${{ runner.temp }}/fusion-target
           # ci: everything but the native builds; ci-fusion: the native builds; ci-all: both.
-          NEXTEST_PROFILE: ${{ github.event_name == 'schedule' && 'ci-all' || (matrix.suite == 'fusion' && 'ci-fusion' || 'ci') }}
+          NEXTEST_PROFILE: ${{ (github.event_name == 'schedule' || matrix.os == 'windows-latest') && 'ci-all' || (matrix.suite == 'fusion' && 'ci-fusion' || 'ci') }}
         # The root package has no doc tests, which nextest does not run.
         # bash on every OS: Windows defaults to PowerShell, where $NEXTEST_PROFILE is not the env variable.
         shell: bash
