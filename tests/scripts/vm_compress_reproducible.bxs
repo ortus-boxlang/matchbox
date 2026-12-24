@@ -1,0 +1,59 @@
+// compress() with modified (a MatchBox extension) gives the same bytes for the same files, whatever their order on disk and their times.
+
+/** Writes the same three files into a new folder, in the given order. */
+function makeTree( folder, names ) {
+	directoryCreate( folder & "/sub", true );
+	for ( var name in names ) {
+		fileWrite( folder & "/" & name, "content of " & name );
+	}
+}
+
+/** The SHA-256 of a file. */
+function digest( path ) {
+	return hash( fileReadBinary( path ), "SHA-256" );
+}
+
+root = createTempDirectory();
+makeTree( root & "/first/data", [ "b.txt", "a.txt", "sub/c.txt" ] );
+makeTree( root & "/second/data", [ "sub/c.txt", "a.txt", "b.txt" ] );
+fileSetLastModified( root & "/second/data/a.txt", "2001-02-03T04:05:06Z" );
+stamp = "2024-01-02T03:04:05Z";
+
+for ( format in [ "zip", "tgz", "tar" ] ) {
+	one = root & "/one." & format;
+	two = root & "/two." & format;
+	compress( format = format, source = root & "/first/data", destination = one, modified = stamp );
+	compress( format = format, source = root & "/second/data", destination = two, modified = stamp );
+	assert digest( one ) == digest( two ) : format & " archives of the same files are the same bytes";
+	out = root & "/out-" & format;
+	extract( format = format, source = one, destination = out );
+	assert fileRead( out & "/data/sub/c.txt" ) == "content of sub/c.txt" : format & " archive extracts";
+}
+
+compress( format = "zip", source = root & "/first/data", destination = root & "/other.zip", modified = "2024-01-02T03:04:07Z" );
+assert digest( root & "/other.zip" ) != digest( root & "/one.zip" ) : "another modified time gives other bytes";
+
+compress( format = "zip", source = root & "/first/data", destination = root & "/flat.zip", includeBaseFolder = false, modified = stamp );
+extract( format = "zip", source = root & "/flat.zip", destination = root & "/flat" );
+assert fileExists( root & "/flat/a.txt" ) : "includeBaseFolder=false leaves the folder name out";
+
+failed = false;
+try {
+	compress( format = "zip", source = root & "/first/data", destination = root & "/old.zip", modified = "1975-01-01T00:00:00Z" );
+} catch ( any e ) {
+	failed = findNoCase( "1980", e.message ) > 0;
+}
+assert failed : "a zip refuses a time before 1980";
+
+println( "compress reproducible: ok" );
+
+// extract( entryPaths ) takes only the listed entries and the entries inside listed folders.
+picked = root & "/picked";
+extract( format = "zip", source = root & "/one.zip", destination = picked, entryPaths = [ "data/sub" ] );
+assert fileExists( picked & "/data/sub/c.txt" ) : "entryPaths extracts the listed entries";
+assert !fileExists( picked & "/data/a.txt" ) : "entryPaths leaves the others out";
+listed = root & "/listed";
+extract( format = "zip", source = root & "/one.zip", destination = listed, entryPaths = "data/b.txt" );
+assert fileExists( listed & "/data/b.txt" ) && !fileExists( listed & "/data/a.txt" ) : "entryPaths takes one path";
+
+println( "extract entryPaths: ok" );
