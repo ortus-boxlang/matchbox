@@ -76,6 +76,16 @@ pub fn zip_extract(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
     Ok(BxValue::new_bool(true))
 }
 
+/// Implements `compress( format, source, destination, includeBaseFolder, overwrite, prefix, filter, recurse, compressionLevel, modified )`.
+///
+/// Entries are added in path order, so the same files always give the same entry order. The MatchBox extension at position 10,
+/// `modified` (a date, epoch milliseconds or an RFC 3339 string), makes the archive reproducible: every entry carries that time,
+/// files get mode 0644 (0755 when executable on Unix) and folders 0755, and tar entries get owner and group 0 with no names. The
+/// same files and the same `modified` then give the same bytes on every run.
+///
+/// # Errors
+/// Fails when the source is missing, the destination exists without `overwrite`, `modified` is not a date (or is before 1980 for
+/// a zip, which cannot store it), the format is unknown, or a file cannot be read or written.
 #[cfg(feature = "bif-zip")]
 pub fn zip_compress(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 3 {
@@ -90,6 +100,21 @@ pub fn zip_compress(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     let dest_str = vm.to_string(args[2]);
     let include_base_folder = args.get(3).map(|value| value.as_bool()).unwrap_or(true);
     let overwrite = args.get(4).map(|value| value.as_bool()).unwrap_or(false);
+    let modified = match args.get(9).filter(|value| !value.is_null()) {
+        Some(value) => {
+            let text = vm.to_string(*value);
+            if text.is_empty() {
+                None
+            } else {
+                Some(
+                    super::parse_datetime_input(&text, None, None)
+                        .map_err(|e| format!("compress() modified is not a date: {}", e))?
+                        .timestamp(),
+                )
+            }
+        }
+        None => None,
+    };
 
     let source_path = Path::new(&source_str);
     if !source_path.exists() {
@@ -116,57 +141,140 @@ pub fn zip_compress(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
                 .map_err(|e| format!("Failed to create archive: {}", e))?;
             return Ok(BxValue::new_ptr(vm.string_new(dest_str)));
         }
-        let bytes = build_tar_bytes(source_path, include_base_folder)?;
+        let bytes = build_tar_bytes(source_path, include_base_folder, modified)?;
         let compressed = compress_tar_bytes(bytes, &format)?;
         fs::write(dest_path, compressed).map_err(|e| format!("Failed to create archive: {}", e))?;
         return Ok(BxValue::new_ptr(vm.string_new(dest_str)));
     }
 
+    let entries = archive_entries(source_path, include_base_folder)?;
+    let modified = modified.map(zip_time).transpose()?;
     let file =
         fs::File::create(&dest_path).map_err(|e| format!("Failed to create zip file: {}", e))?;
     let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-
-    if source_path.is_file() {
-        let name = source_path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "file".to_string());
-        zip.start_file(name, options)
+    for entry in entries.iter().filter(|entry| !entry.directory) {
+        let mut options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        if let Some(time) = modified {
+            options = options
+                .last_modified_time(time)
+                .unix_permissions(entry_mode(entry));
+        }
+        zip.start_file(entry.name.as_str(), options)
             .map_err(|e| format!("Failed to start file in zip: {}", e))?;
-        let data =
-            fs::read(source_path).map_err(|e| format!("Failed to read source file: {}", e))?;
+        let data = fs::read(&entry.path).map_err(|e| format!("Failed to read file: {}", e))?;
         zip.write_all(&data)
             .map_err(|e| format!("Failed to write to zip: {}", e))?;
-    } else if source_path.is_dir() {
-        for entry in walkdir::WalkDir::new(source_path)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if path.is_file() {
-                let base = if include_base_folder {
-                    source_path.parent().unwrap_or(source_path)
-                } else {
-                    source_path
-                };
-                let rel = path
-                    .strip_prefix(base)
-                    .map_err(|e| format!("Path error: {}", e))?;
-                let name = rel.to_string_lossy().to_string();
-                zip.start_file(name, options)
-                    .map_err(|e| format!("Failed to start file in zip: {}", e))?;
-                let data = fs::read(path).map_err(|e| format!("Failed to read file: {}", e))?;
-                zip.write_all(&data)
-                    .map_err(|e| format!("Failed to write to zip: {}", e))?;
-            }
-        }
     }
 
     zip.finish()
         .map_err(|e| format!("Failed to finalize zip: {}", e))?;
     Ok(BxValue::new_ptr(vm.string_new(dest_str)))
+}
+
+/// One file or folder that `compress()` puts in an archive.
+#[cfg(feature = "bif-zip")]
+struct ArchiveEntry {
+    /// The entry's name in the archive, with `/` between folders.
+    name: String,
+    /// Where the entry is on disk.
+    path: std::path::PathBuf,
+    /// Whether the entry is a folder.
+    directory: bool,
+}
+
+/// The entries of an archive made from `source`, sorted by name.
+///
+/// A file source is one entry named after the file. A folder source gives every folder and file below it; with
+/// `include_base_folder` their names start with the folder's own name, and the folder itself is an entry too.
+///
+/// # Errors
+/// Fails when the source has no file name or a path cannot be made relative to the source.
+#[cfg(feature = "bif-zip")]
+fn archive_entries(source: &Path, include_base_folder: bool) -> Result<Vec<ArchiveEntry>, String> {
+    let mut entries = Vec::new();
+    if source.is_file() {
+        let name = source
+            .file_name()
+            .ok_or_else(|| "Archive source has no file name".to_string())?;
+        entries.push(ArchiveEntry {
+            name: name.to_string_lossy().to_string(),
+            path: source.to_path_buf(),
+            directory: false,
+        });
+        return Ok(entries);
+    }
+    let base = if include_base_folder {
+        source.parent().unwrap_or(source)
+    } else {
+        source
+    };
+    for entry in walkdir::WalkDir::new(source)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        let path = entry.path();
+        if path == source && !include_base_folder {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(base)
+            .map_err(|e| format!("Path error: {}", e))?;
+        let name = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        if name.is_empty() {
+            continue;
+        }
+        entries.push(ArchiveEntry {
+            name,
+            path: path.to_path_buf(),
+            directory: path.is_dir(),
+        });
+    }
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(entries)
+}
+
+/// The mode a reproducible archive gives an entry: 0755 for a folder or a file executable on Unix, otherwise 0644.
+#[cfg(feature = "bif-zip")]
+fn entry_mode(entry: &ArchiveEntry) -> u32 {
+    if entry.directory {
+        return 0o755;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fs::metadata(&entry.path)
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+        {
+            return 0o755;
+        }
+    }
+    0o644
+}
+
+/// The zip timestamp for `seconds` since the Unix epoch, in UTC.
+///
+/// # Errors
+/// Fails for a time a zip cannot store (before 1980 or after 2107).
+#[cfg(feature = "bif-zip")]
+fn zip_time(seconds: i64) -> Result<zip::DateTime, String> {
+    use chrono::{Datelike, Timelike};
+    let time = chrono::DateTime::from_timestamp(seconds, 0)
+        .ok_or_else(|| "compress() modified is out of range".to_string())?;
+    zip::DateTime::from_date_and_time(
+        time.year() as u16,
+        time.month() as u8,
+        time.day() as u8,
+        time.hour() as u8,
+        time.minute() as u8,
+        time.second() as u8,
+    )
+    .map_err(|_| "compress() modified must be between 1980 and 2107 for a zip".to_string())
 }
 
 #[cfg(feature = "bif-zip")]
@@ -198,47 +306,44 @@ fn archive_format_from_path(path: &str) -> String {
     }
 }
 
+/// The tar bytes of the entries of `source` (see [`archive_entries`]).
+///
+/// With `modified` (seconds since the Unix epoch) every entry carries that time, the mode from [`entry_mode`] and owner and group
+/// 0 with no names, so the same files give the same bytes; without it entries keep what the file system says.
+///
+/// # Errors
+/// Fails when an entry cannot be read or added.
 #[cfg(feature = "bif-zip")]
-fn build_tar_bytes(source: &Path, include_base_folder: bool) -> Result<Vec<u8>, String> {
+fn build_tar_bytes(
+    source: &Path,
+    include_base_folder: bool,
+    modified: Option<i64>,
+) -> Result<Vec<u8>, String> {
     let mut builder = tar::Builder::new(Vec::new());
-    if source.is_file() {
-        let name = source
-            .file_name()
-            .ok_or_else(|| "Archive source has no file name".to_string())?;
-        builder
-            .append_path_with_name(source, name)
-            .map_err(|e| format!("Failed to add archive entry: {}", e))?;
-    } else if source.is_dir() {
-        if include_base_folder {
-            let name = source
-                .file_name()
-                .ok_or_else(|| "Archive source has no directory name".to_string())?;
-            builder
-                .append_dir_all(name, source)
-                .map_err(|e| format!("Failed to add archive directory: {}", e))?;
-        } else {
-            for entry in walkdir::WalkDir::new(source)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
-                let path = entry.path();
-                if path == source {
-                    continue;
-                }
-                let name = path
-                    .strip_prefix(source)
-                    .map_err(|e| format!("Path error: {}", e))?;
-                if path.is_dir() {
-                    builder
-                        .append_dir(name, path)
-                        .map_err(|e| format!("Failed to add archive directory: {}", e))?;
-                } else if path.is_file() {
-                    builder
-                        .append_path_with_name(path, name)
-                        .map_err(|e| format!("Failed to add archive entry: {}", e))?;
+    for entry in archive_entries(source, include_base_folder)? {
+        match modified {
+            None if entry.directory => builder.append_dir(&entry.name, &entry.path),
+            None => builder.append_path_with_name(&entry.path, &entry.name),
+            Some(seconds) => {
+                let mut header = tar::Header::new_gnu();
+                header.set_mtime(seconds.max(0) as u64);
+                header.set_mode(entry_mode(&entry));
+                header.set_uid(0);
+                header.set_gid(0);
+                if entry.directory {
+                    header.set_entry_type(tar::EntryType::Directory);
+                    header.set_size(0);
+                    builder.append_data(&mut header, &entry.name, std::io::empty())
+                } else {
+                    let data =
+                        fs::read(&entry.path).map_err(|e| format!("Failed to read file: {}", e))?;
+                    header.set_entry_type(tar::EntryType::Regular);
+                    header.set_size(data.len() as u64);
+                    builder.append_data(&mut header, &entry.name, data.as_slice())
                 }
             }
         }
+        .map_err(|e| format!("Failed to add archive entry: {}", e))?;
     }
     builder
         .into_inner()

@@ -612,7 +612,7 @@ pub fn register_all() -> BifMap {
     #[cfg(feature = "bif-zip")]
     {
         bifs.insert("extract".to_string(), NativeBif { func: zip::zip_extract, params: params!["format", "source", "destination", "overwrite" = Bool(false), "recurse" = Bool(true), "filter", "entrypaths"] });
-        bifs.insert("compress".to_string(), NativeBif { func: zip::zip_compress, params: params!["format", "source", "destination", "includebasefolder" = Bool(true), "overwrite" = Bool(false), "prefix", "filter", "recurse" = Bool(true), "compressionlevel" = Int(6)] });
+        bifs.insert("compress".to_string(), NativeBif { func: zip::zip_compress, params: params!["format", "source", "destination", "includebasefolder" = Bool(true), "overwrite" = Bool(false), "prefix", "filter", "recurse" = Bool(true), "compressionlevel" = Int(6), "modified"] });
         bifs.insert("iszipfile".to_string(), NativeBif { func: zip::zip_is_zip_file, params: params!["path"] });
     }
 

@@ -324,6 +324,8 @@ script_test!(vm_io_bifs, "vm_io_bifs.bxs");
 ))]
 script_test!(vm_system_execute, "vm_system_execute.bxs");
 script_test!(vm_file_read_binary, "vm_file_read_binary.bxs");
+#[cfg(feature = "bif-zip")]
+script_test!(vm_compress_reproducible, "vm_compress_reproducible.bxs");
 #[cfg(unix)]
 script_test!(vm_system_execute_groups, "vm_system_execute_groups.bxs");
 script_test!(vm_list_query_extra, "vm_list_query_extra.bxs");
