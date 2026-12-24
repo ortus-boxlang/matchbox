@@ -32,6 +32,7 @@ pub fn zip_extract(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
         return Ok(BxValue::new_bool(true));
     }
 
+    let entry_paths = entry_paths_arg(vm, args.get(6).copied());
     let file =
         fs::File::open(&zip_file_str).map_err(|e| format!("Failed to open zip file: {}", e))?;
     let mut archive =
@@ -41,6 +42,11 @@ pub fn zip_extract(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
         let mut file = archive
             .by_index(i)
             .map_err(|e| format!("Failed to read file from zip: {}", e))?;
+        if !entry_paths.is_empty()
+            && !entry_paths.iter().any(|path| entry_matches(file.name(), path))
+        {
+            continue;
+        }
         let outpath = match file.enclosed_name() {
             Some(path) => Path::new(&dest_dir_str).join(path),
             None => continue,
@@ -74,6 +80,39 @@ pub fn zip_extract(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
     }
 
     Ok(BxValue::new_bool(true))
+}
+
+/// The `entryPaths` of `extract()`: one path or an array of paths, as in BoxLang. None (or null) extracts every entry.
+#[cfg(feature = "bif-zip")]
+fn entry_paths_arg(vm: &mut dyn BxVM, value: Option<BxValue>) -> Vec<String> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Vec::new();
+    };
+    let items: Vec<String> = match value.as_gc_id() {
+        Some(id) if vm.is_array_value(value) => (0..vm.array_len(id))
+            .map(|index| {
+                let item = vm.array_get(id, index);
+                vm.to_string(item)
+            })
+            .collect(),
+        _ => vec![vm.to_string(value)],
+    };
+    items
+        .into_iter()
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// Whether the zip entry `name` is `path` or lies inside the folder `path`.
+///
+/// # Examples
+/// `entry_matches( "data/sub/c.txt", "data/sub" )` and `entry_matches( "data/a.txt", "data/a.txt" )` are true;
+/// `entry_matches( "data/subway.txt", "data/sub" )` is false.
+#[cfg(feature = "bif-zip")]
+fn entry_matches(name: &str, path: &str) -> bool {
+    let folder = path.trim_end_matches('/');
+    name == path || name.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Implements `compress( format, source, destination, includeBaseFolder, overwrite, prefix, filter, recurse, compressionLevel, modified )`.

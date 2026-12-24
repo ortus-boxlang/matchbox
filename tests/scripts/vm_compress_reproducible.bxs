@@ -46,3 +46,14 @@ try {
 assert failed : "a zip refuses a time before 1980";
 
 println( "compress reproducible: ok" );
+
+// extract( entryPaths ) takes only the listed entries and the entries inside listed folders.
+picked = root & "/picked";
+extract( format = "zip", source = root & "/one.zip", destination = picked, entryPaths = [ "data/sub" ] );
+assert fileExists( picked & "/data/sub/c.txt" ) : "entryPaths extracts the listed entries";
+assert !fileExists( picked & "/data/a.txt" ) : "entryPaths leaves the others out";
+listed = root & "/listed";
+extract( format = "zip", source = root & "/one.zip", destination = listed, entryPaths = "data/b.txt" );
+assert fileExists( listed & "/data/b.txt" ) && !fileExists( listed & "/data/a.txt" ) : "entryPaths takes one path";
+
+println( "extract entryPaths: ok" );
