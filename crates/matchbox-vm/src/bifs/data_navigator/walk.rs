@@ -1,11 +1,11 @@
 //! Evaluates parsed path [`Segment`]s against BoxLang values, the way BoxLang's `DataNavigator` does.
 //!
 //! [`get`] follows one value and gives up at a wildcard, slice or filter. [`query`] fans out at every segment and
-//! collects all matches. Filter comparisons copy Java's `Objects.equals` and BoxLang's casters, so `!=` against a
-//! number is always true, as it is on the JVM.
+//! collects all matches. Filter comparisons copy BoxLang: `==` is Java's `Objects.equals` or a comparison of zero, and
+//! `!=` is its opposite.
 
 use super::cast;
-use super::path::{Filter, FilterOp, FilterValue, Segment};
+use super::path::{Condition, Filter, FilterOp, FilterValue, Segment};
 use crate::types::{BxVM, BxValue};
 use std::cmp::Ordering;
 
@@ -142,23 +142,58 @@ pub(super) fn query(vm: &mut dyn BxVM, start: BxValue, segments: &[Segment]) -> 
     Ok(working)
 }
 
-/// Whether a struct passes a filter. A missing key never passes, except that `Exists` only asks for the key.
+/// Whether a struct passes a filter: every condition of at least one `||` group passes.
+///
+/// # Errors
+///
+/// Fails when a comparison has to read a struct or an array as text.
+fn matches(vm: &mut dyn BxVM, id: usize, filter: &Filter) -> Result<bool, String> {
+    for all_of in &filter.any_of {
+        let mut passes = true;
+        for condition in all_of {
+            if !condition_passes(vm, id, condition)? {
+                passes = false;
+                break;
+            }
+        }
+        if passes {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a struct passes one condition. A missing key never passes a comparison; `Exists` asks only whether the key
+/// is there (or not, when negated).
 ///
 /// # Errors
 ///
 /// Fails when the comparison has to read a struct or an array as text.
-fn matches(vm: &mut dyn BxVM, id: usize, filter: &Filter) -> Result<bool, String> {
-    let Some(actual) = struct_entry(vm, id, &filter.key) else { return Ok(false) };
-    let expected = &filter.value;
-    Ok(match filter.op {
-        FilterOp::Exists => true,
-        FilterOp::Eq => java_equals(vm, actual, expected) || compare(vm, actual, expected)? == Ordering::Equal,
-        FilterOp::Ne => !java_equals(vm, actual, expected),
+fn condition_passes(vm: &mut dyn BxVM, id: usize, condition: &Condition) -> Result<bool, String> {
+    let entry = struct_entry(vm, id, &condition.key);
+    if condition.op == FilterOp::Exists {
+        return Ok(entry.is_some() != condition.negated);
+    }
+    let Some(actual) = entry else { return Ok(false) };
+    let expected = &condition.value;
+    Ok(match condition.op {
+        FilterOp::Exists => unreachable!("handled above"),
+        FilterOp::Eq => is_equal(vm, actual, expected)?,
+        FilterOp::Ne => !is_equal(vm, actual, expected)?,
         FilterOp::Gt => compare(vm, actual, expected)? == Ordering::Greater,
         FilterOp::Ge => compare(vm, actual, expected)? != Ordering::Less,
         FilterOp::Lt => compare(vm, actual, expected)? == Ordering::Less,
         FilterOp::Le => compare(vm, actual, expected)? != Ordering::Greater,
     })
+}
+
+/// BoxLang's filter equality: Java's `Objects.equals`, or values that compare equal.
+///
+/// # Errors
+///
+/// Fails when the comparison has to read a struct or an array as text.
+fn is_equal(vm: &mut dyn BxVM, actual: BxValue, expected: &FilterValue) -> Result<bool, String> {
+    Ok(java_equals(vm, actual, expected) || compare(vm, actual, expected)? == Ordering::Equal)
 }
 
 /// Java's `Objects.equals( actual, expected )`. A filter number is a `Double`, which never equals the `Integer` or

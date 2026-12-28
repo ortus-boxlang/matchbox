@@ -1,9 +1,9 @@
 //! `dataNavigate( data )` and the navigator it returns, a port of BoxLang's `DataNavigator.Navigator`.
 //!
 //! The navigator walks a struct (given directly, or parsed from a JSON string or JSON file) with plain keys, nested
-//! keys and path expressions. It copies what BoxLang's code does, which differs from the BoxLang docs in places:
-//! `from()` changes the navigator and always starts at the root, two arguments to `get()` are two nested keys (never a
-//! key and a default), and only `query()` and `has()` fan out at wildcards, slices and filters.
+//! keys and path expressions, as BoxLang's code does (BL-2879 and later): `from()` returns a new navigator scoped from
+//! the current one, two arguments to `get()` are two nested keys (never a key and a default; use `getOrDefault()`), and
+//! only `query()` and `has()` fan out at wildcards, slices and filters.
 //!
 //! [`path`] parses path expressions, [`walk`] evaluates them, and [`cast`] does the typed getters' conversions.
 
@@ -36,9 +36,15 @@ pub fn data_navigate(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         let path = std::path::Path::new(&text);
         if !text.is_empty() && path.exists() {
             let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-            parse_json(vm, &json)?
+            parse_json(vm, &json).map_err(|error| match error {
+                JsonError::NotObject(kind) => format!("The JSON data in [{}] must be a Map and it's a [{kind}]", java_path_text(&text)),
+                JsonError::Invalid(message) => message,
+            })?
         } else {
-            parse_json(vm, &text)?
+            parse_json(vm, &text).map_err(|error| match error {
+                JsonError::NotObject(kind) => format!("The JSON data must be a Map and it's a [{kind}]"),
+                JsonError::Invalid(message) => message,
+            })?
         }
     } else {
         return Err("The data is not a valid type for navigation. \nIt must be a Map, a Struct, a JSON string, or file path to a JSON file, etc.".to_string());
@@ -47,25 +53,34 @@ pub fn data_navigate(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
     Ok(BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(navigator)))))
 }
 
+/// Why JSON text could not become a navigator's struct.
+#[derive(Debug)]
+enum JsonError {
+    /// The text is not JSON; holds BoxLang's message.
+    Invalid(String),
+    /// The JSON is not an object; holds the Java type name BoxLang reports for it.
+    NotObject(&'static str),
+}
+
 /// Parses JSON text into a struct.
 ///
 /// # Errors
 ///
-/// Fails with `Failed to parse JSON {text}` for text that is not JSON, and with BoxLang's message naming the Java type
-/// for JSON that is not an object.
-fn parse_json(vm: &mut dyn BxVM, text: &str) -> Result<BxValue, String> {
-    let json: serde_json::Value =
-        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| format!("Failed to parse JSON {text}"))?;
+/// Fails with `Failed to parse JSON {text}` for text that is not JSON, and with the Java type name BoxLang reports for
+/// JSON that is not an object.
+fn parse_json(vm: &mut dyn BxVM, text: &str) -> Result<BxValue, JsonError> {
+    let json: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|_| JsonError::Invalid(format!("Failed to parse JSON {text}")))?;
     let kind = match &json {
         serde_json::Value::Object(_) => return Ok(super::json::json_to_bx(vm, json)),
         serde_json::Value::Array(_) => "java.util.ArrayList",
         serde_json::Value::String(_) => "String",
         serde_json::Value::Bool(_) => "Boolean",
-        serde_json::Value::Number(number) if number.is_i64() => "Integer",
-        serde_json::Value::Number(_) => "java.math.BigDecimal",
+        serde_json::Value::Number(number) if number.is_i64() => "Number<Integer>",
+        serde_json::Value::Number(_) => "Number<java.math.BigDecimal>",
         serde_json::Value::Null => "null",
     };
-    Err(format!("The JSON data must be a Map and it's a [{kind}]"))
+    Err(JsonError::NotObject(kind))
 }
 
 /// The navigator `dataNavigate()` returns.
@@ -73,8 +88,8 @@ fn parse_json(vm: &mut dyn BxVM, text: &str) -> Result<BxValue, String> {
 struct NavigatorObject {
     /// The struct the navigator was made from.
     root: BxValue,
-    /// The struct the last `from()` reached, which `get()`, `has()` and the rest start from; `None` before any
-    /// `from()`.
+    /// The struct `from()` scoped this navigator to, which `get()`, `has()` and the rest start from; `None` for the
+    /// navigator `dataNavigate()` returns.
     segment: Option<BxValue>,
 }
 
@@ -89,8 +104,8 @@ impl NavigatorObject {
         walk::struct_id(vm, self.current()).expect("a navigator always holds a struct")
     }
 
-    /// `get( keys... )`: one path expression, or keys walked one struct at a time. A key whose value is not a struct
-    /// leaves the walk where it was, as in BoxLang.
+    /// `get( keys... )`: one path expression, or keys walked one struct at a time. A key before the last one whose
+    /// value is not a struct gives null.
     ///
     /// # Errors
     ///
@@ -103,17 +118,20 @@ impl NavigatorObject {
         }
         let mut struct_id = self.current_id(vm);
         let mut last = BxValue::new_null();
-        for key in keys {
+        for (index, key) in keys.iter().enumerate() {
             let Some(value) = walk::struct_entry(vm, struct_id, key) else { return Ok(BxValue::new_null()) };
             last = value;
-            if let Some(id) = walk::struct_id(vm, value) {
-                struct_id = id;
+            match walk::struct_id(vm, value) {
+                Some(id) => struct_id = id,
+                None if index + 1 < keys.len() => return Ok(BxValue::new_null()),
+                None => {}
             }
         }
         Ok(last)
     }
 
-    /// `has( keys... )`: whether a path expression matches anything, or whether every key exists along the walk.
+    /// `has( keys... )`: whether a path expression matches anything, or whether every key exists along the walk. A key
+    /// before the last one whose value is not a struct gives false.
     ///
     /// # Errors
     ///
@@ -125,40 +143,47 @@ impl NavigatorObject {
             return Ok(!walk::query(vm, self.current(), &path::parse(key)?)?.is_empty());
         }
         let mut struct_id = self.current_id(vm);
-        for key in keys {
+        for (index, key) in keys.iter().enumerate() {
             let Some(value) = walk::struct_entry(vm, struct_id, key) else { return Ok(false) };
-            if let Some(id) = walk::struct_id(vm, value) {
-                struct_id = id;
+            match walk::struct_id(vm, value) {
+                Some(id) => struct_id = id,
+                None if index + 1 < keys.len() => return Ok(false),
+                None => {}
             }
         }
         Ok(true)
     }
 
-    /// `from( keys... )`: moves the navigator to the struct under the keys, starting at the root. A missing key moves
-    /// it to a new empty struct.
+    /// `from( keys... )`: a new navigator scoped to the struct under one path expression or the keys, starting at this
+    /// navigator's struct. A missing or null segment gives a navigator over a new empty struct. This navigator is
+    /// unchanged.
     ///
     /// # Errors
     ///
-    /// Fails when a key holds something that is not a struct. The keys before it have already moved the navigator.
-    fn from(&mut self, vm: &mut dyn BxVM, keys: &[String]) -> Result<(), String> {
-        let mut struct_id = walk::struct_id(vm, self.root).expect("a navigator always holds a struct");
-        for key in keys {
-            let value = walk::struct_entry(vm, struct_id, key).unwrap_or_else(|| BxValue::new_ptr(vm.struct_new()));
-            let Some(id) = walk::struct_id(vm, value) else {
-                return Err(format!("The requested segment is not a Struct, but a [{}]", object_name(vm, value)));
-            };
-            self.segment = Some(value);
-            struct_id = id;
-        }
-        Ok(())
+    /// Fails when a path expression does not parse, or the segment is not a struct.
+    fn from(&self, vm: &mut dyn BxVM, keys: &[String]) -> Result<NavigatorObject, String> {
+        let segment = if let [key] = keys
+            && path::is_path_expression(key)
+        {
+            let target = walk::get(vm, self.current(), &path::parse(key)?);
+            to_segment(vm, target)?
+        } else {
+            let mut segment = self.current();
+            for key in keys {
+                let struct_id = walk::struct_id(vm, segment).expect("a segment is always a struct");
+                let target = walk::struct_entry(vm, struct_id, key).unwrap_or_else(BxValue::new_null);
+                segment = to_segment(vm, target)?;
+            }
+            segment
+        };
+        Ok(NavigatorObject { root: self.root, segment: Some(segment) })
     }
 
     /// `getOrThrow( keys... )`.
     ///
     /// # Errors
     ///
-    /// Fails when the value is missing or null, listing the root's keys. BoxLang prints the Java array of keys here;
-    /// MatchBox prints the keys joined with `.`.
+    /// Fails when the value is missing or null, naming the keys joined with `.` and listing the root's keys.
     fn get_or_throw(&self, vm: &dyn BxVM, keys: &[String]) -> Result<BxValue, String> {
         let value = self.get(vm, keys)?;
         if !value.is_null() {
@@ -168,6 +193,21 @@ impl NavigatorObject {
         let top = vm.struct_key_array(root_id).join(", ");
         Err(format!("The key [{}] does not exist in the json contents. Top level keys are: [{top}]", keys.join(".")))
     }
+}
+
+/// A value `from()` reached as a navigable struct: null becomes a new empty struct.
+///
+/// # Errors
+///
+/// Fails with BoxLang's message when the value is not a struct.
+fn to_segment(vm: &mut dyn BxVM, target: BxValue) -> Result<BxValue, String> {
+    if target.is_null() {
+        return Ok(BxValue::new_ptr(vm.struct_new()));
+    }
+    if walk::struct_id(vm, target).is_none() {
+        return Err(format!("The requested segment is not a Struct, but a [{}]", object_name(vm, target)));
+    }
+    Ok(target)
 }
 
 /// The method arguments as keys: one array is its elements, anything else is each argument as text.
@@ -216,14 +256,38 @@ fn object_name(vm: &dyn BxVM, value: BxValue) -> &'static str {
     } else if value.is_bool() {
         "Boolean"
     } else if value.is_int() || (value.is_number() && value.as_number().fract() == 0.0) {
-        "Integer"
+        "Number<Integer>"
     } else if value.is_number() {
-        "java.math.BigDecimal"
+        "Number<java.math.BigDecimal>"
     } else if vm.datetime_instant(value).is_some() {
         "DateTime"
     } else {
         "String"
     }
+}
+
+/// A file path as Java's `Path` prints it: repeated separators collapse and a trailing one is dropped.
+///
+/// # Examples
+///
+/// ```
+/// use matchbox_vm::bifs::data_navigator::java_path_text;
+/// assert_eq!(java_path_text("/tmp//x.json"), "/tmp/x.json");
+/// assert_eq!(java_path_text("dir/"), "dir");
+/// assert_eq!(java_path_text("/"), "/");
+/// ```
+pub fn java_path_text(path: &str) -> String {
+    let mut text = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c == '/' && text.ends_with('/') {
+            continue;
+        }
+        text.push(c);
+    }
+    if text.len() > 1 && text.ends_with('/') {
+        text.pop();
+    }
+    text
 }
 
 /// Calls a BoxLang function value with arguments.
@@ -236,8 +300,8 @@ fn call(vm: &mut dyn BxVM, function: BxValue, args: Vec<BxValue>) -> Result<BxVa
     vm.call_function_by_value(&function, args, chunk)
 }
 
-/// `ifPresent( key, consumer )` and `ifPresentOrElse( key, consumer, orElse )`: runs `consumer` with `get( key )` when
-/// `key` exists in the current struct, otherwise `orElse`. Returns the navigator.
+/// `ifPresent( key, consumer )` and `ifPresentOrElse( key, consumer, orElse )`: runs `consumer` with the value of the
+/// exact `key` when it exists in the current struct, otherwise `orElse`. Returns the navigator.
 ///
 /// These run as delegated callbacks, which hold no borrow of the navigator, so the functions may call the navigator.
 ///
@@ -249,7 +313,7 @@ fn if_present(vm: &mut dyn BxVM, method: &str, args: &[BxValue]) -> Result<BxVal
     let id = receiver.as_gc_id().ok_or("The receiver is not a navigator")?;
     let present = vm.native_object_call_method(id, "hasByKey", &[*key])?;
     if present.as_bool() {
-        let value = vm.native_object_call_method(id, "get", &[*key])?;
+        let value = vm.native_object_call_method(id, "getByKey", &[*key])?;
         call(vm, *consumer, vec![value])?;
     } else if let Some(or_else) = rest.first() {
         call(vm, *or_else, Vec::new())?;
@@ -283,7 +347,7 @@ impl BxNativeObject for NavigatorObject {
     ///
     /// Fails with BoxLang's messages for a bad path, a missing value in `getOrThrow`, a `from()` onto something that
     /// is not a struct, a failed typed conversion, arguments no overload fits, and an unknown method.
-    fn call_method(&mut self, vm: &mut dyn BxVM, id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
+    fn call_method(&mut self, vm: &mut dyn BxVM, _id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String> {
         let method = name.to_ascii_lowercase();
         if let Some(target) = cast::Target::of_method(&method) {
             let keys = keys_of(vm, name, args)?;
@@ -303,8 +367,8 @@ impl BxNativeObject for NavigatorObject {
             }
             "from" => {
                 let keys = keys_of(vm, name, args)?;
-                self.from(vm, &keys)?;
-                Ok(BxValue::new_ptr(id))
+                let scoped = self.from(vm, &keys)?;
+                Ok(BxValue::new_ptr(vm.native_object_new(Rc::new(RefCell::new(scoped)))))
             }
             "get" => {
                 let keys = keys_of(vm, name, args)?;

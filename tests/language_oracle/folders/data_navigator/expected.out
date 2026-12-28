@@ -2,8 +2,14 @@ struct input = 1
 json array input ! The JSON data must be a Map and it's a [java.util.ArrayList]
 number input ! The data is not a valid type for navigation. 
 It must be a Map, a Struct, a JSON string, or file path to a JSON file, etc.
+json whole number input ! The JSON data must be a Map and it's a [Number<Integer>]
+json decimal input ! The JSON data must be a Map and it's a [Number<java.math.BigDecimal>]
+json string input ! The JSON data must be a Map and it's a [String]
+json boolean input ! The JSON data must be a Map and it's a [Boolean]
+json null input ! The JSON data must be a Map and it's a [null]
 bad json ! Failed to parse JSON not json
 file input = from file
+file not an object = The JSON data in [/tmp/matchbox-data-navigator-oracle.json] must be a Map and it's a [java.util.ArrayList]
 struct is not copied = 2
 isEmpty = false
 isPresent = true
@@ -21,7 +27,8 @@ get filter = null
 get spaces = 9
 get varargs = 9
 get two args are keys = null
-get varargs through a string = 3
+get varargs through a string = null
+has varargs through a string = false
 get array of keys = 9
 get array and default ! Error getting method [get] for class [ortus.boxlang.runtime.util.DataNavigator$Navigator]
 get null value = null
@@ -49,10 +56,14 @@ has filter none = false
 hasByKey = true
 hasByKey dotted = true
 from = 9
-from changes the navigator = null
+from leaves the navigator = x
 from varargs = 9
-from twice starts at the root = true
-from path is a literal key = true
+from chains = 9
+from path = 9
+from recursive path = 9
+from missing path = true
+from null = true
+from path to a string ! The requested segment is not a Struct, but a [Number<Integer>]
 from missing = true
 from missing is present = false
 from a string ! The requested segment is not a Struct, but a [String]
@@ -69,15 +80,20 @@ query single = [q]
 query filter eq = [p, r]
 query filter text = [1]
 query filter text ne = [p, r]
-query filter number ne = [p, q, r]
+query filter number ne = [q, r]
 query filter gt = [p, r]
 query filter ge = [p, r]
 query filter lt = [q]
 query filter le = [q, r]
 query filter exists = [p]
 query filter text order = [q, r]
-query filter and = []
-query filter not = []
+query filter and = [p]
+query filter or = [q, r]
+query filter precedence = [q, r]
+query filter not exists = [q, r]
+query filter not and = [r]
+query filter quoted operators = [q]
+query filter missing key ne = []
 query null kept = [null]
 query recursive = [1, 2, 3, 4]
 get recursive first = 1
@@ -121,3 +137,5 @@ consumer ran with 3
 callback reads the navigator: 3
 ifPresent returns the navigator = x
 ifPresent dotted key is literal = false
+ifPresent exact key gets literal
+ifPresentOrElse exact key gets literal

@@ -1,5 +1,5 @@
 // Data navigator behavior that the BoxLang oracle case (tests/language_oracle/folders/data_navigator) cannot record:
-// MatchBox's own getOrThrow message, key order, re-entrant callbacks and errors for calls no BoxLang overload takes.
+// key order, re-entrant callbacks, the getOrThrow message with several keys and errors for calls no BoxLang overload takes.
 
 function expectError( label, fn, needle ) {
 	try {
@@ -15,7 +15,7 @@ function expectError( label, fn, needle ) {
 
 nav = dataNavigate( '{"zeta":{"b":1},"alpha":"x","mid":[1,2]}' )
 
-// getOrThrow names the key joined with dots (BoxLang prints a Java array) and lists the root keys in order.
+// getOrThrow names the key joined with dots and lists the root keys in insertion order (BoxLang uses hash order).
 expectError( "getOrThrow one key", () => nav.getOrThrow( "nope" ), "The key [nope] does not exist in the json contents. Top level keys are: [zeta, alpha, mid]" )
 expectError( "getOrThrow varargs", () => nav.getOrThrow( "zeta", "nope" ), "The key [zeta.nope] does not exist" )
 
@@ -42,20 +42,20 @@ expectError( "getOrDefault array key", () => nav.getOrDefault( [ "alpha" ], 1 ),
 expectError( "get struct key", () => nav.get( { a: 1 } ), "Error getting method [get]" )
 expectError( "unknown method", () => nav.nope(), "Method nope not found" )
 
-// The JSON top-level type names.
-expectError( "json string", () => dataNavigate( '"text"' ), "it's a [String]" )
-expectError( "json number", () => dataNavigate( "1" ), "it's a [Integer]" )
-expectError( "json null", () => dataNavigate( "null" ), "it's a [null]" )
-
 // A byte order mark is ignored.
 if ( dataNavigate( chr( 65279 ) & '{"k":1}' ).get( "k" ) != 1 ) { throw "byte order mark" }
 
-// Navigators are independent: from() on one does not move another over the same struct.
+// from() returns a new navigator and leaves the one it was called on where it was.
 data = { a: { b: 1 }, c: 2 }
 first = dataNavigate( data )
-second = dataNavigate( data )
-first.from( "a" )
-if ( second.get( "c" ) != 2 ) { throw "navigators share a segment" }
-if ( first.get( "b" ) != 1 ) { throw "from() moved the navigator" }
+scoped = first.from( "a" )
+if ( scoped.get( "b" ) != 1 ) { throw "from() scoped navigator" }
+if ( first.get( "c" ) != 2 ) { throw "from() moved the original navigator" }
+if ( !isNull( first.get( "b" ) ) ) { throw "the original navigator is still at the root" }
+
+// A callback may scope the navigator that runs it.
+first.ifPresent( "a", ( value ) => {
+	if ( first.from( "a" ).get( "b" ) != 1 ) { throw "from() inside a callback" }
+} )
 
 println( "vm_data_navigator OK" )

@@ -1,8 +1,8 @@
 //! Parses the path expressions a data navigator accepts, such as `boxlang.settings.hello`, `items[1]`, `..key`,
 //! `list[*]`, `list[1:3]` and `items[?(@.active == true)]`, into [`Segment`]s.
 //!
-//! The rules copy BoxLang's `DataNavigator.parsePath`, including what it does not support: a filter holds one
-//! condition, and the first `]` closes a bracket. [`super::walk`] evaluates the segments against data.
+//! The rules copy BoxLang's `DataNavigator.parsePath`: a filter joins conditions with `&&` and `||` (`&&` binds
+//! tighter, no parentheses), and the first `]` closes a bracket. [`super::walk`] evaluates the segments against data.
 
 /// One step of a parsed path.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,19 +22,30 @@ pub enum Segment {
         /// The last index, or `None` for the end of the array.
         end: Option<i32>,
     },
-    /// The array elements that are structs and pass the filter: `[?(@.key op value)]`.
+    /// The array elements that are structs and pass the filter: `[?(@.key op value && ...)]`.
     Filter(Filter),
 }
 
-/// A filter condition: `@.key op value`, or `@.key` alone to test that the key exists.
+/// A filter: groups of conditions joined by `||`, each group's conditions joined by `&&`. An element passes when every
+/// condition of at least one group passes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Filter {
+    /// The groups joined by `||`; each holds the conditions joined by `&&`.
+    pub any_of: Vec<Vec<Condition>>,
+}
+
+/// One filter condition: `@.key op value`, `@.key` alone to test that the key exists, or `!@.key` to test that it
+/// does not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Condition {
     /// The key of the element to test, without the `@.` prefix.
     pub key: String,
     /// The comparison.
     pub op: FilterOp,
     /// The value on the right of the operator; [`FilterValue::Null`] for [`FilterOp::Exists`].
     pub value: FilterValue,
+    /// Whether an [`FilterOp::Exists`] condition is negated (`!@.key`).
+    pub negated: bool,
 }
 
 /// The comparison a [`Filter`] makes.
@@ -161,25 +172,71 @@ fn bracket(inner: &str) -> Result<Segment, String> {
     }
 }
 
-/// Parses `?( ... )` into a [`Filter`]. Operators are tried longest first, and only an operator after the first
-/// character counts, as in BoxLang.
+/// Parses `?( ... )` into a [`Filter`]: conditions split on `||`, then on `&&`, ignoring separators inside quotes.
 ///
 /// # Errors
 ///
 /// Fails when the text is too short to hold `?(` and `)`.
 fn filter(inner: &str) -> Result<Filter, String> {
     let expr = inner.get(2..inner.len().saturating_sub(1)).filter(|_| inner.len() >= 3).ok_or_else(|| format!("Invalid filter expression: [{inner}]"))?.trim();
+    let any_of = split_outside_quotes(expr, "||")
+        .into_iter()
+        .map(|alternative| split_outside_quotes(alternative, "&&").into_iter().map(|part| condition(part.trim())).collect())
+        .collect();
+    Ok(Filter { any_of })
+}
+
+/// Parses one condition: `!@.key`, `@.key op value`, or a bare `@.key`. Operators are tried longest first, only
+/// outside quotes, and only after the first character, as in BoxLang.
+fn condition(expr: &str) -> Condition {
     let strip = |key: &str| key.strip_prefix("@.").unwrap_or(key).to_string();
+    if let Some(rest) = expr.strip_prefix('!') {
+        return Condition { key: strip(rest.trim()), op: FilterOp::Exists, value: FilterValue::Null, negated: true };
+    }
     const OPS: [(&str, FilterOp); 6] =
         [("==", FilterOp::Eq), ("!=", FilterOp::Ne), (">=", FilterOp::Ge), ("<=", FilterOp::Le), (">", FilterOp::Gt), ("<", FilterOp::Lt)];
     for (symbol, op) in OPS {
-        if let Some(index) = expr.find(symbol).filter(|index| *index > 0) {
+        if let Some(index) = index_outside_quotes(expr, symbol, 0).filter(|index| *index > 0) {
             let key = strip(expr[..index].trim());
             let value = filter_value(expr[index + symbol.len()..].trim());
-            return Ok(Filter { key, op, value });
+            return Condition { key, op, value, negated: false };
         }
     }
-    Ok(Filter { key: strip(expr), op: FilterOp::Exists, value: FilterValue::Null })
+    Condition { key: strip(expr), op: FilterOp::Exists, value: FilterValue::Null, negated: false }
+}
+
+/// The byte index of the first `token` at or after `from` that is not inside single or double quotes, or `None`.
+fn index_outside_quotes(text: &str, token: &str, from: usize) -> Option<usize> {
+    let mut quote = None;
+    for (index, c) in text.char_indices().filter(|(index, _)| *index >= from) {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if text[index..].starts_with(token) => return Some(index),
+            None => {}
+        }
+    }
+    None
+}
+
+/// Splits `text` on `token` where it is not inside quotes. The parts are not trimmed.
+///
+/// # Examples
+///
+/// ```
+/// use matchbox_vm::bifs::data_navigator::path::split_outside_quotes;
+/// assert_eq!(split_outside_quotes("a && 'b && c' && d", "&&"), vec!["a ", " 'b && c' ", " d"]);
+/// ```
+pub fn split_outside_quotes<'a>(text: &'a str, token: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while let Some(index) = index_outside_quotes(text, token, start) {
+        parts.push(&text[start..index]);
+        start = index + token.len();
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 /// Reads a filter literal: a quoted string, `true`, `false`, `null` or a number, and otherwise the text as it is.
@@ -254,15 +311,41 @@ mod tests {
         assert_eq!(parse("a[:2]").unwrap(), vec![key("a"), Segment::Slice { start: None, end: Some(2) }]);
     }
 
+    /// Shorthand for a filter condition.
+    fn cond(key: &str, op: FilterOp, value: FilterValue) -> Condition {
+        Condition { key: key.to_string(), op, value, negated: false }
+    }
+
     #[test]
     fn parses_filters_like_boxlang() {
         let parsed = parse("items[?(@.pr >= 3)]").unwrap();
-        assert_eq!(parsed[1], Segment::Filter(Filter { key: "pr".into(), op: FilterOp::Ge, value: FilterValue::Number(3.0) }));
+        assert_eq!(parsed[1], Segment::Filter(Filter { any_of: vec![vec![cond("pr", FilterOp::Ge, FilterValue::Number(3.0))]] }));
         let parsed = parse("items[?(@.tags)]").unwrap();
-        assert_eq!(parsed[1], Segment::Filter(Filter { key: "tags".into(), op: FilterOp::Exists, value: FilterValue::Null }));
-        // A second condition is not understood: the rest is read as the value.
-        let parsed = parse("items[?(@.a == true && @.b > 2)]").unwrap();
-        assert_eq!(parsed[1], Segment::Filter(Filter { key: "a".into(), op: FilterOp::Eq, value: FilterValue::Text("true && @.b > 2".into()) }));
+        assert_eq!(parsed[1], Segment::Filter(Filter { any_of: vec![vec![cond("tags", FilterOp::Exists, FilterValue::Null)]] }));
+    }
+
+    #[test]
+    fn parses_and_or_and_negation() {
+        let parsed = parse("items[?(@.a == true && @.b > 2 || !@.c)]").unwrap();
+        let expected = Filter {
+            any_of: vec![
+                vec![cond("a", FilterOp::Eq, FilterValue::Bool(true)), cond("b", FilterOp::Gt, FilterValue::Number(2.0))],
+                vec![Condition { key: "c".into(), op: FilterOp::Exists, value: FilterValue::Null, negated: true }],
+            ],
+        };
+        assert_eq!(parsed[1], Segment::Filter(expected));
+    }
+
+    #[test]
+    fn ignores_operators_inside_quotes() {
+        let parsed = parse("items[?(@.n != 'a==b' || @.t == \"x&&y\")]").unwrap();
+        let expected = Filter {
+            any_of: vec![
+                vec![cond("n", FilterOp::Ne, FilterValue::Text("a==b".into()))],
+                vec![cond("t", FilterOp::Eq, FilterValue::Text("x&&y".into()))],
+            ],
+        };
+        assert_eq!(parsed[1], Segment::Filter(expected));
     }
 
     #[test]
