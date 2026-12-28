@@ -1,0 +1,123 @@
+struct input = 1
+json array input ! The JSON data must be a Map and it's a [java.util.ArrayList]
+number input ! The data is not a valid type for navigation. 
+It must be a Map, a Struct, a JSON string, or file path to a JSON file, etc.
+bad json ! Failed to parse JSON not json
+file input = from file
+struct is not copied = 2
+isEmpty = false
+isPresent = true
+empty struct isEmpty = true
+get key = x
+get missing = null
+get path = 9
+get index = 2
+get index out of range = null
+get index on struct = null
+get recursive = {b: 9}
+get wildcard = null
+get slice = null
+get filter = null
+get spaces = 9
+get varargs = 9
+get two args are keys = null
+get varargs through a string = 3
+get array of keys = 9
+get array and default ! Error getting method [get] for class [ortus.boxlang.runtime.util.DataNavigator$Navigator]
+get null value = null
+get bad index ! Can't cast [x] to a int.
+get unclosed ! Unclosed '[' in path expression: a.b[1
+getOrDefault hit = 9
+getOrDefault miss = d
+getOrDefault null value = d
+getOrDefault plain = x
+getOrThrow hit = 1
+getOrThrow varargs = 9
+getByKey dotted = 5
+getByKey path is literal = null
+getByKey missing = null
+has key = true
+has missing = false
+has path = true
+has index = false
+has null = true
+has varargs = true
+has varargs missing = false
+has wildcard = true
+has filter = true
+has filter none = false
+hasByKey = true
+hasByKey dotted = true
+from = 9
+from changes the navigator = null
+from varargs = 9
+from twice starts at the root = true
+from path is a literal key = true
+from missing = true
+from missing is present = false
+from a string ! The requested segment is not a Struct, but a [String]
+from an array ! The requested segment is not a Struct, but a [Array]
+query key = [x]
+query missing = []
+query wildcard = [p, q, r]
+query dot wildcard = [9]
+query slice = [p, q]
+query open end = [q, r]
+query open start = [p]
+query clamped = [p, q, r]
+query single = [q]
+query filter eq = [p, r]
+query filter text = [1]
+query filter text ne = [p, r]
+query filter number ne = [p, q, r]
+query filter gt = [p, r]
+query filter ge = [p, r]
+query filter lt = [q]
+query filter le = [q, r]
+query filter exists = [p]
+query filter text order = [q, r]
+query filter and = []
+query filter not = []
+query null kept = [null]
+query recursive = [1, 2, 3, 4]
+get recursive first = 1
+query recursive then index = [2, 3]
+getAsString = x
+getAsString number = 9
+getAsString missing ! Can't cast null to a string.
+getAsString struct ! Can't cast Struct to a string.
+getAsString array ! Can't cast Array to a string.
+getAsKey = x
+getAsInteger text = 3
+getAsInteger missing ! Can't cast null to a int.
+getAsInteger fraction ! Can't cast [1.5] to a int.
+getAsInteger too big ! Can't cast [9999999999] to a int. Value is outside the range of valid integers.
+getAsInteger word ! Can't cast [x] to a int.
+getAsInteger two args are keys ! Can't cast null to a int.
+getAsLong = 9999999999
+getAsLong missing ! Can't cast null to a long.
+getAsDouble = 9
+getAsDouble missing = 0
+getAsDouble yes = 1
+getAsDouble word ! Can't cast [x] to a double.
+getAsBoolean = false
+getAsBoolean number = true
+getAsBoolean missing = false
+getAsBoolean word ! String [x] cannot be cast to a boolean
+getAsBoolean struct = true
+getAsDate = 2024-01-02
+getAsDate missing ! Can't cast null to a DateTime.
+getAsDate word ! Can't cast [x] to a DateTime.
+getAsStruct = {b: 9}
+getAsStruct missing ! Can't cast null to a Struct.
+getAsStruct text ! Can't cast [String] to a Struct.
+getAsArray = [1, 2]
+getAsArray missing ! Can't cast null to a Array.
+getAsArray struct ! Can't cast [Struct] to a Array.
+getAsStruct array ! Can't cast [Array] to a Struct.
+ifPresent ran with x
+orElse ran
+consumer ran with 3
+callback reads the navigator: 3
+ifPresent returns the navigator = x
+ifPresent dotted key is literal = false

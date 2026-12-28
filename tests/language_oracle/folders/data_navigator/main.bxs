@@ -1,0 +1,191 @@
+// Data navigators: dataNavigate() and every navigator method, as BoxLang's DataNavigator code behaves.
+// Keys are lowercase and struct output is sorted, because BoxLang walks JSON structs in hash order.
+
+function show( value ) {
+	if ( isNull( value ) ) {
+		return "null"
+	}
+	if ( isArray( value ) ) {
+		var items = []
+		for ( var i = 1; i <= value.len(); i++ ) {
+			items.append( show( value[ i ] ?: javacast( "null", "" ) ) )
+		}
+		return "[" & items.toList( ", " ) & "]"
+	}
+	if ( isStruct( value ) ) {
+		var keys = value.keyArray()
+		keys.sort( "textnocase" )
+		var pairs = []
+		for ( var key in keys ) {
+			pairs.append( key & ": " & show( value[ key ] ?: javacast( "null", "" ) ) )
+		}
+		return "{" & pairs.toList( ", " ) & "}"
+	}
+	return value & ""
+}
+
+function p( label, fn ) {
+	try {
+		println( label & " = " & show( fn() ) )
+	} catch ( any e ) {
+		println( label & " ! " & e.message )
+	}
+}
+
+json = '{"a":{"b":[1,2],"x":{"b":9},"x.y":5},"c":"x","pr":"3","nul":null,"items":[{"n":"p","active":true,"pr":3,"tags":[]},{"n":"q","active":false,"pr":1},{"n":"r","active":true,"pr":2}]}'
+nav = dataNavigate( json )
+
+// Construction
+p( "struct input", () => dataNavigate( { k: { v: 1 } } ).get( "k.v" ) )
+p( "json array input", () => dataNavigate( "[1,2]" ) )
+p( "number input", () => dataNavigate( 42 ) )
+p( "bad json", () => dataNavigate( "not json" ) )
+file = getTempDirectory() & "/matchbox-data-navigator-oracle.json"
+fileWrite( file, '{"k":"from file"}' )
+p( "file input", () => dataNavigate( file ).get( "k" ) )
+fileDelete( file )
+shared = { k: 1 }
+sharedNav = dataNavigate( shared )
+shared.k = 2
+p( "struct is not copied", () => sharedNav.get( "k" ) )
+
+// isEmpty, isPresent
+p( "isEmpty", () => nav.isEmpty() )
+p( "isPresent", () => nav.isPresent() )
+p( "empty struct isEmpty", () => dataNavigate( {} ).isEmpty() )
+
+// get
+p( "get key", () => nav.get( "c" ) )
+p( "get missing", () => nav.get( "zz" ) )
+p( "get path", () => nav.get( "a.x.b" ) )
+p( "get index", () => nav.get( "a.b[2]" ) )
+p( "get index out of range", () => nav.get( "a.b[3]" ) )
+p( "get index on struct", () => nav.get( "a[1]" ) )
+p( "get recursive", () => nav.get( "..x" ) )
+p( "get wildcard", () => nav.get( "a.b[*]" ) )
+p( "get slice", () => nav.get( "a.b[1:2]" ) )
+p( "get filter", () => nav.get( "items[?(@.active == true)]" ) )
+p( "get spaces", () => nav.get( "  a . x . b  " ) )
+p( "get varargs", () => nav.get( "a", "x", "b" ) )
+p( "get two args are keys", () => nav.get( "zz", "default" ) )
+p( "get varargs through a string", () => nav.get( "c", "pr" ) )
+p( "get array of keys", () => nav.get( [ "a", "x", "b" ] ) )
+p( "get array and default", () => nav.get( [ "a", "zz" ], 5 ) )
+p( "get null value", () => nav.get( "nul" ) )
+p( "get bad index", () => nav.get( "a.b[x]" ) )
+p( "get unclosed", () => nav.get( "a.b[1" ) )
+
+// getOrDefault, getOrThrow, getByKey
+p( "getOrDefault hit", () => nav.getOrDefault( "a.x.b", 0 ) )
+p( "getOrDefault miss", () => nav.getOrDefault( "a.zz", "d" ) )
+p( "getOrDefault null value", () => nav.getOrDefault( "nul", "d" ) )
+p( "getOrDefault plain", () => nav.getOrDefault( "c", "d" ) )
+p( "getOrThrow hit", () => nav.getOrThrow( "a.b[1]" ) )
+p( "getOrThrow varargs", () => nav.getOrThrow( "a", "x", "b" ) )
+p( "getByKey dotted", () => dataNavigate( json ).from( "a" ).getByKey( "x.y" ) )
+p( "getByKey path is literal", () => dataNavigate( json ).getByKey( "a.x" ) )
+p( "getByKey missing", () => dataNavigate( json ).getByKey( "zz" ) )
+
+// has, hasByKey
+p( "has key", () => nav.has( "c" ) )
+p( "has missing", () => nav.has( "zz" ) )
+p( "has path", () => nav.has( "a.x.b" ) )
+p( "has index", () => nav.has( "a.b[3]" ) )
+p( "has null", () => nav.has( "nul" ) )
+p( "has varargs", () => nav.has( "a", "x", "b" ) )
+p( "has varargs missing", () => nav.has( "a", "zz" ) )
+p( "has wildcard", () => nav.has( "items[*].n" ) )
+p( "has filter", () => nav.has( "items[?(@.pr > 2)]" ) )
+p( "has filter none", () => nav.has( "items[?(@.pr > 5)]" ) )
+p( "hasByKey", () => nav.hasByKey( "c" ) )
+p( "hasByKey dotted", () => dataNavigate( json ).from( "a" ).hasByKey( "x.y" ) )
+
+// from
+scoped = dataNavigate( json )
+p( "from", () => scoped.from( "a" ).get( "x.b" ) )
+p( "from changes the navigator", () => scoped.get( "c" ) )
+p( "from varargs", () => dataNavigate( json ).from( "a", "x" ).get( "b" ) )
+p( "from twice starts at the root", () => dataNavigate( json ).from( "a" ).from( "x" ).isEmpty() )
+p( "from path is a literal key", () => dataNavigate( json ).from( "a.x" ).isEmpty() )
+p( "from missing", () => dataNavigate( json ).from( "zz" ).isEmpty() )
+p( "from missing is present", () => dataNavigate( json ).from( "zz" ).isPresent() )
+p( "from a string", () => dataNavigate( json ).from( "c" ) )
+literal = { list: [ 1, 2 ], inner: { k: 1 } }
+p( "from an array", () => dataNavigate( literal ).from( "list" ) )
+
+// query
+p( "query key", () => nav.query( "c" ) )
+p( "query missing", () => nav.query( "zz" ) )
+p( "query wildcard", () => nav.query( "items[*].n" ) )
+p( "query dot wildcard", () => nav.query( "a.x.*" ) )
+p( "query slice", () => nav.query( "items[1:2].n" ) )
+p( "query open end", () => nav.query( "items[2:].n" ) )
+p( "query open start", () => nav.query( "items[:1].n" ) )
+p( "query clamped", () => nav.query( "items[0:9].n" ) )
+p( "query single", () => nav.query( "items[2:2].n" ) )
+p( "query filter eq", () => nav.query( "items[?(@.active == true)].n" ) )
+p( "query filter text", () => nav.query( "items[?(@.n == 'q')].pr" ) )
+p( "query filter text ne", () => nav.query( "items[?(@.n != ""q"")].n" ) )
+p( "query filter number ne", () => nav.query( "items[?(@.pr != 3)].n" ) )
+p( "query filter gt", () => nav.query( "items[?(@.pr > 1)].n" ) )
+p( "query filter ge", () => nav.query( "items[?(@.pr >= 2)].n" ) )
+p( "query filter lt", () => nav.query( "items[?(@.pr < 2)].n" ) )
+p( "query filter le", () => nav.query( "items[?(@.pr <= 2)].n" ) )
+p( "query filter exists", () => nav.query( "items[?(@.tags)].n" ) )
+p( "query filter text order", () => nav.query( "items[?(@.n > 'p')].n" ) )
+p( "query filter and", () => nav.query( "items[?(@.active == true && @.pr > 2)].n" ) )
+p( "query filter not", () => nav.query( "items[?(!@.active)].n" ) )
+p( "query null kept", () => nav.query( "nul" ) )
+deep = dataNavigate( '{"t":{"id":1,"kids":[{"id":2,"kids":[{"id":3}]},{"id":4}]}}' )
+p( "query recursive", () => deep.query( "..id" ) )
+p( "get recursive first", () => deep.get( "..id" ) )
+p( "query recursive then index", () => deep.query( "..kids[1].id" ) )
+
+// Typed getters
+p( "getAsString", () => nav.getAsString( "c" ) )
+p( "getAsString number", () => nav.getAsString( "a.x.b" ) )
+p( "getAsString missing", () => nav.getAsString( "zz" ) )
+p( "getAsString struct", () => dataNavigate( literal ).getAsString( "inner" ) )
+p( "getAsString array", () => dataNavigate( literal ).getAsString( "list" ) )
+p( "getAsKey", () => nav.getAsKey( "c" ) )
+p( "getAsInteger text", () => nav.getAsInteger( "pr" ) )
+p( "getAsInteger missing", () => nav.getAsInteger( "zz" ) )
+p( "getAsInteger fraction", () => dataNavigate( { v: 1.5 } ).getAsInteger( "v" ) )
+p( "getAsInteger too big", () => dataNavigate( { v: "9999999999" } ).getAsInteger( "v" ) )
+p( "getAsInteger word", () => nav.getAsInteger( "c" ) )
+p( "getAsInteger two args are keys", () => nav.getAsInteger( "pr", 7 ) )
+p( "getAsLong", () => dataNavigate( { v: "9999999999" } ).getAsLong( "v" ) )
+p( "getAsLong missing", () => nav.getAsLong( "zz" ) )
+p( "getAsDouble", () => nav.getAsDouble( "a.x.b" ) )
+p( "getAsDouble missing", () => nav.getAsDouble( "zz" ) )
+p( "getAsDouble yes", () => dataNavigate( { v: "yes" } ).getAsDouble( "v" ) )
+p( "getAsDouble word", () => nav.getAsDouble( "c" ) )
+p( "getAsBoolean", () => dataNavigate( { v: "NO" } ).getAsBoolean( "v" ) )
+p( "getAsBoolean number", () => nav.getAsBoolean( "pr" ) )
+p( "getAsBoolean missing", () => nav.getAsBoolean( "zz" ) )
+p( "getAsBoolean word", () => nav.getAsBoolean( "c" ) )
+p( "getAsBoolean struct", () => nav.getAsBoolean( "a" ) )
+p( "getAsDate", () => dateFormat( dataNavigate( { v: "2024-01-02" } ).getAsDate( "v" ), "yyyy-MM-dd" ) )
+p( "getAsDate missing", () => nav.getAsDate( "zz" ) )
+p( "getAsDate word", () => nav.getAsDate( "c" ) )
+p( "getAsStruct", () => nav.getAsStruct( "a.x" ) )
+p( "getAsStruct missing", () => nav.getAsStruct( "zz" ) )
+p( "getAsStruct text", () => nav.getAsStruct( "c" ) )
+p( "getAsArray", () => nav.getAsArray( "a.b" ) )
+p( "getAsArray missing", () => nav.getAsArray( "zz" ) )
+p( "getAsArray struct", () => dataNavigate( literal ).getAsArray( "inner" ) )
+p( "getAsStruct array", () => dataNavigate( literal ).getAsStruct( "list" ) )
+
+// ifPresent, ifPresentOrElse
+callbacks = dataNavigate( json )
+callbacks.ifPresent( "c", ( value ) => println( "ifPresent ran with " & value ) )
+callbacks.ifPresent( "zz", ( value ) => println( "ifPresent should not run" ) )
+callbacks.ifPresentOrElse( "zz", ( value ) => println( "consumer should not run" ), () => println( "orElse ran" ) )
+callbacks.ifPresentOrElse( "pr", ( value ) => println( "consumer ran with " & value ), () => println( "orElse should not run" ) )
+callbacks.ifPresent( "c", ( value ) => println( "callback reads the navigator: " & callbacks.get( "pr" ) ) )
+p( "ifPresent returns the navigator", () => callbacks.ifPresent( "zz", ( value ) => 0 ).get( "c" ) )
+p( "ifPresent dotted key is literal", () => {
+	var ran = false
+	callbacks.ifPresent( "a.x", ( value ) => ran = true )
+	return ran
+} )
