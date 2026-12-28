@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Data navigators follow BoxLang BL-2879**: `from()` returns a new navigator scoped from the current one (it changed the navigator and started at the root) and takes a path (`from( "a.b" )`); filters take `&&`, `||` and `!@.key`, and `!=` is the opposite of `==`; `get()` and `has()` with several keys stop at a value that is not a struct; `ifPresent()` passes the exact key's value; a JSON file that is not an object names the file in its error.
 - **`dataNavigate( data, path )` is removed**: it was a MatchBox-only form. Use `dataNavigate( data ).get( path )`.
 - **Faster startup and runs on desktop**: the VM's hot maps (BIF registry, variables scopes, struct layouts, JIT counters) hash with foldhash instead of SipHash, and the CLI and native runners use mimalloc as their allocator (the `mimalloc` feature, on by default; WASM and ESP32 keep their allocators). A class-heavy script runs about 10% fewer instructions and a hello world native binary starts in about 21 ms instead of 28. mimalloc commits its first arena up front, so peak memory is about 12 to 20 MB higher; `MIMALLOC_ARENA_EAGER_COMMIT=0` trades that back for page faults.
 - **Faster native startup**: an instruction that reads a name finds its interned id in a per-program table after the first read, and a program's code and line table decode in one loop. A native bxtop binary starts in about 300 ms instead of 360. Module bundles use format version 3; rebuild them with `--build-module`.

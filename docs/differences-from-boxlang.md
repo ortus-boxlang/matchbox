@@ -87,13 +87,13 @@ The JVM BoxLang runtime ships with a very large standard library of BIFs coverin
 
 ### Data navigators
 
-`dataNavigate()` copies what BoxLang's `DataNavigator` code does, not every promise of the BoxLang docs: `get( key, default )` reads two nested keys (use `getOrDefault()`), `from()` takes plain keys, starts at the root and changes the navigator, `get()` returns null for wildcards, slices and filters, and a filter holds one condition. `tests/language_oracle/folders/data_navigator` holds BoxLang's recorded output. MatchBox differs here:
+`dataNavigate()` copies what BoxLang's `DataNavigator` code does (BoxLang `development` with BL-2879): `get( key, default )` reads two nested keys (use `getOrDefault()`), `from()` returns a new navigator scoped from the current one and takes a path, `get()` returns null for wildcards, slices and filters, and filters join conditions with `&&` and `||`. `tests/language_oracle/folders/data_navigator` holds BoxLang's recorded output. MatchBox differs here:
 
-- `getOrThrow()` names the missing key joined with `.`. BoxLang prints the Java array (`[Ljava.lang.String;@...`).
 - Struct wildcards, recursive descent and the key list in the `getOrThrow()` message follow insertion order. BoxLang follows Java hash order for parsed JSON.
 - Error messages name a struct `Struct` and an array `Array`. For values parsed from JSON, BoxLang names the Java classes (`StructMapWrapper`, `java.util.ArrayList`).
 - `getAsKey()` returns a string, as MatchBox has no key type.
 - Java `Map` and `Path` inputs do not exist in MatchBox.
+- A malformed filter such as `[?]` is an error with a message. BoxLang throws a Java `StringIndexOutOfBoundsException`.
 
 ---
 
