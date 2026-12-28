@@ -63,9 +63,8 @@ pub(super) fn convert(vm: &mut dyn BxVM, target: Target, value: BxValue) -> Resu
         Target::Struct => kept(vm, value, vm.is_struct_value(value), "Struct"),
         Target::Array => kept(vm, value, vm.is_array_value(value), "Array"),
     };
-    result.map_err(|message| {
-        let _ = vm.raise_typed_exception("BoxCastException", &message, "");
-        message
+    result.inspect_err(|message| {
+        let _ = vm.raise_typed_exception("BoxCastException", message, "");
     })
 }
 
