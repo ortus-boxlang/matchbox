@@ -120,6 +120,7 @@ pub(crate) mod cache_component;
 pub(crate) mod jdbc_components;
 pub(crate) mod cli;
 mod conversion;
+pub mod data_navigator;
 mod crypto;
 mod array_callbacks;
 mod async_runtime;
@@ -627,7 +628,7 @@ pub fn register_all() -> BifMap {
     bifs.insert("loadproperties".to_string(), NativeBif::positional(json::load_properties));
 
     // Conversion BIFs
-    bifs.insert("datanavigate".to_string(), NativeBif { func: conversion::data_navigate, params: params!["data", "path"] });
+    bifs.insert("datanavigate".to_string(), NativeBif { func: data_navigator::data_navigate, params: params!["data"] });
     bifs.insert("jsonprettify".to_string(), NativeBif { func: conversion::json_prettify, params: params!["var"] });
     bifs.insert("parsenumber".to_string(), NativeBif { func: conversion::parse_number, params: params!["number", "locale", "radix"] });
     bifs.insert("tobase64".to_string(), NativeBif { func: conversion::to_base64, params: params!["string_or_object", "encoding" = Str("UTF-8")] });

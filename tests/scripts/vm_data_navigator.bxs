@@ -1,0 +1,61 @@
+// Data navigator behavior that the BoxLang oracle case (tests/language_oracle/folders/data_navigator) cannot record:
+// MatchBox's own getOrThrow message, key order, re-entrant callbacks and errors for calls no BoxLang overload takes.
+
+function expectError( label, fn, needle ) {
+	try {
+		fn()
+	} catch ( any e ) {
+		if ( !e.message.findNoCase( needle ) ) {
+			throw "#label#: expected '#needle#' in '#e.message#'"
+		}
+		return
+	}
+	throw "#label#: expected an error"
+}
+
+nav = dataNavigate( '{"zeta":{"b":1},"alpha":"x","mid":[1,2]}' )
+
+// getOrThrow names the key joined with dots (BoxLang prints a Java array) and lists the root keys in order.
+expectError( "getOrThrow one key", () => nav.getOrThrow( "nope" ), "The key [nope] does not exist in the json contents. Top level keys are: [zeta, alpha, mid]" )
+expectError( "getOrThrow varargs", () => nav.getOrThrow( "zeta", "nope" ), "The key [zeta.nope] does not exist" )
+
+// Struct wildcards and recursive descent follow insertion order (BoxLang follows Java hash order).
+if ( nav.query( "*" ).len() != 3 ) { throw "wildcard over the root" }
+if ( nav.query( "*" )[ 2 ] != "x" ) { throw "wildcard keeps insertion order" }
+
+// A callback may call the navigator that runs it.
+seen = []
+nav.ifPresent( "alpha", ( value ) => {
+	seen.append( value )
+	nav.ifPresentOrElse( "nope", ( inner ) => seen.append( "wrong" ), () => seen.append( nav.get( "zeta.b" ) ) )
+} )
+if ( seen.toList() != "x,1" ) { throw "nested callbacks: " & seen.toList() }
+
+// ifPresent passes get( key ), so a present key holding null passes null.
+dataNavigate( '{"n":null}' ).ifPresent( "n", ( value ) => {
+	if ( !isNull( value ) ) { throw "ifPresent with a null value" }
+} )
+
+// Calls that no BoxLang overload accepts.
+expectError( "getOrDefault one argument", () => nav.getOrDefault( "alpha" ), "Error getting method [getOrDefault]" )
+expectError( "getOrDefault array key", () => nav.getOrDefault( [ "alpha" ], 1 ), "Error getting method [getOrDefault]" )
+expectError( "get struct key", () => nav.get( { a: 1 } ), "Error getting method [get]" )
+expectError( "unknown method", () => nav.nope(), "Method nope not found" )
+
+// The JSON top-level type names.
+expectError( "json string", () => dataNavigate( '"text"' ), "it's a [String]" )
+expectError( "json number", () => dataNavigate( "1" ), "it's a [Integer]" )
+expectError( "json null", () => dataNavigate( "null" ), "it's a [null]" )
+
+// A byte order mark is ignored.
+if ( dataNavigate( chr( 65279 ) & '{"k":1}' ).get( "k" ) != 1 ) { throw "byte order mark" }
+
+// Navigators are independent: from() on one does not move another over the same struct.
+data = { a: { b: 1 }, c: 2 }
+first = dataNavigate( data )
+second = dataNavigate( data )
+first.from( "a" )
+if ( second.get( "c" ) != 2 ) { throw "navigators share a segment" }
+if ( first.get( "b" ) != 1 ) { throw "from() moved the navigator" }
+
+println( "vm_data_navigator OK" )

@@ -63,19 +63,6 @@ script = toScript(true, "flag");
 if (script != "flag = true;") { throw "toScript bool failed: got '" & script & "'"; }
 
 // ============================================================
-// dataNavigate
-// ============================================================
-var data = { "user": { "name": "Alice", "age": 30 } };
-var result = dataNavigate(data, "user.name");
-if (result != "Alice") { throw "dataNavigate nested failed: got '" & result & "'"; }
-
-result = dataNavigate(data, "user.age");
-if (result != 30) { throw "dataNavigate age failed: got " & result; }
-
-result = dataNavigate(data, "user.missing");
-if (!isNull(result)) { throw "dataNavigate missing should be null"; }
-
-// ============================================================
 // toModifiable
 // ============================================================
 var arr = [1, 2, 3];

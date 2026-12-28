@@ -81,8 +81,19 @@ The JVM BoxLang runtime ships with a very large standard library of BIFs coverin
 | `fileWrite()` of binary content | ✅ Writes the bytes | ✅ |
 | `compress( ..., modified = date )` | ✅ MatchBox only: a reproducible archive. Entries are always in path order; `modified` gives every entry that time, fixed modes (0644, or 0755 for folders and executables) and, in tar formats, owner and group 0 | ❌ |
 | `resourceRead()`, `resourceReadBinary()`, `resourceExists()`, `resourceInfo()`, `resourceList()` | ✅ MatchBox only: files packed with the program ([Resources](building-and-deploying/native-builds.md#resources)) | ❌ |
+| `dataNavigate()` | ✅ Follows BoxLang's code, with the gaps in [Data navigators](#data-navigators) | ✅ |
 
 > **Workaround:** Missing BIFs can often be implemented in pure BoxLang and placed in the `prelude.bxs` or a shared include file, or implemented as [Native Fusion](building-and-deploying/native-builds.md#native-fusion-rust-interop) Rust BIFs.
+
+### Data navigators
+
+`dataNavigate()` copies what BoxLang's `DataNavigator` code does, not every promise of the BoxLang docs: `get( key, default )` reads two nested keys (use `getOrDefault()`), `from()` takes plain keys, starts at the root and changes the navigator, `get()` returns null for wildcards, slices and filters, and a filter holds one condition. `tests/language_oracle/folders/data_navigator` holds BoxLang's recorded output. MatchBox differs here:
+
+- `getOrThrow()` names the missing key joined with `.`. BoxLang prints the Java array (`[Ljava.lang.String;@...`).
+- Struct wildcards, recursive descent and the key list in the `getOrThrow()` message follow insertion order. BoxLang follows Java hash order for parsed JSON.
+- Error messages name a struct `Struct` and an array `Array`. For values parsed from JSON, BoxLang names the Java classes (`StructMapWrapper`, `java.util.ArrayList`).
+- `getAsKey()` returns a string, as MatchBox has no key type.
+- Java `Map` and `Path` inputs do not exist in MatchBox.
 
 ---
 

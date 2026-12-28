@@ -2,56 +2,6 @@ use crate::types::{BxVM, BxValue};
 use base64::{Engine as _, engine::general_purpose};
 use serde_json::Value as JsonValue;
 
-pub fn data_navigate(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("dataNavigate() expects at least 1 argument".to_string());
-    }
-    let data = args[0];
-
-    if args.len() < 2 {
-        return Ok(data);
-    }
-
-    let path_str = vm.to_string(args[1]);
-    let parts: Vec<&str> = path_str.split('.').collect();
-
-    let mut current = data;
-    for part in parts {
-        if part.is_empty() {
-            continue;
-        }
-        if vm.is_struct_value(current) {
-            if let Some(id) = current.as_gc_id() {
-                if vm.struct_key_exists(id, part) {
-                    current = vm.struct_get(id, part);
-                } else {
-                    return Ok(BxValue::new_null());
-                }
-            } else {
-                return Ok(BxValue::new_null());
-            }
-        } else if vm.is_array_value(current) {
-            if let Some(id) = current.as_gc_id() {
-                if let Ok(idx) = part.parse::<usize>() {
-                    if idx >= 1 && idx <= vm.array_len(id) {
-                        current = vm.array_get(id, idx - 1);
-                    } else {
-                        return Ok(BxValue::new_null());
-                    }
-                } else {
-                    return Ok(BxValue::new_null());
-                }
-            } else {
-                return Ok(BxValue::new_null());
-            }
-        } else {
-            return Ok(BxValue::new_null());
-        }
-    }
-
-    Ok(current)
-}
-
 pub fn json_prettify(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.is_empty() {
         return Err("jsonPrettify() expects 1 argument".to_string());
