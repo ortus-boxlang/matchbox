@@ -9,7 +9,7 @@ json boolean input ! The JSON data must be a Map and it's a [Boolean]
 json null input ! The JSON data must be a Map and it's a [null]
 bad json ! Failed to parse JSON not json
 file input = from file
-file not an object = The JSON data in [/tmp/matchbox-data-navigator-oracle.json] must be a Map and it's a [java.util.ArrayList]
+file not an object = The JSON data in [FILE] must be a Map and it's a [java.util.ArrayList]
 struct is not copied = 2
 isEmpty = false
 isPresent = true

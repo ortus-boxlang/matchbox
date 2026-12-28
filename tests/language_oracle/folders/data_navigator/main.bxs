@@ -53,7 +53,8 @@ p( "file not an object", () => {
 	try {
 		dataNavigate( file )
 	} catch ( any e ) {
-		return e.message.replace( file, "FILE" )
+		// The temp folder differs by platform, so the path is replaced
+		return reReplace( e.message, "\[[^\]]*matchbox-data-navigator-oracle\.json\]", "[FILE]" )
 	}
 } )
 fileDelete( file )
