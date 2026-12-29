@@ -74,8 +74,13 @@ Most TestBox `.cfc` failures are one construct, `component` with attributes (`ex
 
 P1 comes before P2 because the CFML parser reuses the BoxLang one; a gap fixed once serves both.
 
+## Decisions on the open questions
+
+1. **The Lucee or Adobe flavor is not needed to parse.** It only selects rewrite rules in the transpile pass (P5). In the JVM `CFParser` runs the pass inside `parse` when its `transpile` field is true, and that field defaults to true, so `boxAST( sourceType = "cfscript" )` already returns the transpiled BoxLang AST. The flavor defaults to Lucee and switches to Adobe only when the compat module says so. MatchBox starts with Lucee and adds the switch with P5.
+2. **Full parity includes the whole transpile pass (P5)**, not only the grammar. Two kinds of rewrite live in it: mapping CFML-only forms onto BoxLang nodes (needed for the same AST), and CFML runtime compatibility (BIF argument names, key case, return types) that changes how the code behaves. TestBox meets few of the second kind in its core (`valueList` and `listAppend` in 1 file each, `isDefined` in 3, `numberFormat` in 9, none in its tests), so it runs sooner than the whole pass is done, but the pass is built in full.
+3. **A `.cfc` loads by extension, the same code as the JVM.** The JVM resolves a class name through `validClassExtensions` in `boxlang.json` (default `bx` and `cfc`, with a comment that CFML moves to the compat module at its final release). MatchBox's class and include lookup knows `bx` and `bxs` only (`paths.rs`), so it gets the same setting with the same default. TestBox source stays unchanged; a change to it is made only when a fix in MatchBox is not possible, and each one is listed here.
+
 ## Open questions
 
-1. **Which CFML flavor does the pass emulate**, Lucee or Adobe? The JVM defaults to Lucee without the compat module. This also decides the BIF argument renames and return types.
-2. **How much of the compat behavior is in scope here**: the parse only (P2 to P4), or the semantic rewrites of the transpile pass (P5) as well, which need the matching BIF behavior at runtime?
-3. **File handling at runtime.** Should `new testbox.system.TestBox()` load `TestBox.cfc` by extension, with no conversion step? It is the natural reading of "run TestBox", and `paths.rs` already knows `cfm` and `cfs` as template extensions.
+1. **Where CFML support lives.** The JVM comment says the CFML parts move to its compat module at the final release. MatchBox keeps CFML in the core parser for now (one binary, no module needed on ESP32 or WebAssembly, where size matters), behind the `validClassExtensions` setting. Say if it should be a build feature instead.
+2. **What the oracle stores.** The AST of 1,600 files is too large to keep in the repository, so the expected side is a fingerprint of each file's normalized JVM AST plus a ratchet list, and a mismatch is diagnosed by running the JVM live (as `oracle.py verify` does).
