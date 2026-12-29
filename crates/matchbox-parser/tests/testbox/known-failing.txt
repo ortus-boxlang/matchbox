@@ -1,10 +1,8 @@
-testbox/build/Build.cfc
 testbox/bx/browser/index.bxm
 testbox/bx/tests/index.bxm
 testbox/bx/tests/runner.bxm
 testbox/cfml/browser/index.cfm
 testbox/cfml/tests/runner.cfm
-testbox/system/BaseSpec.cfc
 testbox/system/MockBox.cfc
 testbox/system/compat/runner/DirectoryTestSuite.cfc
 testbox/system/coverage/browser/templates/browser.js.cfm
@@ -51,7 +49,6 @@ testbox/tests/resources/Collaborator.cfc
 testbox/tests/resources/ContainsTest.cfc
 testbox/tests/resources/Test.cfc
 testbox/tests/resources/base1.cfc
-testbox/tests/resources/coldbox/system/EventHandler.cfc
 testbox/tests/resources/coldbox/system/cache/ICacheProvider.cfc
 testbox/tests/resources/coldbox/system/cache/IColdboxApplicationCache.cfc
 testbox/tests/resources/test1.cfc
@@ -67,7 +64,6 @@ testbox/tests/runners/directoryRunnerWithFilter.cfm
 testbox/tests/runners/mxunit/compat-directory-runner.cfm
 testbox/tests/runners/mxunit/compat-runner.cfm
 testbox/tests/runners/mxunit/compat-testsuites.cfm
-testbox/tests/specs/BaseTest.cfc
 testbox/tests/specs/RangeExpectationsSpec.bx
 testbox/tests/specs/mockbox/MockBoxSetRangeTest.bx
 testbox/tests/specs/mockbox/MockBoxTestHarness.cfm

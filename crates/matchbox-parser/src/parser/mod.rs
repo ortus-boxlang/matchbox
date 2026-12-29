@@ -84,11 +84,18 @@ pub fn parse_bxm(source: &str, filename: Option<&str>) -> Result<Vec<Statement>>
 }
 
 pub fn parse(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
+    parse_script(source, filename, false)
+}
+
+/// Parses script, as CFML script when `cfml` is true.
+fn parse_script(source: &str, filename: Option<&str>, cfml: bool) -> Result<Vec<Statement>> {
     let lexed = lex(source);
     if let Some((span, message)) = lexed.errors().first() {
         return Err(ParseError::new(filename, *span, message).with_source(source).into());
     }
-    match Parser::new(source, lexed.tokens(), filename).parse_program() {
+    let mut parser = Parser::new(source, lexed.tokens(), filename);
+    parser.cfml = cfml;
+    match parser.parse_program() {
         Ok(stmts) => Ok(stmts),
         Err(err) => {
             // If the underlying error is a ParseError without source text,
@@ -119,7 +126,7 @@ pub fn parse_as(source: &str, filename: Option<&str>, kind: SourceType) -> Resul
         SourceType::BoxScript => parse(source, filename),
         SourceType::BoxTemplate => parse_bxm(source, filename),
         #[cfg(feature = "cfml")]
-        SourceType::CfScript => parse(source, filename),
+        SourceType::CfScript => parse_script(source, filename, true),
         #[cfg(feature = "cfml")]
         SourceType::CfTemplate => anyhow::bail!("CFML tags are not supported yet"),
         #[cfg(not(feature = "cfml"))]
@@ -187,11 +194,13 @@ struct Parser<'a> {
     filename: Option<&'a str>,
     issues: Option<Vec<ParseError>>,
     unclosed_blocks: usize,
+    /// Whether the source is CFML script, which differs from BoxLang script in a few small places.
+    cfml: bool,
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a str, tokens: &'a [SyntaxToken], filename: Option<&'a str>) -> Self {
-        Self { source, tokens, pos: 0, filename, issues: None, unclosed_blocks: 0 }
+        Self { source, tokens, pos: 0, filename, issues: None, unclosed_blocks: 0, cfml: false }
     }
 
     fn kind(&self, offset: usize) -> Option<TokenKind> {
@@ -588,7 +597,7 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Return) => self.parse_return(line),
             Some(TokenKind::Throw) => self.parse_throw(line),
             Some(TokenKind::Rethrow) => self.parse_rethrow(line),
-            Some(TokenKind::Assert) => self.parse_assert(line),
+            Some(TokenKind::Assert) if !self.cfml => self.parse_assert(line),
             Some(TokenKind::Param) if matches!(self.kind(1), Some(TokenKind::Identifier | TokenKind::Static)) => self.parse_param(line),
             Some(TokenKind::Include) => self.parse_include(line),
             Some(TokenKind::Not) => self.parse_not_stmt(line),
@@ -1047,9 +1056,34 @@ impl<'a> Parser<'a> {
             if self.peek_is(TokenKind::Comma) {
                 self.pos += 1;
                 if self.peek_is(TokenKind::RightParen) { break; }
+            } else if self.cfml && self.name_at(0) {
+                // CFML engines accept a missing comma between parameters.
             } else { break; }
         }
         Ok(params)
+    }
+
+    /// In CFML, consumes a quoted argument name and its `=` or `:`, as in `f( "key" = value )`, and returns the name.
+    ///
+    /// Returns `None` without consuming anything outside CFML, when no separator follows the string, or when the
+    /// string has interpolation.
+    fn quoted_argument_name(&mut self) -> Option<String> {
+        if !self.cfml || self.kind(0) != Some(TokenKind::String) { return None; }
+        if !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon)) { return None; }
+        let start = self.pos;
+        let name = match self.parse_primary().ok()?.kind {
+            ExpressionKind::Literal(Literal::String(parts)) => match parts.as_slice() {
+                [StringPart::Text(text)] => Some(text.clone()),
+                [] => Some(String::new()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match name {
+            Some(_) => self.pos += 1, // = or :
+            None => self.pos = start,
+        }
+        name
     }
 
     /// Parses positional, named and spread arguments up to the closing parenthesis.
@@ -1066,6 +1100,9 @@ impl<'a> Parser<'a> {
                 args.push(Argument { name: None, value: Expression::new(
                     ExpressionKind::Spread(Box::new(value)), 0,
                 ) });
+            } else if let Some(name) = self.quoted_argument_name() {
+                let value = self.parse_expression()?;
+                args.push(Argument { name: Some(name), value });
             } else if self.is_name(0) && matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon)) {
                 let name = self.advance_lexeme().unwrap_or_default();
                 self.pos += 1; // named argument separator
@@ -1568,6 +1605,7 @@ impl<'a> Parser<'a> {
                 // `{ key = expr, ... }` can be a struct expression statement. If another
                 // statement follows the value without a comma, it is a semicolonless block.
                 let mut lookahead = Parser::new(self.source, self.tokens, self.filename);
+                lookahead.cfml = self.cfml;
                 lookahead.pos = self.pos + 3;
                 lookahead.parse_expression().is_ok()
                     && !matches!(lookahead.peek_kind(), Some(TokenKind::Comma | TokenKind::RightBrace) | None)
@@ -2674,6 +2712,39 @@ mod tests {
         if cfg!(feature = "cfml") { assert!(cf.is_ok()); }
         else { assert!(cf.unwrap_err().to_string().contains("not built in")); }
         assert!(parse_as("<cfoutput>a</cfoutput>", None, SourceType::CfTemplate).is_err());
+    }
+
+    /// Parses `source` as CFML script.
+    fn parse_cf(source: &str) -> Result<Vec<Statement>> { parse_script(source, None, true) }
+
+    #[test]
+    fn cfml_reads_assert_as_a_function_and_boxlang_as_a_statement() {
+        let cf = parse_cf("assert( true, \"msg\" );").unwrap();
+        assert!(matches!(&cf[0].kind, StatementKind::Expression(_)));
+        assert!(parse("assert( true, \"msg\" );", None).is_err());
+        assert!(matches!(parse("assert x;", None).unwrap()[0].kind, StatementKind::Assert { .. }));
+    }
+
+    #[test]
+    fn cfml_names_an_argument_with_a_string() {
+        let cf = parse_cf("f( \"a-b\" = 1, c = 2, \"d\": 3 );").unwrap();
+        let StatementKind::Expression(call) = &cf[0].kind else { panic!("{:?}", cf[0].kind) };
+        let ExpressionKind::FunctionCall { args, .. } = &call.kind else { panic!("{:?}", call.kind) };
+        let names: Vec<_> = args.iter().map(|a| a.name.clone()).collect();
+        assert_eq!(names, vec![Some("a-b".into()), Some("c".into()), Some("d".into())]);
+        assert!(parse("f( \"a\" = 1 );", None).is_err());
+    }
+
+    #[test]
+    fn cfml_forgives_a_missing_comma_between_parameters() {
+        let source = "function f( string a = 1\n boolean b =true ) {}";
+        assert_eq!(parse_cf(source).unwrap().len(), 1);
+        assert!(parse(source, None).is_err());
+    }
+
+    #[test]
+    fn a_line_comment_ends_at_a_bare_carriage_return() {
+        assert_eq!(parse("// a\rvar x = 1;\r// b\rvar y = 2;", None).unwrap().len(), 2);
     }
 
     #[test]

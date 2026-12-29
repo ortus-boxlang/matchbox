@@ -685,7 +685,7 @@ impl<'a> Lexer<'a> {
                 let start_col = self.col;
                 self.advance();
                 self.advance();
-                while self.pos < self.source.len() && self.current_char() != '\n' {
+                while self.pos < self.source.len() && !matches!(self.current_char(), '\n' | '\r') {
                     self.advance();
                 }
                 self.push_trivia(TriviaKind::LineComment, start, self.pos, start_line, start_col);

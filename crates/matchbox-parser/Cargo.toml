@@ -7,6 +7,10 @@ edition = "2024"
 anyhow = "1.0.102"
 serde_json = "1.0"
 
+[dev-dependencies]
+# The harness parses CFML, so tests always build with the `cfml` feature.
+matchbox_parser = { path = ".", features = ["cfml"] }
+
 [features]
 # CFML dialect support (`.cfc`, `.cfm`, `.cfs`). Off: CFML sources fail with "CFML support is not built in".
 cfml = []
