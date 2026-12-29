@@ -1933,6 +1933,12 @@ impl<'a> Parser<'a> {
         ) {
             let assign_op = self.advance_lexeme().unwrap_or_default();
             let value = self.parse_expression()?;
+            // CFML: `"#scope#.#name#" = value` assigns to the variable the string names, as `setVariable()` does.
+            if self.cfml && assign_op == "=" && matches!(left.kind, ExpressionKind::Literal(Literal::String(_))) {
+                let base = Box::new(Expression::new(ExpressionKind::Identifier("setVariable".into()), line));
+                let args = vec![Argument { name: None, value: left }, Argument { name: None, value }];
+                return Ok(Expression::new(ExpressionKind::FunctionCall { base, args }, line));
+            }
             let target = expr_to_assignment_target(&left)?;
             let final_val = if &assign_op == "=" { value } else {
                 let bin_op = assign_op[..assign_op.len() - 1].to_string();
@@ -2816,6 +2822,15 @@ mod tests {
     fn a_prefixed_script_component_may_be_named_like_a_keyword() {
         let ast = parse("bx:param name=\"url.a\" default=\"b\" type=\"string\";", None).unwrap();
         assert!(matches!(&ast[0].kind, StatementKind::Component { name, attributes, .. } if name == "param" && attributes.len() == 3));
+    }
+
+    #[test]
+    fn cfml_assigns_to_the_variable_a_string_names() {
+        let ast = parse_cf("\"#scope#.#name#\" = value;").unwrap();
+        let StatementKind::Expression(Expression { kind: ExpressionKind::FunctionCall { base, args }, .. }) = &ast[0].kind else { panic!("{:?}", ast[0].kind) };
+        assert!(matches!(&base.kind, ExpressionKind::Identifier(name) if name == "setVariable"));
+        assert_eq!(args.len(), 2);
+        assert!(parse("\"a\" = 1;", None).is_err());
     }
 
     #[test]

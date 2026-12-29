@@ -1,2 +1,0 @@
-testbox/system/MockBox.cfc
-testbox/system/util/MixerUtil.cfc
