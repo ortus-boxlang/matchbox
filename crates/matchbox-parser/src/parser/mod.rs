@@ -88,7 +88,7 @@ pub fn parse(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
 }
 
 /// Parses script, as CFML script when `cfml` is true.
-fn parse_script(source: &str, filename: Option<&str>, cfml: bool) -> Result<Vec<Statement>> {
+pub(crate) fn parse_script(source: &str, filename: Option<&str>, cfml: bool) -> Result<Vec<Statement>> {
     let lexed = lex(source);
     if let Some((span, message)) = lexed.errors().first() {
         return Err(ParseError::new(filename, *span, message).with_source(source).into());
@@ -128,7 +128,7 @@ pub fn parse_as(source: &str, filename: Option<&str>, kind: SourceType) -> Resul
         #[cfg(feature = "cfml")]
         SourceType::CfScript => parse_script(source, filename, true),
         #[cfg(feature = "cfml")]
-        SourceType::CfTemplate => anyhow::bail!("CFML tags are not supported yet"),
+        SourceType::CfTemplate => template::parse_cf_template(source, filename),
         #[cfg(not(feature = "cfml"))]
         SourceType::CfScript | SourceType::CfTemplate => anyhow::bail!("CFML support is not built in"),
     }
@@ -163,15 +163,25 @@ pub fn parse_with_line_offset(
     filename: Option<&str>,
     line_offset: u32,
 ) -> Result<Vec<Statement>> {
+    parse_script_with_line_offset(source, filename, line_offset, false)
+}
+
+/// [`parse_with_line_offset`] for CFML script when `cfml` is true.
+pub(crate) fn parse_script_with_line_offset(
+    source: &str,
+    filename: Option<&str>,
+    line_offset: u32,
+    cfml: bool,
+) -> Result<Vec<Statement>> {
     if line_offset == 0 {
-        return parse(source, filename);
+        return parse_script(source, filename, cfml);
     }
     let mut padded = String::with_capacity(source.len() + line_offset as usize);
     for _ in 0..line_offset {
         padded.push('\n');
     }
     padded.push_str(source);
-    match parse(&padded, filename) {
+    match parse_script(&padded, filename, cfml) {
         Ok(stmts) => Ok(stmts),
         Err(err) => {
             // Strip the padded source so the caller can reattach the real
@@ -1154,8 +1164,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// In CFML, how many tokens `local.` takes at `offset` ahead (2), as in `for ( local.item in items )`, or 0.
+    ///
+    /// Every function variable is already in the `local` scope, so the loop variable is the name after it.
+    fn local_prefix_len(&self, offset: usize) -> usize {
+        let is_local = self.tokens.get(self.pos + offset)
+            .is_some_and(|t| self.source[t.span.start..t.span.end].eq_ignore_ascii_case("local"));
+        if self.cfml && is_local && self.kind(offset + 1) == Some(TokenKind::Dot) && self.name_at(offset + 2) { 2 } else { 0 }
+    }
+
     fn is_for_in(&self) -> bool {
         let first = usize::from(self.peek_is(TokenKind::Var));
+        let first = first + self.local_prefix_len(first);
         self.name_at(first) && (self.kind(first + 1) == Some(TokenKind::In)
             || (self.kind(first + 1) == Some(TokenKind::Comma) && self.name_at(first + 2)
                 && self.kind(first + 3) == Some(TokenKind::In)))
@@ -1164,6 +1184,7 @@ impl<'a> Parser<'a> {
     fn parse_for_in(&mut self, line: u32) -> Result<Statement> {
         let saw_var = self.peek_is(TokenKind::Var);
         if saw_var { self.pos += 1; }
+        self.pos += self.local_prefix_len(0);
 
         let item = self.declared_name()?;
         let index = if self.peek_is(TokenKind::Comma) {
@@ -2711,7 +2732,7 @@ mod tests {
         let cf = parse_as("x = 1;", None, SourceType::CfScript);
         if cfg!(feature = "cfml") { assert!(cf.is_ok()); }
         else { assert!(cf.unwrap_err().to_string().contains("not built in")); }
-        assert!(parse_as("<cfoutput>a</cfoutput>", None, SourceType::CfTemplate).is_err());
+        assert_eq!(parse_as("<cfoutput>a</cfoutput>", None, SourceType::CfTemplate).is_ok(), cfg!(feature = "cfml"));
     }
 
     /// Parses `source` as CFML script.
@@ -2745,6 +2766,13 @@ mod tests {
     #[test]
     fn a_line_comment_ends_at_a_bare_carriage_return() {
         assert_eq!(parse("// a\rvar x = 1;\r// b\rvar y = 2;", None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn cfml_loops_over_a_local_variable() {
+        let cf = parse_cf("for ( local.item in items ) { x = item; }").unwrap();
+        assert!(matches!(&cf[0].kind, StatementKind::ForLoop { item, .. } if item == "item"));
+        assert!(parse("for ( local.item in items ) { x = item; }", None).is_err());
     }
 
     #[test]

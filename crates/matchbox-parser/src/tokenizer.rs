@@ -332,6 +332,13 @@ pub fn lex_template(source: &str) -> LexedSource<'_> {
     lexer.lex()
 }
 
+/// Lexes a CFML template, whose tags start with `cf` (`<cfset>`) and not `bx:`.
+pub fn lex_cf_template(source: &str) -> LexedSource<'_> {
+    let mut lexer = Lexer::new(source, LexerMode::DefaultTemplate);
+    lexer.tag = "cf";
+    lexer.lex()
+}
+
 pub fn tokenize(source: &str) -> Vec<Token> {
     lex(source).into_owned_tokens()
 }
@@ -394,6 +401,8 @@ struct Lexer<'a> {
     trivia: Vec<Trivia>,
     mode_stack: Vec<LexerMode>,
     errors: Vec<(Span, String)>,
+    /// The prefix of a template tag: `bx:` for BoxLang and `cf` for CFML.
+    tag: &'static str,
 }
 
 impl<'a> Lexer<'a> {
@@ -407,6 +416,7 @@ impl<'a> Lexer<'a> {
             trivia: Vec::new(),
             mode_stack: vec![initial_mode],
             errors: Vec::new(),
+            tag: "bx:",
         };
         // A byte-order mark is not source text. It is skipped as whitespace and not counted in the columns,
         // so every span still indexes the source as it was given and line 1 reads like any other line.
@@ -416,6 +426,16 @@ impl<'a> Lexer<'a> {
             lexer.push_trivia(TriviaKind::Whitespace, 0, bom, 1, 1);
         }
         lexer
+    }
+
+    /// The text that ends a script island in a template: `</bx:script>` or `</cfscript>`.
+    fn script_close(&self) -> String {
+        format!("</{}script>", self.tag)
+    }
+
+    /// Whether the cursor is at the end of a template script island.
+    fn at_script_close(&self) -> bool {
+        self.source[self.pos..].starts_with(&self.script_close())
     }
 
     fn current_mode(&self) -> LexerMode {
@@ -443,11 +463,12 @@ impl<'a> Lexer<'a> {
                 LexerMode::DefaultScript => {
                     // Check for </bx:script> while in template script mode
                     if self.mode_stack_contains(LexerMode::TemplateScript) {
-                        if self.source[self.pos..].starts_with("</bx:script>") {
+                        if self.at_script_close() {
                             let start = self.pos;
                             let start_line = self.line;
                             let start_col = self.col;
-                            self.pos += 12; self.col += 12;
+                            let width = self.script_close().len();
+                            self.pos += width; self.col += width as u32;
                             self.push_token(TokenKind::ScriptEnd, start, self.pos, start_line, start_col);
                             self.pop_mode(); // DefaultScript
                             self.pop_mode(); // TemplateScript
@@ -463,13 +484,14 @@ impl<'a> Lexer<'a> {
                     self.skip_whitespace_and_comments();
                     if self.mode_stack_contains(LexerMode::TemplateScript)
                         && self.pos < self.source.len()
-                        && self.source[self.pos..].starts_with("</bx:script>")
+                        && self.at_script_close()
                     {
                         let start = self.pos;
                         let start_line = self.line;
                         let start_col = self.col;
-                        self.pos += 12;
-                        self.col += 12;
+                        let width = self.script_close().len();
+                        self.pos += width;
+                        self.col += width as u32;
                         self.push_token(TokenKind::ScriptEnd, start, self.pos, start_line, start_col);
                         self.pop_mode(); // DefaultScript
                         self.pop_mode(); // TemplateScript
@@ -540,10 +562,15 @@ impl<'a> Lexer<'a> {
                 let start = self.pos;
                 self.advance(); // consume <
                 let rest = &self.source[self.pos..];
-                // `bx:query` writes SQL, so `#expr#` in its body is an expression, as in `bx:output`.
-                if rest.starts_with("bx:script") || rest.starts_with("bx:output") || is_query_tag(rest, "bx:query") {
+                // `query` writes SQL, so `#expr#` in its body is an expression, as in `output`.
+                let tag = self.tag;
+                let width = tag.len() as u32;
+                let named = |name: &str| rest.strip_prefix(tag).is_some_and(|after| after.starts_with(name));
+                let closing = |name: &str| rest.strip_prefix('/').and_then(|r| r.strip_prefix(tag)).is_some_and(|after| after.starts_with(name));
+                let query = |text: &str, name: &str| is_query_tag(text, &format!("{tag}{name}"));
+                if named("script") || named("output") || query(rest, "query") {
                     // Check which tag
-                    let is_script = rest.starts_with("bx:script");
+                    let is_script = named("script");
                     if is_script {
                         // <bx:script ...> — switch to script parsing mode
                         self.push_token(TokenKind::ScriptStart, start, self.pos, self.line, self.col.saturating_sub(1));
@@ -559,20 +586,20 @@ impl<'a> Lexer<'a> {
                     } else {
                         // <bx:output ...> — parse component normally, push output mode
                         self.push_mode(LexerMode::TemplateOutput);
-                        self.pos += 3; self.col += 3; // skip bx:
+                        self.pos += tag.len(); self.col += width; // skip the prefix
                         self.tokenize_component_name(start);
                         self.push_mode(LexerMode::TemplateOutput);
                         return;
                     }
-                } else if rest.starts_with("bx:") {
+                } else if rest.starts_with(tag) {
                     self.push_mode(LexerMode::TemplateComponentName);
-                    self.pos += 3; self.col += 3; // skip bx:
+                    self.pos += tag.len(); self.col += width; // skip the prefix
                     self.tokenize_component_name(start);
                     return; // tokenize_component_name handles the rest
-                } else if rest.starts_with("/bx:") {
-                    let is_output_close = rest.starts_with("/bx:output") || is_query_tag(rest, "/bx:query");
+                } else if rest.strip_prefix('/').is_some_and(|r| r.starts_with(tag)) {
+                    let is_output_close = closing("output") || rest.strip_prefix('/').is_some_and(|r| query(r, "query"));
                     self.push_mode(LexerMode::TemplateEndComponent);
-                    self.pos += 4; self.col += 4; // skip /bx:
+                    self.pos += tag.len() + 1; self.col += width + 1; // skip /<prefix>
                     self.tokenize_component_name(start);
                     if is_output_close {
                         self.pop_mode();
@@ -783,6 +810,17 @@ impl<'a> Lexer<'a> {
                     break;
                 }
                 self.advance();
+                // `<cfset x.append( "a>b" )>`: a quoted string hides the `>` it holds, and a doubled quote is an
+                // escaped one.
+                if ch == '"' || ch == '\'' {
+                    while self.pos < self.source.len() {
+                        let inner = self.current_char();
+                        self.advance();
+                        if inner == ch {
+                            if self.pos < self.source.len() && self.current_char() == ch { self.advance(); } else { break; }
+                        }
+                    }
+                }
             }
             if self.pos > attr_start {
                 self.push_token(TokenKind::Identifier, attr_start, self.pos, attr_start_line, attr_start_col);
