@@ -2180,12 +2180,11 @@ impl Compiler {
 
                 let mut class_has_init = false;
                 if resolved_path.contains('.') || self.plain_class_file(&resolved_path)? {
-                    // A class that no file provides, or that is being compiled already, is built when the line runs and
-                    // not when its file compiles: a library names optional classes (TestBox's coverage browser) it
-                    // never builds in a normal run, and its classes build each other.
+                    // A class that no file provides is an error when the line runs, not when its file compiles: a library
+                    // names optional classes (TestBox's coverage browser) it never builds in a normal run.
                     let class_val = match self.load_class_from_path(&resolved_path) {
                         Ok(class_val) => class_val,
-                        Err(error) if self.is_class && ["Source file not found", "Circular class reference"].iter().any(|start| error.to_string().starts_with(start)) => {
+                        Err(error) if self.is_class && error.to_string().starts_with("Source file not found") => {
                             let class_name = Expression::new(ExpressionKind::Literal(Literal::String(vec![StringPart::Text(resolved_path)])), expr.line);
                             return self.compile_runtime_constructor(&class_name, args, expr.line);
                         }

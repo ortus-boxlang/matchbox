@@ -136,15 +136,16 @@ What changed from the plan:
 - **Open ranges** (`..10`, `1..`, `..`) use a `null` literal for the missing end. `boxAST` shows a `BoxNull` where the JVM has no node, and the VM has no meaning for it yet.
 - **An unknown extension is BoxLang script**, where the JVM reads CFML tags (`.inc`). Every caller of `parse` already assumed script.
 - **A `cfloop` form with no lowering** (`query`, `file`) stays a generic `loop` component, like other CFML tags without a dedicated node (`cfparam`, `cfdump`, `cfsetting`, `cfhttp`).
-- **Class lookup** tries the directory of the file that names the class, and inside a class a `new` of a class no file provides (or one still compiling) is built when the line runs. The JVM resolves lazily, and TestBox names optional classes.
+- **Class lookup** tries the directory of the file that names the class, and inside a class a `new` of a class no file provides fails when the line runs, not when the file compiles. The JVM resolves lazily, and TestBox names optional classes.
 - **The `cfml` feature is on by default** in the `matchbox` crate. Its size is not measured yet, and ESP32 and WebAssembly builds need it off.
 
 ## T10 report: what running TestBox needs next
 
-`new testbox.system.TestBox( bundles = [ "specs.MyFirstSpec" ] ).run()` gets through loading the whole class graph and the constructor. Each failure after that, in the order met:
+`new testbox.system.TestBox( bundles = [ "specs.MyFirstSpec" ] ).run()` first stops at compile time: `TestBox.cfc` and `BaseSpec.cfc` build each other, and MatchBox compiles every class a file names into the program, so it reports `Circular class reference`. The JVM resolves classes lazily. Fixing it means registering file classes with the VM so a `new` can build them when the line runs (item 0). A trial that deferred that `new` to run time got past it, and the run then failed as follows, in the order met:
 
-| # | Where | Missing at run time |
+| # | Where | Missing |
 | --- | --- | --- |
+| 0 | `TestBox.cfc` and `BaseSpec.cfc` | Classes that build each other: file classes registered with the VM for run-time `new` |
 | 1 | `BoxLangMappingHelper.cfc` | The `application` component: `application action="update" mappings=...;` |
 | 2 | `TestBox.cfc runRaw` | `param name="url" default={};` on a scope variable, and the `url`, `form` and `cgi` scopes a script run has |
 | 3 | `TestBox.cfc runRaw` | The `getClassMetadata( path )` BIF (and `getComponentMetadata`) |
