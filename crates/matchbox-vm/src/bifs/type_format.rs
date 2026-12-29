@@ -326,7 +326,7 @@ fn is_valid_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
                 return Err("isValid() regex requires pattern".to_string());
             };
             let input = vm.to_string(value);
-            regex::Regex::new(&pattern)
+            crate::regex_cache::plain(&pattern, false)
                 .ok()
                 .and_then(|regex| regex.find(&input))
                 .is_some_and(|matched| matched.start() == 0 && matched.end() == input.len())

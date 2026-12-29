@@ -1,7 +1,7 @@
 //! Key filters: wildcard, regex and session prefix.
 
 use super::key::CacheKey;
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 
 /// Separator BoxLang puts between an application name and a session id.
 const SESSION_ID_CONCATENATOR: &str = ":";
@@ -84,7 +84,7 @@ impl KeyFilter {
     /// Compiles `pattern` anchored at both ends.
     fn build(kind: FilterKind, pattern: &str, ignore_case: bool) -> Result<Self, regex::Error> {
         let anchored = format!(r"\A(?:{pattern})\z");
-        let pattern = RegexBuilder::new(&anchored).case_insensitive(ignore_case).build()?;
+        let pattern = crate::regex_cache::plain(&anchored, ignore_case)?;
         Ok(Self { kind, pattern })
     }
 

@@ -1,7 +1,6 @@
 use crate::types::{BxVM, BxValue};
 
 #[cfg(not(any(target_family = "wasm", target_os = "espidf")))]
-use regex::Regex;
 #[cfg(not(any(target_family = "wasm", target_os = "espidf")))]
 use std::fs::File;
 #[cfg(not(any(target_family = "wasm", target_os = "espidf")))]
@@ -44,8 +43,7 @@ pub fn system_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, St
             } else if vm.is_string_value(*arguments) || arguments.is_number() || arguments.is_bool()
             {
                 let argument_string = vm.to_string(*arguments);
-                let argument_pattern = Regex::new(r#"[^\s\"']+|\"[^\"]*\"|'[^']*'"#)
-                    .map_err(|error| error.to_string())?;
+                let argument_pattern = &*crate::regex_cache::common::COMMAND_ARGUMENT;
                 for argument in argument_pattern.find_iter(&argument_string) {
                     let argument = argument.as_str();
                     let unquoted = if argument.len() >= 2

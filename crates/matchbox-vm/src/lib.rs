@@ -6,6 +6,7 @@ pub mod number;
 pub mod struct_order;
 pub mod cache;
 pub mod paths;
+pub mod regex_cache;
 pub mod stdout;
 #[cfg(not(any(target_family = "wasm", target_os = "espidf")))]
 pub mod process_groups;
