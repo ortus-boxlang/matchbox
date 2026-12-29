@@ -75,14 +75,16 @@ struct Export<'a> {
 }
 impl<'a> Export<'a> {
     fn new(source: &'a str) -> Self {
-        let mut lines = vec![0];
+        // Line 1 starts after a byte-order mark, as in the JVM, which removes it before it parses.
+        let mut lines = vec![crate::tokenizer::leading_bom_len(source)];
         lines.extend(source.match_indices('\n').map(|(index, _)| index + 1));
         Self { source, lines }
     }
     fn point(&self, offset: usize) -> Value {
-        let line = self.lines.partition_point(|start| *start <= offset) - 1;
+        let line = self.lines.partition_point(|start| *start <= offset).saturating_sub(1);
         // ponytail: per-line UTF-16 scans; cache column offsets if minified inputs dominate.
-        json!({"line": line + 1, "column": self.source[self.lines[line]..offset].encode_utf16().count()})
+        // The offset of the byte-order mark itself is before the start of line 1: column 0.
+        json!({"line": line + 1, "column": self.source[self.lines[line].min(offset)..offset].encode_utf16().count()})
     }
     fn position(&self, span: Span) -> Value {
         json!({"start":self.point(span.start), "end":self.point(span.end)})
@@ -681,6 +683,18 @@ mod tests {
         assert_eq!(properties[1]["annotations"][0]["value"]["value"], "id");
         assert_eq!(properties[1]["annotations"][2]["value"]["value"], "1");
         assert_eq!(properties[1]["span"]["start"], source.find("property name").unwrap());
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_move_the_columns_of_line_one() {
+        let plain = Export::new("x = 1;\ny = 2;");
+        let marked = Export::new("\u{feff}x = 1;\ny = 2;");
+        // The first token starts at byte 3 and is still at column 0 of line 1, as in the JVM.
+        assert_eq!(marked.point(3), plain.point(0));
+        assert_eq!(marked.point(3 + 4), plain.point(4));
+        // Line 2 is the same, and the mark itself is at column 0.
+        assert_eq!(marked.point(3 + 7), plain.point(7));
+        assert_eq!(marked.point(0), plain.point(0));
     }
 
     #[test]

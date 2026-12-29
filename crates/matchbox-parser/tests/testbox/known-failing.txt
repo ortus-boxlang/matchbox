@@ -17,8 +17,6 @@ testbox/system/coverage/browser/templates/header.cfm
 testbox/system/coverage/browser/templates/index.cfm
 testbox/system/coverage/coverageReportWrapper.cfm
 testbox/system/coverage/stats/coverageStats.cfm
-testbox/system/mockutils/MockGenerator.cfc
-testbox/system/mockutils/Stub.cfc
 testbox/system/reports/ANTJUnitReporter.cfc
 testbox/system/reports/AgentReporter.cfc
 testbox/system/reports/CodexWikiReporter.cfc
@@ -66,9 +64,6 @@ testbox/system/runners/HTMLRunner.cfm
 testbox/system/runners/IRunner.cfc
 testbox/system/runners/StreamingRunner.cfm
 testbox/system/runners/UnitRunner.cfc
-testbox/system/util/BoxLangMappingHelper.cfc
-testbox/system/util/CFMappingHelper.cfc
-testbox/system/util/LuceeMappingHelper.cfc
 testbox/system/util/MixerUtil.cfc
 testbox/system/util/WebServer.bx
 testbox/system/util/XMLConverter.cfc
@@ -97,6 +92,5 @@ testbox/tests/specs/BaseTest.cfc
 testbox/tests/specs/RangeExpectationsSpec.bx
 testbox/tests/specs/interfaces/IReporter.cfc
 testbox/tests/specs/mockbox/MockBoxSetRangeTest.bx
-testbox/tests/specs/mockbox/MockBoxTest.cfc
 testbox/tests/specs/mockbox/MockBoxTestHarness.cfm
 testbox/tests/specsWithFailures/TeardownWithFailureTest.cfc

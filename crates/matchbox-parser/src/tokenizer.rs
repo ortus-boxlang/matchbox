@@ -304,6 +304,24 @@ impl<'a> LexedSource<'a> {
     }
 }
 
+/// The number of bytes the UTF-8 byte-order mark(s) at the start of `source` take, 0 when there is none.
+///
+/// The JVM removes every leading mark before it parses (`Parser.java`), and so does MatchBox, which skips
+/// them in the lexer instead so that spans keep indexing the source as it was given.
+///
+/// # Examples
+///
+/// ```
+/// use matchbox_parser::tokenizer::leading_bom_len;
+/// assert_eq!(leading_bom_len("\u{feff}x = 1;"), 3);
+/// assert_eq!(leading_bom_len("\u{feff}\u{feff}x"), 6);
+/// assert_eq!(leading_bom_len("x \u{feff}"), 0);
+/// assert_eq!(leading_bom_len(""), 0);
+/// ```
+pub fn leading_bom_len(source: &str) -> usize {
+    source.chars().take_while(|c| *c == '\u{feff}').count() * '\u{feff}'.len_utf8()
+}
+
 pub fn lex(source: &str) -> LexedSource<'_> {
     let mut lexer = Lexer::new(source, LexerMode::DefaultScript);
     lexer.lex()
@@ -380,7 +398,7 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn new(source: &'a str, initial_mode: LexerMode) -> Self {
-        Self {
+        let mut lexer = Self {
             source,
             pos: 0,
             line: 1,
@@ -389,7 +407,15 @@ impl<'a> Lexer<'a> {
             trivia: Vec::new(),
             mode_stack: vec![initial_mode],
             errors: Vec::new(),
+        };
+        // A byte-order mark is not source text. It is skipped as whitespace and not counted in the columns,
+        // so every span still indexes the source as it was given and line 1 reads like any other line.
+        let bom = leading_bom_len(source);
+        if bom > 0 {
+            lexer.pos = bom;
+            lexer.push_trivia(TriviaKind::Whitespace, 0, bom, 1, 1);
         }
+        lexer
     }
 
     fn current_mode(&self) -> LexerMode {
@@ -1695,4 +1721,44 @@ mod tests {
 /// Whether `rest` starts with the tag `tag` itself and not a longer name such as `bx:queryparam`.
 fn is_query_tag(rest: &str, tag: &str) -> bool {
     rest.strip_prefix(tag).is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+#[cfg(test)]
+mod bom_tests {
+    use super::*;
+
+    /// The kinds and texts of the tokens of `lexed`, and the byte offsets of the first.
+    fn shape(lexed: &LexedSource<'_>) -> (Vec<(String, String)>, usize) {
+        let tokens = lexed.tokens().iter().map(|t| (t.kind.to_string(), lexed.text(t.span).to_string())).collect();
+        (tokens, lexed.tokens().first().map_or(0, |t| t.span.start))
+    }
+
+    /// A leading mark changes no token, only the offsets (by its 3 bytes), in a script and in a template.
+    #[test]
+    fn a_leading_byte_order_mark_is_skipped() {
+        for (source, lexer) in [("x = 1;", lex as fn(&str) -> LexedSource<'_>), ("<bx:output>#x#</bx:output>", lex_template)] {
+            let marked = format!("\u{feff}{source}");
+            let (plain_tokens, plain_start) = shape(&lexer(source));
+            let (marked_tokens, marked_start) = shape(&lexer(&marked));
+            assert_eq!(marked_tokens, plain_tokens, "{source}");
+            assert_eq!(marked_start, plain_start + 3, "{source}");
+        }
+    }
+
+    /// The mark is whitespace trivia over bytes 0 to 3, and the columns do not count it.
+    #[test]
+    fn the_mark_is_trivia_and_not_a_column() {
+        let lexed = lex("\u{feff}x = 1;");
+        let first = lexed.trivia().first().expect("the mark is trivia");
+        assert_eq!((first.kind, first.span.start, first.span.end), (TriviaKind::Whitespace, 0, 3));
+        let token = lexed.tokens().first().expect("a token");
+        assert_eq!((token.span.line, token.span.col), (1, 1), "the first token is at column 1, as without the mark");
+    }
+
+    /// Every leading mark goes, and one inside the text is left alone.
+    #[test]
+    fn only_the_leading_marks_are_skipped() {
+        assert_eq!(shape(&lex("\u{feff}\u{feff}x")).1, 6);
+        assert!(lex("x \u{feff}").errors().len() >= lex("x ").errors().len());
+    }
 }
