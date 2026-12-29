@@ -984,6 +984,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Consumes an optional parameter type and returns its spelling.
+    ///
+    /// A type is one name or a dotted path such as `testbox.system.TestResult`, and only counts as a type when
+    /// another name follows it (the parameter's own name). Returns `None` without consuming anything otherwise.
+    fn parse_param_type(&mut self) -> Option<String> {
+        if !matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Function)) { return None; }
+        let mut len = 1;
+        while self.kind(len) == Some(TokenKind::Dot) && self.name_at(len + 1) { len += 2; }
+        if !self.name_at(len) { return None; }
+        let mut type_name = String::new();
+        for _ in 0..len { type_name.push_str(&self.advance_lexeme().unwrap_or_default()); }
+        Some(type_name)
+    }
+
     /// Parses parameter declarations, returning an error for malformed names or defaults.
     fn parse_params(&mut self) -> Result<Vec<FunctionParam>> {
         let mut params = Vec::new();
@@ -995,11 +1009,7 @@ impl<'a> Parser<'a> {
             let required = self.peek_is(TokenKind::Required)
                 && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Comma | TokenKind::RightParen));
             if required { self.pos += 1; }
-            let type_name = if matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Function)) && self.name_at(1) {
-                Some(self.advance_lexeme().unwrap_or_default())
-            } else {
-                None
-            };
+            let type_name = self.parse_param_type();
             if self.kind(0).is_some_and(|kind| matches!(kind, TokenKind::True | TokenKind::False | TokenKind::Null)) {
                 return Err(self.error_expected(TokenKind::Identifier).into());
             }
@@ -2603,6 +2613,34 @@ mod tests {
             }
             other => panic!("Expected VariableDecl, got {:?}", other),
         }
+    }
+
+    /// Returns the `(type, name, required)` of each parameter of the first function in `source`.
+    fn param_shapes(source: &str) -> Vec<(Option<String>, String, bool)> {
+        match &parse(source, None).unwrap()[0].kind {
+            StatementKind::FunctionDecl { params, .. } =>
+                params.iter().map(|p| (p.type_name.clone(), p.name.clone(), p.required)).collect(),
+            other => panic!("Expected FunctionDecl, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_parameter_type_may_be_a_dotted_path() {
+        let shapes = param_shapes("function f( required testbox.system.TestResult r, a.B c, string d, e ) {}");
+        assert_eq!(shapes, vec![
+            (Some("testbox.system.TestResult".into()), "r".into(), true),
+            (Some("a.B".into()), "c".into(), false),
+            (Some("string".into()), "d".into(), false),
+            (None, "e".into(), false),
+        ]);
+    }
+
+    #[test]
+    fn a_parameter_named_like_a_path_head_is_still_a_name() {
+        assert_eq!(param_shapes("function f( required = 1, a = 2 ) {}"), vec![
+            (None, "required".into(), false),
+            (None, "a".into(), false),
+        ]);
     }
 
     #[test]
