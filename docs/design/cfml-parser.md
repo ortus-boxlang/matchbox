@@ -42,16 +42,30 @@ From the grammar and token diff:
 - Tag comments `<!--- --->`, `cf`-prefixed script components (`cfhttp(...)`), the generic script component form `name attr=value { }`, custom tags (`<cf_name>`, `<cfmodule>`) and the taglib prefix.
 - `import "string"`, `catch ( var e )`, a struct key that is a dotted name, a semicolon after a lambda body.
 
-## Baselines (measured 2026-12-29 with MatchBox `--bx-printAST`)
+## Baselines (measured 2026-12-29 on `develop` `6a011f7`, TestBox `4cc1081`, by the harness)
 
-| Corpus | Parses today |
+| Files | Fail | Of |
+| --- | --- | --- |
+| TestBox `.cfc` | 44 | 153 |
+| TestBox `.cfm` | 50 | 50 (no CFML template parser yet) |
+| TestBox `.bx` | 3 | 33 |
+| TestBox `.bxm` | 5 | 7 |
+| TestBox `.bxs`, our `specs/` | 0 | 5, 1 |
+| JVM test files `.bx` and `.bxs` | 136 | 812 |
+
+`component extends=...`, `accessors=...` and `implements=...` already parse on `develop`. What stops the 44 `.cfc` files, by the first error of each:
+
+| Cause | Files |
 | --- | --- |
-| TestBox `.cfc` (152) | 21 |
-| TestBox `.cfm` (50) | 0 |
-| TestBox `.bx` (33) | 30 (fails: `@accessors( true )` before `class`, `..` ranges) |
-| JVM test corpus `.bx` and `.bxs` (812) | 676 (83%) |
+| Dotted type in a parameter: `required testbox.system.TestResult results` | 22 |
+| A UTF-8 byte-order mark at the start of the file | 17 |
+| Tag-based component (`<cfcomponent>`, `<cffunction>`) | 3 |
+| `assert( cond, "msg" )`: a BoxLang statement keyword, where CFML has a function | 1 |
+| A parameter default written `boolean x =true` | 1 |
+| A struct literal written `"key" = value` | 1 |
+| An unterminated string inside a tag component | 1 |
 
-Most TestBox `.cfc` failures are one construct, `component` with attributes (`extends`, `accessors`, `implements`). Others: a leading byte-order mark, tag-based components, dotted parameter types, `var` as an argument name, `param name= default=`. Each file stops at its first error, so these are lower bounds. The 136 JVM `.bx` and `.bxs` failures are mostly `expected identifier, found >` (30), `expected '=' or compound assignment after var target` (20), `found {` (17), `found [` (16) and `@` (9); some fixtures may be deliberately invalid, which the per-file comparison will show.
+The 3 `.bx` failures are `@accessors( true )` before `class` and two range uses (`..`). The 5 `.bxm` failures are BoxLang template gaps, not CFML. Each file stops at its first error, so the counts are lower bounds. Accepting a file is necessary and not sufficient: whether its AST is the JVM's is checked against `boxAST` by hand.
 
 ## Harness: TestBox itself
 
@@ -97,20 +111,20 @@ pub fn transpile_cf(ast: Vec<Statement>) -> Vec<Statement>;
 
 ## Tasks (each one small pull request, driven by the next failing TestBox file)
 
-| # | Task | TestBox files it unblocks (measured) | Done when |
+| # | Task | Files it unblocks (measured) | Done when |
 | --- | --- | --- | --- |
-| T1 | The harness above: `VERSION`, `fetch.sh`, one real spec, `known-failing.txt` and the test. No product code | all | The test passes with the baseline list |
-| T2 | `SourceType`, `source_type_of`, `parse_as`; a leading byte-order mark is skipped | about 15 `.cfc` that fail at line 1 | The `.cfc` files that only fail on that parse |
-| T3 | `component` as a class keyword with its attributes (`extends`, `accessors`, `implements`, ...) and `interface`, reusing the BoxLang class path | about 106 `.cfc` | Script CFCs without other CFML-only forms parse |
-| T4 | The small CFML-only script forms, one per PR, in the order TestBox meets them: `param name= default=`, `var` as an argument name, dotted parameter types, `elseif`, `catch ( var e )`, `import "string"`, the generic and `cf`-prefixed script components | 1 to 3 files each | Every script CFC and `.cfs` of TestBox parses |
-| T5 | `transpile_cf`, mirroring the JVM visitor method by method (16 node kinds), the order TestBox meets them | none parse-wise | The AST of a TestBox file equals the JVM's `boxAST( cfscript )` for the files compared by hand, and the pass handles all 16 kinds |
-| T6 | The CFML tag layer on the template parser: `cfoutput`, `cfif`, `cfelseif`, `cfelse`, `cfset`, `cfloop`, `cfparam`, `cfinclude`, `cfsavecontent`, `cfscript`, `cftry`, `cfdump`, `cfsetting`, tag comments `<!--- --->` | 50 `.cfm` | Every TestBox `.cfm` parses |
-| T7 | Tag-based components and functions: `cfcomponent`, `cffunction`, `cfargument`, `cfinterface` | about 4 `.cfc` | Every TestBox `.cfc` parses |
-| T8 | The three BoxLang gaps TestBox hits: `@accessors( true )` before `class`, and the range operators | 3 `.bx` | Every TestBox `.bx` parses |
-| T9 | Runtime: `validClassExtensions`, the class lookup for `.cfc`, and the include lookup for `.cfm` and `.cfs` | n/a | `new testbox.system.TestBox()` loads `TestBox.cfc` |
-| T10 | Run TestBox's own suite under MatchBox and list what is missing at runtime | n/a | A report: each failure, its cause, the fix or the open item |
+| T1 | The harness above. No product code (#387) | all | The test passes with the baseline list |
+| T2 | A leading byte-order mark is skipped, by the lexer, in every dialect | 17 `.cfc` | Those files leave `known-failing.txt` |
+| T3 | `SourceType`, `source_type_of` and `parse_as`, with the dialect inside the parser; dotted types in parameters | 22 `.cfc` | Those files leave the list |
+| T4 | The dialect differences, one per pull request, in the order TestBox meets them: `assert` as a function in CFML, `"key" = value` in a struct literal, `type x =default`, then the rest of the table in this document (`elseif`, `catch ( var e )`, `import "string"`, `param name= default=`, `var` as an argument name, the generic and `cf`-prefixed script components) | 1 to 3 files each | Every script CFC of TestBox parses |
+| T5 | `transpile_cf`, mirroring the JVM visitor method by method (16 node kinds), in the order TestBox meets them | none parse-wise | The AST of the compared TestBox files equals the JVM's `boxAST( cfscript )`, and the pass handles all 16 kinds |
+| T6 | The CFML tag layer on the template parser: `cfoutput`, `cfif`, `cfelseif`, `cfelse`, `cfset`, `cfloop`, `cfparam`, `cfinclude`, `cfsavecontent`, `cfscript`, `cftry`, `cfdump`, `cfsetting`, tag comments `<!--- --->` | 50 `.cfm` | Every TestBox `.cfm` parses, and the harness stops treating `.cfm` as failing |
+| T7 | Tag-based components and functions: `cfcomponent`, `cffunction`, `cfargument`, `cfinterface` | 4 `.cfc` | Every TestBox `.cfc` parses |
+| T8 | The BoxLang gaps TestBox hits: `@accessors( true )`, the range operators, the `.bxm` template gaps | 3 `.bx`, 5 `.bxm` | Every TestBox `.bx` and `.bxm` parses |
+| T9 | Runtime: `validClassExtensions` (default `bx`, plus `cfc` with the `cfml` feature), the class lookup for `.cfc`, the include lookup for `.cfm` and `.cfs` | n/a | `new testbox.system.TestBox()` loads `TestBox.cfc` |
+| T10 | Run TestBox's own suite and our `specs/` under MatchBox and list what is missing at runtime | n/a | A report: each failure, its cause, the fix or the open item |
 
-After T10, the remaining BoxLang and CFML grammar differences listed above that TestBox does not use are closed one by one with a short Rust test each, for full parity. They are listed, not skipped.
+After T10, the BoxLang and CFML grammar differences TestBox does not use are closed one by one with a short Rust test each, for full parity. They are listed in this document, not skipped.
 
 Out of scope until asked: a `cftranspile` command (it needs an AST pretty printer, which MatchBox does not have), the Adobe flavor switch (the compat module), and any change to TestBox source (each one would be listed here with its reason).
 
