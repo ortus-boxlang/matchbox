@@ -55,12 +55,21 @@ Most TestBox `.cfc` failures are one construct, `component` with attributes (`ex
 
 ## Harness: TestBox itself
 
-No corpus copy, no stored ASTs, no fingerprints. TestBox (pinned commit, read from `TESTBOX_DIR`) is the harness, in two steps:
+TestBox is a pinned download, not vendored. Everything lives next to the parser, in `crates/matchbox-parser/tests/`:
 
-1. **Parse.** One integration test, `tests/testbox_parse_tests.rs`, skipped unless `TESTBOX_DIR` is set. It parses every `.cfc`, `.cfm`, `.cfs`, `.bx`, `.bxs` and `.bxm` file of TestBox through the public entry point for its source type. A constant list of files that still fail lives in the test and may only shrink: the test fails when a listed file starts to pass, or any other fails.
-2. **Run.** TestBox's own test suite (`tests/`, 89 `.cfc` and 22 `.bx` specs that test TestBox) run under MatchBox. This is the real proof, and it is task T10.
+| Path | What |
+| --- | --- |
+| `testbox/VERSION` | The TestBox commit the harness is pinned to |
+| `testbox/fetch.sh` | Downloads that commit (about 2 MB) into `target/testbox/<commit>`, which git ignores. `TESTBOX_DIR` points the test at another checkout |
+| `testbox/specs/` | Specs of our own, real TestBox specs written the way users write them. The first is a BDD `.cfc`. T10 runs them, and the test harness written later in BX classes builds on them |
+| `testbox/known-failing.txt` | The files that do not parse yet, sorted, one per line. It may only shrink |
+| `testbox_parse.rs` | The test: parses every `.cfc`, `.cfm`, `.cfs`, `.bx`, `.bxs` and `.bxm` file of the download and of `specs/`, and fails when the set of failing files differs from `known-failing.txt` in either direction. It skips, with a note, when TestBox is not downloaded |
+
+Each task below removes lines from `known-failing.txt`, so the diff of its pull request is the progress. Bumping the pinned commit regenerates the list (`TESTBOX_REGENERATE=1`).
 
 When the AST of a file looks wrong, the JVM is asked live (`boxAST( source, sourceType )` on the jar, as the other oracles do) and the two are compared by hand. If that becomes frequent a small diff tool is added then, not before.
+
+The end proof is T10: TestBox's own suite (`tests/`, 89 `.cfc` and 22 `.bx` specs that test TestBox) and our `specs/` run under MatchBox.
 
 ## API shape
 
@@ -90,7 +99,7 @@ pub fn transpile_cf(ast: Vec<Statement>) -> Vec<Statement>;
 
 | # | Task | TestBox files it unblocks (measured) | Done when |
 | --- | --- | --- | --- |
-| T1 | The harness test and the baseline list. No product code | all | The test lists the baseline (`.cfc` 21 of 152, `.cfm` 0 of 50, `.bx` 30 of 33) |
+| T1 | The harness above: `VERSION`, `fetch.sh`, one real spec, `known-failing.txt` and the test. No product code | all | The test passes with the baseline list |
 | T2 | `SourceType`, `source_type_of`, `parse_as`; a leading byte-order mark is skipped | about 15 `.cfc` that fail at line 1 | The `.cfc` files that only fail on that parse |
 | T3 | `component` as a class keyword with its attributes (`extends`, `accessors`, `implements`, ...) and `interface`, reusing the BoxLang class path | about 106 `.cfc` | Script CFCs without other CFML-only forms parse |
 | T4 | The small CFML-only script forms, one per PR, in the order TestBox meets them: `param name= default=`, `var` as an argument name, dotted parameter types, `elseif`, `catch ( var e )`, `import "string"`, the generic and `cf`-prefixed script components | 1 to 3 files each | Every script CFC and `.cfs` of TestBox parses |
