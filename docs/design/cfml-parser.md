@@ -6,7 +6,7 @@ Status: analysis and plan, no code. Goal: MatchBox runs TestBox, whose core is C
 
 1. **Same approach as the JVM.** Two front ends, one AST. The BoxLang parser and the CFML parser both produce the BoxLang AST, and a CFML-to-BoxLang pass maps the CFML-only forms onto it. Everything after the parser (compiler, VM, `boxAST`) sees one AST.
 2. **Full parity, both languages.** Not a TestBox subset. The BoxLang parser is brought to parity first, because the two grammars are almost the same and the CFML parser reuses it.
-3. **The JVM is the oracle**, as for the cache and the scheduler: `boxAST( source, sourceType )` takes `script`, `template`, `cfscript` and `cftemplate`. MatchBox's `boxAST` output is compared with it on a corpus.
+3. **The JVM is the oracle**, asked live: `boxAST( source, sourceType )` takes `script`, `template`, `cfscript` and `cftemplate`. TestBox is the harness (see below), with no separate corpus.
 
 ## How the JVM does it (BoxLang `development`)
 
@@ -53,26 +53,57 @@ From the grammar and token diff:
 
 Most TestBox `.cfc` failures are one construct, `component` with attributes (`extends`, `accessors`, `implements`). Others: a leading byte-order mark, tag-based components, dotted parameter types, `var` as an argument name, `param name= default=`. Each file stops at its first error, so these are lower bounds. The 136 JVM `.bx` and `.bxs` failures are mostly `expected identifier, found >` (30), `expected '=' or compound assignment after var target` (20), `found {` (17), `found [` (16) and `@` (9); some fixtures may be deliberately invalid, which the per-file comparison will show.
 
-## Oracle and corpus
+## Harness: TestBox itself
 
-- **Corpus.** The JVM repo's own test files (491 `.bx`, 359 `.cfc`, 320 `.bxs`, 63 `.cfm`, 44 `.bxm`, 24 `.cfs`) and TestBox (about 270 files).
-- **Comparison.** For each file, `boxAST` on the JVM (with the right `sourceType`) against `boxAST` on MatchBox, node by node: `ASTType`, the fields, and the positions. A file passes when they are equal; a file listed in a known-differences file is allowed to differ and must say why. MatchBox's exporter is a "bounded schema" today (`docs/ast-inspection.md`), so closing its gaps is part of the work.
-- **Ratchet.** Like the other oracles, a list of files that still fail may only shrink, and `cargo test` fails when one starts to pass or any other fails.
-- **Second oracle.** The JVM's `cftranspile` tool (`.cfc` to `.bx`, `.cfm` to `.bxm`) for the transpile pass: compare the transpiled source.
+No corpus copy, no stored ASTs, no fingerprints. TestBox (pinned commit, read from `TESTBOX_DIR`) is the harness, in two steps:
 
-## Tasks
+1. **Parse.** One integration test, `tests/testbox_parse_tests.rs`, skipped unless `TESTBOX_DIR` is set. It parses every `.cfc`, `.cfm`, `.cfs`, `.bx`, `.bxs` and `.bxm` file of TestBox through the public entry point for its source type. A constant list of files that still fail lives in the test and may only shrink: the test fails when a listed file starts to pass, or any other fails.
+2. **Run.** TestBox's own test suite (`tests/`, 89 `.cfc` and 22 `.bx` specs that test TestBox) run under MatchBox. This is the real proof, and it is task T10.
 
-| # | Task | Done when |
-| --- | --- | --- |
-| P0 | Oracle harness: record the JVM `boxAST` of the corpus once, compare in a test, ratchet file | The harness runs and lists the failures |
-| P1 | BoxLang parser parity: the shared grammar and the BoxLang-only forms | The `.bx`, `.bxs` and `.bxm` corpus matches |
-| P2 | CFML script (`cfscript`, `.cfc`): the dialect switch, attributed `component`, the CFML-only forms | The `.cfc` and `.cfs` corpus matches (TestBox script CFCs first) |
-| P3 | CFML templates (`cftemplate`, `.cfm`): the tag layer on the template parser | The `.cfm` corpus matches |
-| P4 | Tag-based components and functions | The tag-style `.cfc` files match |
-| P5 | The CFML-to-BoxLang pass | The `cftranspile` oracle matches |
-| P6 | Run TestBox and list the missing runtime features | A report of what fails and why |
+When the AST of a file looks wrong, the JVM is asked live (`boxAST( source, sourceType )` on the jar, as the other oracles do) and the two are compared by hand. If that becomes frequent a small diff tool is added then, not before.
 
-P1 comes before P2 because the CFML parser reuses the BoxLang one; a gap fixed once serves both.
+## API shape
+
+Same split as the JVM: `BoxSourceType` and `Parser.parse( source, type )`, and `CFParser` with `transpile` on by default.
+
+```rust
+/// What a source is. The JVM's `BoxSourceType`.
+pub enum SourceType { BoxScript, BoxTemplate, CfScript, CfTemplate }
+
+/// Parses `source` as `ty`. A CFML type yields the BoxLang AST: the transpile pass runs inside, as in the JVM.
+pub fn parse_as(source: &str, filename: Option<&str>, ty: SourceType) -> Result<Vec<Statement>>;
+
+/// The source type of a file: by extension, and for `.cfc` by content (a file that starts with a tag is a template), as `Parser.java` does.
+pub fn source_type_of(filename: &str, source: &str) -> SourceType;
+
+/// The CFML-to-BoxLang pass. The JVM's `CFTranspilerVisitor`, one method per node it visits.
+pub fn transpile_cf(ast: Vec<Statement>) -> Vec<Statement>;
+```
+
+- `parse` and `parse_bxm` stay as the BoxLang entries. Callers that read a file use `source_type_of` and `parse_as`.
+- `boxAST( sourceType = "cfscript" | "cftemplate" )` accepts the two CFML values, as the JVM signature already does.
+- The dialect lives in the tokenizer (`LexerMode`) and in the places the grammars differ (about 340 lines). Everything the grammars share is one code path.
+- The transpile pass does exactly what `CFTranspilerVisitor` does and nothing in the parser does it: the parser emits what `CFParser` emits with `transpile` off, so both stages can be checked.
+- Runtime: a `validClassExtensions` setting (default `bx` and `cfc`) read by the class lookup, as in the JVM.
+
+## Tasks (each one small pull request, driven by the next failing TestBox file)
+
+| # | Task | TestBox files it unblocks (measured) | Done when |
+| --- | --- | --- | --- |
+| T1 | The harness test and the baseline list. No product code | all | The test lists the baseline (`.cfc` 21 of 152, `.cfm` 0 of 50, `.bx` 30 of 33) |
+| T2 | `SourceType`, `source_type_of`, `parse_as`; a leading byte-order mark is skipped | about 15 `.cfc` that fail at line 1 | The `.cfc` files that only fail on that parse |
+| T3 | `component` as a class keyword with its attributes (`extends`, `accessors`, `implements`, ...) and `interface`, reusing the BoxLang class path | about 106 `.cfc` | Script CFCs without other CFML-only forms parse |
+| T4 | The small CFML-only script forms, one per PR, in the order TestBox meets them: `param name= default=`, `var` as an argument name, dotted parameter types, `elseif`, `catch ( var e )`, `import "string"`, the generic and `cf`-prefixed script components | 1 to 3 files each | Every script CFC and `.cfs` of TestBox parses |
+| T5 | `transpile_cf`, mirroring the JVM visitor method by method (16 node kinds), the order TestBox meets them | none parse-wise | The AST of a TestBox file equals the JVM's `boxAST( cfscript )` for the files compared by hand, and the pass handles all 16 kinds |
+| T6 | The CFML tag layer on the template parser: `cfoutput`, `cfif`, `cfelseif`, `cfelse`, `cfset`, `cfloop`, `cfparam`, `cfinclude`, `cfsavecontent`, `cfscript`, `cftry`, `cfdump`, `cfsetting`, tag comments `<!--- --->` | 50 `.cfm` | Every TestBox `.cfm` parses |
+| T7 | Tag-based components and functions: `cfcomponent`, `cffunction`, `cfargument`, `cfinterface` | about 4 `.cfc` | Every TestBox `.cfc` parses |
+| T8 | The three BoxLang gaps TestBox hits: `@accessors( true )` before `class`, and the range operators | 3 `.bx` | Every TestBox `.bx` parses |
+| T9 | Runtime: `validClassExtensions`, the class lookup for `.cfc`, and the include lookup for `.cfm` and `.cfs` | n/a | `new testbox.system.TestBox()` loads `TestBox.cfc` |
+| T10 | Run TestBox's own suite under MatchBox and list what is missing at runtime | n/a | A report: each failure, its cause, the fix or the open item |
+
+After T10, the remaining BoxLang and CFML grammar differences listed above that TestBox does not use are closed one by one with a short Rust test each, for full parity. They are listed, not skipped.
+
+Out of scope until asked: a `cftranspile` command (it needs an AST pretty printer, which MatchBox does not have), the Adobe flavor switch (the compat module), and any change to TestBox source (each one would be listed here with its reason).
 
 ## Decisions on the open questions
 
