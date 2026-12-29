@@ -124,6 +124,34 @@ pub fn transpile_cf(ast: Vec<Statement>) -> Vec<Statement>;
 | T9 | Runtime: `validClassExtensions` (default `bx`, plus `cfc` with the `cfml` feature), the class lookup for `.cfc`, the include lookup for `.cfm` and `.cfs` | n/a | `new testbox.system.TestBox()` loads `TestBox.cfc` |
 | T10 | Run TestBox's own suite and our `specs/` under MatchBox and list what is missing at runtime | n/a | A report: each failure, its cause, the fix or the open item |
 
+## Status
+
+All of T1 to T9 are done in one pull request, one commit per step, so any step reverts alone. Every file of the pinned TestBox (`.cfc`, `.cfm`, `.bx`, `.bxm`) and our `specs/` parses, and `known-failing.txt` is empty. The harness also requires a class or interface declaration from every `.cfc` and `.bx`, so a component that parses as loose statements does not pass.
+
+What changed from the plan:
+
+- **T2 unblocked 6 of the 17 BOM files.** The other 11 had a second cause (tag components, `"#a#.#b#" = v`, `.bxm` templates, a CR-only line ending).
+- **T5 moved after T10.** The JVM pass leans on maps the compat module supplies (BIF names, identifiers, component attributes) and on runtime flavor switches. It is built node by node from what TestBox's run needs, not ahead of it.
+- **Quoted-string assignment** (`"#scope#.#name#" = v`) reads as `setVariable( path, value )`, which is what the JVM does at run time. The `boxAST` export differs from the JVM's `BoxAssignment` there.
+- **Open ranges** (`..10`, `1..`, `..`) use a `null` literal for the missing end. `boxAST` shows a `BoxNull` where the JVM has no node, and the VM has no meaning for it yet.
+- **An unknown extension is BoxLang script**, where the JVM reads CFML tags (`.inc`). Every caller of `parse` already assumed script.
+- **A `cfloop` form with no lowering** (`query`, `file`) stays a generic `loop` component, like other CFML tags without a dedicated node (`cfparam`, `cfdump`, `cfsetting`, `cfhttp`).
+- **Class lookup** tries the directory of the file that names the class, and inside a class a `new` of a class no file provides (or one still compiling) is built when the line runs. The JVM resolves lazily, and TestBox names optional classes.
+- **The `cfml` feature is on by default** in the `matchbox` crate. Its size is not measured yet, and ESP32 and WebAssembly builds need it off.
+
+## T10 report: what running TestBox needs next
+
+`new testbox.system.TestBox( bundles = [ "specs.MyFirstSpec" ] ).run()` gets through loading the whole class graph and the constructor. Each failure after that, in the order met:
+
+| # | Where | Missing at run time |
+| --- | --- | --- |
+| 1 | `BoxLangMappingHelper.cfc` | The `application` component: `application action="update" mappings=...;` |
+| 2 | `TestBox.cfc runRaw` | `param name="url" default={};` on a scope variable, and the `url`, `form` and `cgi` scopes a script run has |
+| 3 | `TestBox.cfc runRaw` | The `getClassMetadata( path )` BIF (and `getComponentMetadata`) |
+| 4 | `TestBox.cfc testBundle` | `createObject( "component", path )` |
+
+Items 1 to 3 were stubbed in a scratch copy of TestBox to reach the next one. Not checked yet: `catch ( "Application" e )` with a quoted type, the `output` default of CFML functions (tag bodies print their whitespace until `transpile_cf` sets it), and everything after item 4. Each item is a BoxLang feature the JVM has, so each is a pull request of its own against the JVM's behavior.
+
 After T10, the BoxLang and CFML grammar differences TestBox does not use are closed one by one with a short Rust test each, for full parity. They are listed in this document, not skipped.
 
 Out of scope until asked: a `cftranspile` command (it needs an AST pretty printer, which MatchBox does not have), the Adobe flavor switch (the compat module), and any change to TestBox source (each one would be listed here with its reason).
