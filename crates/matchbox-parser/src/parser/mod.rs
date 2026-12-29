@@ -662,7 +662,7 @@ impl<'a> Parser<'a> {
         let mut attributes = Vec::new();
         while self.peek_is(TokenKind::At) {
             self.pos += 1;
-            let name = self.expect_get(TokenKind::Identifier)?;
+            let name = self.expect_name()?;
             let args = if self.peek_is(TokenKind::LeftParen) {
                 self.pos += 1;
                 let args = self.parse_args()?;
@@ -737,7 +737,8 @@ impl<'a> Parser<'a> {
         let name = self.expect_get(TokenKind::Identifier)?;
         let name = if name.eq_ignore_ascii_case("bx") {
             self.expect(TokenKind::Colon)?;
-            self.expect_get(TokenKind::Identifier)?
+            // The name may be a keyword, as in `bx:param name="x" default="";`.
+            if self.name_at(0) { self.advance_lexeme().unwrap_or_default() } else { self.expect_get(TokenKind::Identifier)? }
         } else { name };
         let mut attributes = Vec::new();
         // An attribute name may be a keyword (`class="Job"`) when a value follows it.
@@ -1886,7 +1887,8 @@ impl<'a> Parser<'a> {
                 .map(|t| &self.source[t.span.start..t.span.end])
                 .unwrap_or("");
             let op = self.binary_operator_lexeme(op_kind, raw);
-            let right = self.parse_binary(op_prec + 1)?;
+            let is_range = matches!(op_kind, TokenKind::DotDot | TokenKind::DotDotLess | TokenKind::GreaterDotDot | TokenKind::GreaterDotDotLess);
+            let right = if is_range && !self.starts_operand() { self.open_range_end(line) } else { self.parse_binary(op_prec + 1)? };
             let next_line = self.peek_line();
 
             // Check for compound assignment after binary expression
@@ -1954,9 +1956,28 @@ impl<'a> Parser<'a> {
         Ok(expression.with_span(self.span_since(start)))
     }
 
+    /// Whether the token under the cursor can begin an operand, and so is not the end of an expression.
+    fn starts_operand(&self) -> bool {
+        !matches!(self.peek_kind(), None | Some(TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace
+            | TokenKind::Semicolon | TokenKind::Comma | TokenKind::Colon))
+    }
+
+    /// The placeholder for an open end of a range such as `..10` or `1..`.
+    fn open_range_end(&self, line: u32) -> Expression {
+        Expression::new(ExpressionKind::Literal(Literal::Null), line)
+    }
+
     fn parse_unary_inner(&mut self) -> Result<Expression> {
         let line = self.peek_line();
         match self.peek_kind() {
+            // `..10`, `..<10` and the bare `..`: a range with no start.
+            Some(TokenKind::DotDot | TokenKind::DotDotLess) => {
+                let raw = self.peek_lexeme().unwrap_or("").to_string();
+                let op_kind = self.advance().unwrap_or(TokenKind::Eof);
+                let op = self.binary_operator_lexeme(op_kind, &raw);
+                let right = if self.starts_operand() { self.parse_binary(9)? } else { self.open_range_end(line) };
+                Ok(Expression::new(ExpressionKind::Binary { left: Box::new(self.open_range_end(line)), operator: op, right: Box::new(right) }, line))
+            }
             Some(TokenKind::Bang) | Some(TokenKind::Not) => {
                 self.pos += 1;
                 let expr = self.parse_unary()?;
@@ -2773,6 +2794,28 @@ mod tests {
         let cf = parse_cf("for ( local.item in items ) { x = item; }").unwrap();
         assert!(matches!(&cf[0].kind, StatementKind::ForLoop { item, .. } if item == "item"));
         assert!(parse("for ( local.item in items ) { x = item; }", None).is_err());
+    }
+
+    #[test]
+    fn a_range_may_leave_either_end_open() {
+        for source in ["x = 1..10;", "x = ..10;", "x = 1..;", "x = ..;", "x = ..<10;", "x = (0..100).step( 5 );", "f( data = 1.. );", "x = 1>..<1;"] {
+            parse(source, None).unwrap_or_else(|error| panic!("{source}: {error}"));
+        }
+        let ast = parse("x = ..10;", None).unwrap();
+        let StatementKind::Expression(Expression { kind: ExpressionKind::Assignment { value, .. }, .. }) = &ast[0].kind else { panic!() };
+        assert!(matches!(&value.kind, ExpressionKind::Binary { left, operator, .. } if operator == ".." && matches!(left.kind, ExpressionKind::Literal(Literal::Null))), "{:?}", value.kind);
+    }
+
+    #[test]
+    fn an_annotation_may_be_named_like_a_keyword() {
+        let ast = parse("@accessors( true )\nclass { }", None).unwrap();
+        assert!(matches!(&ast[0].kind, StatementKind::ClassDecl { attributes, .. } if attributes[0].name == "accessors"));
+    }
+
+    #[test]
+    fn a_prefixed_script_component_may_be_named_like_a_keyword() {
+        let ast = parse("bx:param name=\"url.a\" default=\"b\" type=\"string\";", None).unwrap();
+        assert!(matches!(&ast[0].kind, StatementKind::Component { name, attributes, .. } if name == "param" && attributes.len() == 3));
     }
 
     #[test]

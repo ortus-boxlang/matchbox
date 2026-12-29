@@ -1,10 +1,2 @@
-testbox/bx/tests/index.bxm
-testbox/bx/tests/runner.bxm
 testbox/system/MockBox.cfc
 testbox/system/util/MixerUtil.cfc
-testbox/system/util/WebServer.bx
-testbox/system/util/XMLConverter.cfc
-testbox/tests/index.bxm
-testbox/tests/runner.bxm
-testbox/tests/specs/RangeExpectationsSpec.bx
-testbox/tests/specs/mockbox/MockBoxSetRangeTest.bx

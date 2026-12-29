@@ -272,7 +272,8 @@ impl<'a> TemplateParser<'a> {
             Some(TokenKind::ComponentClose) => {
                 self.pos += 1;
                 let lower = name.to_ascii_lowercase();
-                let bodyless = matches!(lower.as_str(), "header" | "abort" | "location" | "cookie" | "queryparam" | "dbinfo")
+                let bodyless = matches!(lower.as_str(), "header" | "abort" | "location" | "cookie" | "queryparam" | "dbinfo"
+                    | "param" | "dump" | "setting" | "argument" | "property" | "httpparam")
                     || ((lower == "content" || self.cfml) && !self.has_closing_tag(name));
                 if bodyless {
                     return Ok(Some(component_statement(name, attributes, None, line)?));
@@ -541,6 +542,10 @@ impl<'a> TemplateParser<'a> {
         let mut finally_branch = None;
         // Handle catch blocks
         loop {
+            // Whitespace between the catch tags is not output.
+            while self.peek_kind() == Some(TokenKind::ContentText) && self.peek_lexeme().is_some_and(|text| text.trim().is_empty()) {
+                self.pos += 1;
+            }
             if self.peek_kind() == Some(TokenKind::ComponentName) {
                 let name = self.peek_lexeme().unwrap_or("").to_ascii_lowercase();
                 if name == "catch" {
@@ -1005,5 +1010,12 @@ mod tests {
     fn a_cf_loop_without_a_lowering_stays_a_component() {
         let ast = cf("<cfloop query=\"q\" startrow=\"1\">a</cfloop>");
         assert!(matches!(&ast[0].kind, StatementKind::Component { name, body: Some(_), .. } if name == "loop"));
+    }
+
+    #[test]
+    fn whitespace_between_catch_and_the_closing_try_is_ignored() {
+        let ast = cf("<cftry>\n<cfset a = 1>\n<cfcatch>\nx\n</cfcatch>\n</cftry>after");
+        assert_eq!(ast.len(), 2);
+        assert!(matches!(&ast[0].kind, StatementKind::TryCatch { catches, .. } if catches.len() == 1));
     }
 }
