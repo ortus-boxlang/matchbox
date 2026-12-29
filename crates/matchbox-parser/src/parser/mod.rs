@@ -699,6 +699,9 @@ impl<'a> Parser<'a> {
                 TokenKind::Function => return true,
                 TokenKind::Identifier => {
                     i += 1;
+                    // A dotted type: `testbox.system.TestResult function f()`.
+                    while self.tokens.get(i).is_some_and(|t| t.kind == TokenKind::Dot)
+                        && self.tokens.get(i + 1).is_some_and(|t| t.kind == TokenKind::Identifier) { i += 2; }
                     if i < self.tokens.len() && matches!(
                         self.tokens[i].kind, TokenKind::Function | TokenKind::Identifier
                     ) {
@@ -998,8 +1001,9 @@ impl<'a> Parser<'a> {
             }
         }
 
-        let return_type = if self.peek_is(TokenKind::Identifier) && self.kind(1) == Some(TokenKind::Function) {
-            Some(self.advance_lexeme().unwrap_or_default())
+        let type_len = if self.peek_is(TokenKind::Identifier) { self.dotted_len(0) } else { 0 };
+        let return_type = if type_len > 0 && self.kind(type_len) == Some(TokenKind::Function) {
+            Some((0..type_len).map(|_| self.advance_lexeme().unwrap_or_default()).collect::<String>())
         } else {
             None
         };
@@ -1052,14 +1056,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// How many tokens the dotted name at `offset` ahead takes: 1 for `a`, 3 for `a.b`, 5 for `a.b.c`.
+    fn dotted_len(&self, offset: usize) -> usize {
+        let mut len = 1;
+        while self.kind(offset + len) == Some(TokenKind::Dot) && self.name_at(offset + len + 1) { len += 2; }
+        len
+    }
+
     /// Consumes an optional parameter type and returns its spelling.
     ///
     /// A type is one name or a dotted path such as `testbox.system.TestResult`, and only counts as a type when
     /// another name follows it (the parameter's own name). Returns `None` without consuming anything otherwise.
     fn parse_param_type(&mut self) -> Option<String> {
         if !matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Function)) { return None; }
-        let mut len = 1;
-        while self.kind(len) == Some(TokenKind::Dot) && self.name_at(len + 1) { len += 2; }
+        let len = self.dotted_len(0);
         if !self.name_at(len) { return None; }
         let mut type_name = String::new();
         for _ in 0..len { type_name.push_str(&self.advance_lexeme().unwrap_or_default()); }
@@ -2870,6 +2880,16 @@ mod tests {
         // `component` stays a variable name.
         assert!(matches!(&parse_cf("component = 1;").unwrap()[0].kind, StatementKind::Expression(_)));
         assert!(matches!(&parse_cf("component.x = 1;").unwrap()[0].kind, StatementKind::Expression(_)));
+    }
+
+    #[test]
+    fn a_return_type_may_be_a_dotted_path() {
+        for source in ["testbox.system.TestResult function f() {}", "public a.B function f() {}", "private any function g() {}"] {
+            let ast = parse(source, None).unwrap();
+            assert!(matches!(&ast[0].kind, StatementKind::FunctionDecl { .. }), "{source}: {:?}", ast[0].kind);
+        }
+        assert!(matches!(&parse("a.B function f() {}", None).unwrap()[0].kind,
+            StatementKind::FunctionDecl { return_type: Some(kind), .. } if kind == "a.B"));
     }
 
     #[test]

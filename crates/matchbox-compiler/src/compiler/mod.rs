@@ -2180,7 +2180,17 @@ impl Compiler {
 
                 let mut class_has_init = false;
                 if resolved_path.contains('.') || self.plain_class_file(&resolved_path)? {
-                    let class_val = self.load_class_from_path(&resolved_path)?;
+                    // A class that no file provides, or that is being compiled already, is built when the line runs and
+                    // not when its file compiles: a library names optional classes (TestBox's coverage browser) it
+                    // never builds in a normal run, and its classes build each other.
+                    let class_val = match self.load_class_from_path(&resolved_path) {
+                        Ok(class_val) => class_val,
+                        Err(error) if self.is_class && ["Source file not found", "Circular class reference"].iter().any(|start| error.to_string().starts_with(start)) => {
+                            let class_name = Expression::new(ExpressionKind::Literal(Literal::String(vec![StringPart::Text(resolved_path)])), expr.line);
+                            return self.compile_runtime_constructor(&class_name, args, expr.line);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if let Constant::Class(ref cls) = class_val {
                         if cls.modifiers.is_abstract {
                             bail!("Cannot instantiate abstract class {}", cls.name);
@@ -4181,12 +4191,10 @@ impl Compiler {
             return Ok(found);
         }
 
-        // If the path is a simple name (single component) and source_dir is set,
-        // try resolving relative to that directory (e.g. sibling interfaces).
-        if plain {
-            if let Some(found) = self.source_dir.as_ref().and_then(|dir| existing(&dir.join(&base_path))) {
-                return Ok(found);
-            }
+        // Relative to the directory of the file being compiled: a sibling class (`new Helper()`) or one in a folder
+        // below it (`new browser.CodeBrowser()`).
+        if let Some(found) = self.source_dir.as_ref().and_then(|dir| existing(&dir.join(&base_path))) {
+            return Ok(found);
         }
 
         // Mappings (BoxLang order: relative path, then mappings).
