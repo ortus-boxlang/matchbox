@@ -15,20 +15,24 @@ use regex::{Regex, RegexBuilder};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
-/// The most patterns one thread keeps. The oldest one is dropped when a new one needs the room.
+/// The most ordinary patterns one thread keeps. The oldest one is dropped when a new one needs the room.
 const CAPACITY: usize = 256;
+
+/// The most large patterns one thread keeps. A large pattern is one whose compiled program is over the size limits
+/// (a Unicode class such as `\w{5}` is), so it costs far more memory than an ordinary one and gets a small tier of its own.
+const LARGE_CAPACITY: usize = 16;
 
 /// The longest pattern (in bytes) that is cached. Longer ones are compiled for each call.
 const MAX_CACHED_PATTERN_LENGTH: usize = 1024;
 
-/// The compiled program size (in bytes) a cached pattern may have. A pattern over it is compiled but not cached.
+/// The compiled program size (in bytes) an ordinary pattern may have. A pattern over it is large.
 const CACHED_PROGRAM_SIZE_LIMIT: usize = 64 * 1024;
 
-/// The lazy matcher memory (in bytes) a cached pattern may use.
+/// The lazy matcher memory (in bytes) an ordinary pattern may use.
 const CACHED_MATCHER_SIZE_LIMIT: usize = 16 * 1024;
 
 /// Which syntax a cached pattern was written in. The same text can mean two things, so it is part of the key.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Syntax {
     /// The BoxLang regex BIFs: POSIX classes are expanded, braces that are not quantifiers are literal, and `.` matches a line break.
     BoxLang,
@@ -36,60 +40,103 @@ enum Syntax {
     Plain,
 }
 
-/// What identifies a compiled pattern.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Key {
+/// What identifies a compiled pattern besides its text: the syntax and the case flag. It picks one of four maps, so a
+/// lookup borrows the pattern and never allocates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Variant {
     /// The syntax the pattern is written in.
     syntax: Syntax,
-    /// The pattern as the caller wrote it.
-    pattern: String,
     /// True when the match ignores case.
     no_case: bool,
 }
 
-/// The compiled patterns of one thread, oldest first in `order`.
-#[derive(Default)]
-struct Cache {
-    /// The compiled programs.
-    entries: HashMap<Key, Regex>,
-    /// The keys in the order they were added, to know which one to drop.
-    order: VecDeque<Key>,
+impl Variant {
+    /// The position of this variant in the four maps of a tier.
+    fn slot(self) -> usize {
+        (self.syntax as usize) * 2 + usize::from(self.no_case)
+    }
 }
 
-impl Cache {
-    /// Remembers `regex` under `key`, dropping the oldest entry when the cache is full.
-    fn insert(&mut self, key: Key, regex: Regex) {
-        if self.entries.len() >= CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
+/// One tier of the cache: compiled patterns that are dropped oldest first when `capacity` is reached.
+struct Tier {
+    /// The most patterns this tier keeps, over all variants.
+    capacity: usize,
+    /// The compiled programs, one map per [`Variant`].
+    entries: [HashMap<String, Regex>; 4],
+    /// The patterns in the order they were added, to know which one to drop.
+    order: VecDeque<(Variant, String)>,
+}
+
+impl Tier {
+    /// An empty tier that keeps up to `capacity` patterns.
+    fn new(capacity: usize) -> Self {
+        Self { capacity, entries: Default::default(), order: VecDeque::new() }
+    }
+
+    /// The number of patterns the tier holds.
+    fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    /// The compiled form of `pattern`, when the tier holds it.
+    fn get(&self, variant: Variant, pattern: &str) -> Option<&Regex> {
+        self.entries[variant.slot()].get(pattern)
+    }
+
+    /// Remembers `regex` for `pattern`, dropping the oldest entry when the tier is full.
+    fn insert(&mut self, variant: Variant, pattern: &str, regex: Regex) {
+        if self.len() >= self.capacity {
+            if let Some((oldest_variant, oldest)) = self.order.pop_front() {
+                self.entries[oldest_variant.slot()].remove(&oldest);
             }
         }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, regex);
+        self.order.push_back((variant, pattern.to_string()));
+        self.entries[variant.slot()].insert(pattern.to_string(), regex);
     }
+}
+
+/// The compiled patterns of one thread: ordinary ones and, apart so they cannot crowd the others out, large ones.
+struct Cache {
+    /// Patterns whose program fits the size limits.
+    ordinary: Tier,
+    /// Patterns whose program is over the size limits.
+    large: Tier,
 }
 
 thread_local! {
     /// The cache of this thread.
-    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+    static CACHE: RefCell<Cache> = RefCell::new(Cache { ordinary: Tier::new(CAPACITY), large: Tier::new(LARGE_CAPACITY) });
 }
 
-/// Returns the compiled form of `key`, building it with `build` and caching it when it is not there.
+/// Returns the compiled form of `pattern`, building it with `build` and caching it when it is not there.
 ///
-/// A pattern that is too long, or whose program is too large, is built but not cached, so one huge pattern
-/// cannot fill the cache.
-fn cached(key: Key, build: impl Fn(&str, bool, bool) -> Result<Regex, regex::Error>) -> Result<Regex, regex::Error> {
-    if let Some(regex) = CACHE.with(|cache| cache.borrow().entries.get(&key).cloned()) {
+/// `build` gets the pattern, the case flag and whether to apply the size limits. A pattern the limits refuse is built
+/// again without them and kept in the large tier. A pattern over [`MAX_CACHED_PATTERN_LENGTH`] is built for the call
+/// and not kept.
+fn cached(
+    variant: Variant,
+    pattern: &str,
+    build: impl Fn(&str, bool, bool) -> Result<Regex, regex::Error>,
+) -> Result<Regex, regex::Error> {
+    let found = CACHE.with(|cache| {
+        let cache = cache.borrow();
+        cache.ordinary.get(variant, pattern).or_else(|| cache.large.get(variant, pattern)).cloned()
+    });
+    if let Some(regex) = found {
         return Ok(regex);
     }
-    if key.pattern.len() <= MAX_CACHED_PATTERN_LENGTH {
-        if let Ok(regex) = build(&key.pattern, key.no_case, true) {
-            CACHE.with(|cache| cache.borrow_mut().insert(key, regex.clone()));
-            return Ok(regex);
+    let keep = pattern.len() <= MAX_CACHED_PATTERN_LENGTH;
+    if let Ok(regex) = build(pattern, variant.no_case, true) {
+        if keep {
+            CACHE.with(|cache| cache.borrow_mut().ordinary.insert(variant, pattern, regex.clone()));
         }
+        return Ok(regex);
     }
-    // A pattern the size limits refuse still has to compile for its caller, as it always did.
-    build(&key.pattern, key.no_case, false)
+    let regex = build(pattern, variant.no_case, false)?;
+    if keep {
+        CACHE.with(|cache| cache.borrow_mut().large.insert(variant, pattern, regex.clone()));
+    }
+    Ok(regex)
 }
 
 /// Compiles a pattern for the BoxLang regex BIFs (`reFind`, `reReplace`, `reMatch` and their `NoCase` forms).
@@ -108,8 +155,7 @@ fn cached(key: Key, build: impl Fn(&str, bool, bool) -> Result<Regex, regex::Err
 /// assert_eq!(digits.find("ab123").map(|found| found.as_str()), Some("123"));
 /// ```
 pub fn boxlang(pattern: &str, no_case: bool) -> Result<Regex, String> {
-    let key = Key { syntax: Syntax::BoxLang, pattern: pattern.to_string(), no_case };
-    cached(key, |pattern, no_case, limited| {
+    cached(Variant { syntax: Syntax::BoxLang, no_case }, pattern, |pattern, no_case, limited| {
         let prepared = prepare(pattern, no_case);
         let mut builder = RegexBuilder::new(&prepared);
         builder.case_insensitive(no_case).dot_matches_new_line(true);
@@ -137,8 +183,7 @@ pub fn boxlang(pattern: &str, no_case: bool) -> Result<Regex, String> {
 /// assert!(word.is_match("A Box"));
 /// ```
 pub fn plain(pattern: &str, no_case: bool) -> Result<Regex, regex::Error> {
-    let key = Key { syntax: Syntax::Plain, pattern: pattern.to_string(), no_case };
-    cached(key, |pattern, no_case, limited| {
+    cached(Variant { syntax: Syntax::Plain, no_case }, pattern, |pattern, no_case, limited| {
         let mut builder = RegexBuilder::new(pattern);
         builder.case_insensitive(no_case);
         if limited {
@@ -289,7 +334,7 @@ mod tests {
         let second = boxlang("[[:alpha:]]+", false).unwrap();
         assert_eq!(first.find("12ab").unwrap().as_str(), second.find("12ab").unwrap().as_str());
         let held = CACHE.with(|cache| {
-            cache.borrow().entries.keys().filter(|key| key.pattern == "[[:alpha:]]+").count()
+            cache.borrow().ordinary.order.iter().filter(|(_, pattern)| pattern == "[[:alpha:]]+").count()
         });
         assert_eq!(held, 1);
     }
@@ -309,7 +354,7 @@ mod tests {
         for number in 0..(CAPACITY + 10) {
             plain(&format!("pattern{number}"), false).unwrap();
         }
-        let held = CACHE.with(|cache| cache.borrow().entries.len());
+        let held = CACHE.with(|cache| cache.borrow().ordinary.len());
         assert!(held <= CAPACITY);
         assert!(plain("pattern0", false).unwrap().is_match("pattern0"));
     }
@@ -327,7 +372,7 @@ mod tests {
     fn long_patterns_compile_but_are_not_cached() {
         let long = "a".repeat(MAX_CACHED_PATTERN_LENGTH + 1);
         assert!(plain(&long, false).unwrap().is_match(&long));
-        let held = CACHE.with(|cache| cache.borrow().entries.keys().any(|key| key.pattern == long));
+        let held = CACHE.with(|cache| cache.borrow().ordinary.order.iter().any(|(_, pattern)| *pattern == long));
         assert!(!held);
     }
 
@@ -336,6 +381,21 @@ mod tests {
     fn braces_that_are_not_quantifiers_are_literal() {
         assert!(boxlang("a{b}", false).unwrap().is_match("a{b}"));
         assert!(boxlang("a{2}", false).unwrap().is_match("aa"));
+    }
+
+    /// A pattern over the size limits is kept in the large tier, which holds a few, and keeps answering.
+    #[test]
+    fn large_patterns_are_kept_in_their_own_tier() {
+        for width in 0..(LARGE_CAPACITY + 4) {
+            let pattern = format!(r"\w{{{}}}", 5 + width);
+            assert!(boxlang(&pattern, false).unwrap().is_match("abcdefghijklmnopqrstuvwxyz"));
+        }
+        let (ordinary, large) = CACHE.with(|cache| {
+            let cache = cache.borrow();
+            (cache.ordinary.len(), cache.large.len())
+        });
+        assert!(large <= LARGE_CAPACITY && large > 0, "large tier holds {large}");
+        assert!(ordinary <= CAPACITY);
     }
 
     /// Every fixed pattern compiles.
