@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use matchbox_parser::ast::StatementKind;
 use matchbox_parser::parser;
 use matchbox_parser::source_type::source_type_of;
 
@@ -65,7 +66,10 @@ fn parses(path: &Path) -> bool {
     let name = path.to_string_lossy().into_owned();
     std::panic::catch_unwind(|| {
         let kind = source_type_of(Some(&name), &source);
-        parser::parse_as(&source, Some(&name), kind).is_ok()
+        let Ok(statements) = parser::parse_as(&source, Some(&name), kind) else { return false };
+        // A class file declares a class or an interface. Stray statements mean the declaration was not understood.
+        let is_class_file = matches!(path.extension().and_then(|e| e.to_str()), Some("cfc" | "bx"));
+        !is_class_file || statements.iter().any(|statement| matches!(statement.kind, StatementKind::ClassDecl { .. } | StatementKind::InterfaceDecl { .. }))
     })
     .unwrap_or(false)
 }

@@ -536,11 +536,7 @@ pub(crate) fn form_scope_from_request(request: &WebrootRequest) -> ParameterValu
 }
 
 pub(crate) fn compile_template(asset_path: &str, source: &str) -> Result<Chunk> {
-    let ast = if asset_path.ends_with(".bxm") {
-        parser::parse_bxm(source, Some(asset_path))?
-    } else {
-        parser::parse(source, Some(asset_path))?
-    };
+    let ast = parser::parse_source(source, Some(asset_path))?;
     let mut compiler = Compiler::new(asset_path);
     compiler.compile(&ast, source)
 }

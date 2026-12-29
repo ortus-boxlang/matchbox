@@ -20,8 +20,9 @@ pub enum SourceType {
 /// Picks the [`SourceType`] of a source from its file name and text.
 ///
 /// `.bx` and `.bxs` are script and `.bxm` is a template. `.cfs` is CFML script, `.cfm` and `.cfml` are CFML tags,
-/// and `.cfc` is told apart by [`guess_cfc_type`]. Any other extension is CFML tags, as on the JVM. A source with no
-/// file name or no extension is BoxLang script.
+/// and `.cfc` is told apart by [`guess_cfc_type`]. Any other extension, and a source with no file name, is BoxLang
+/// script. The JVM reads an unknown extension such as `.inc` as CFML tags; MatchBox keeps script, which every caller
+/// of [`parser::parse`](crate::parser::parse) already assumes.
 ///
 /// # Examples
 ///
@@ -36,11 +37,11 @@ pub fn source_type_of(filename: Option<&str>, source: &str) -> SourceType {
         .and_then(|name| name.rsplit_once('.'))
         .map(|(_, extension)| extension.to_ascii_lowercase());
     match extension.as_deref() {
-        None | Some("bx" | "bxs") => SourceType::BoxScript,
         Some("bxm") => SourceType::BoxTemplate,
         Some("cfs") => SourceType::CfScript,
+        Some("cfm" | "cfml") => SourceType::CfTemplate,
         Some("cfc") => guess_cfc_type(source),
-        Some(_) => SourceType::CfTemplate,
+        _ => SourceType::BoxScript,
     }
 }
 
@@ -103,7 +104,7 @@ mod tests {
         for (name, kind) in [
             ("a.bx", SourceType::BoxScript), ("a.BXS", SourceType::BoxScript), ("a.bxm", SourceType::BoxTemplate),
             ("a.cfs", SourceType::CfScript), ("a.cfm", SourceType::CfTemplate), ("a.cfml", SourceType::CfTemplate),
-            ("a.inc", SourceType::CfTemplate),
+            ("a.inc", SourceType::BoxScript),
         ] {
             assert_eq!(source_type_of(Some(name), "component {}"), kind, "{name}");
         }

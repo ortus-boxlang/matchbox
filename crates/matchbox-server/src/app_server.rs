@@ -2073,11 +2073,7 @@ fn render_template(
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("");
-    let ast = if ext.eq_ignore_ascii_case("bxm") {
-        parser::parse_bxm(&source, resolved_path.to_str()).map_err(|e| e.to_string())?
-    } else {
-        parser::parse(&source, resolved_path.to_str()).map_err(|e| e.to_string())?
-    };
+    let ast = parser::parse_source(&source, resolved_path.to_str()).map_err(|e| e.to_string())?;
 
     let mut compiler = Compiler::new(&resolved_path.to_string_lossy());
     let chunk = compiler.compile(&ast, &source).map_err(|e| e.to_string())?;

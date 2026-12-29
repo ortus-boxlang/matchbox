@@ -79,11 +79,7 @@ impl TemplateCache {
             return Ok(Some(chunk));
         }
         let source = String::from_utf8(bytes)?;
-        let ast = if path.ends_with(".bxm") {
-            parser::parse_bxm(&source, Some(&filename))?
-        } else {
-            parser::parse(&source, Some(&filename))?
-        };
+        let ast = parser::parse_source(&source, Some(&filename))?;
         let mut compiler = Compiler::new(&filename);
         compiler.runtime_module_classes = module_classes;
         let chunk = if class_context {

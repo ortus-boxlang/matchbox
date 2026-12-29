@@ -256,11 +256,7 @@ fn compile_found(
 fn compile_one(path: &Path, key: &str, runtime_module_classes: bool) -> Result<(matchbox_vm::Chunk, Vec<crate::ast::Statement>)> {
     let source = fs::read_to_string(path).with_context(|| format!("Cannot read {}", path.display()))?;
     let name = path.to_string_lossy();
-    let ast = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bxm")) {
-        parser::parse_bxm(&source, Some(&name))
-    } else {
-        parser::parse(&source, Some(&name))
-    }
+    let ast = parser::parse_source(&source, Some(&name))
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut compiler = Compiler::new(key);
     compiler.runtime_module_classes = runtime_module_classes;

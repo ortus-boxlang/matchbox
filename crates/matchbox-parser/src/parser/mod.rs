@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::tokenizer::*;
 use anyhow::{bail, Result};
-use crate::source_type::SourceType;
+use crate::source_type::{source_type_of, SourceType};
 
 pub mod template;
 
@@ -110,6 +110,15 @@ pub(crate) fn parse_script(source: &str, filename: Option<&str>, cfml: bool) -> 
             Err(err)
         }
     }
+}
+
+/// Parses `source` as the type its file name and text say, see [`source_type_of`].
+///
+/// # Errors
+///
+/// Fails like [`parse_as`].
+pub fn parse_source(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
+    parse_as(source, filename, source_type_of(filename, source))
 }
 
 /// Parses `source` as the given [`SourceType`].
@@ -582,6 +591,7 @@ impl<'a> Parser<'a> {
             {
                 self.parse_class(line)
             }
+            Some(TokenKind::Identifier | TokenKind::Abstract | TokenKind::Final) if self.is_cf_component_start() => self.parse_class(line),
             Some(TokenKind::Interface) => self.parse_interface(line),
             Some(TokenKind::Function) | Some(TokenKind::At) | Some(TokenKind::Identifier)
             | Some(TokenKind::Public) | Some(TokenKind::Private)
@@ -793,6 +803,21 @@ impl<'a> Parser<'a> {
         Ok(Statement::new(StatementKind::Import { path, alias }, line))
     }
 
+    /// Whether the token `offset` ahead is the word `word`, in any case.
+    fn is_word(&self, offset: usize, word: &str) -> bool {
+        self.tokens.get(self.pos + offset).is_some_and(|t| self.source[t.span.start..t.span.end].eq_ignore_ascii_case(word))
+    }
+
+    /// In CFML, whether a class starts here: `component {`, `component extends="Base" {` or the same after `abstract`
+    /// or `final`. A variable named `component` is not one.
+    fn is_cf_component_start(&self) -> bool {
+        if !self.cfml { return false; }
+        let at = self.tokens.get(self.pos..).unwrap_or_default().iter()
+            .take_while(|t| matches!(t.kind, TokenKind::Abstract | TokenKind::Final)).count();
+        self.is_word(at, "component")
+            && (self.kind(at + 1) == Some(TokenKind::LeftBrace) || self.name_at(at + 1))
+    }
+
     fn parse_class(&mut self, line: u32) -> Result<Statement> {
         let mut attributes = self.parse_attributes()?;
         let mut modifiers = crate::ast::ClassModifiers::default();
@@ -804,7 +829,7 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
         }
-        self.expect(TokenKind::Class)?;
+        if self.cfml && self.is_word(0, "component") { self.pos += 1; } else { self.expect(TokenKind::Class)?; }
         let name = if self.peek_is(TokenKind::Identifier)
             && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon))
             && !self.peek_lexeme().is_some_and(|s| s.eq_ignore_ascii_case("boxBif") || s.eq_ignore_ascii_case("boxMember"))
@@ -2831,6 +2856,20 @@ mod tests {
         assert!(matches!(&base.kind, ExpressionKind::Identifier(name) if name == "setVariable"));
         assert_eq!(args.len(), 2);
         assert!(parse("\"a\" = 1;", None).is_err());
+    }
+
+    #[test]
+    fn cfml_script_has_a_component_keyword() {
+        for source in ["component {}", "component extends=\"a.B\" accessors=\"true\" { function f() { return 1; } }",
+                       "abstract component displayname=\"x\" { }", "component singleton { }", "/** doc */\ncomponent hint=\"h\" { property name=\"p\"; }"] {
+            let ast = parse_cf(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert!(matches!(&ast[0].kind, StatementKind::ClassDecl { .. }), "{source}: {:?}", ast[0].kind);
+        }
+        let StatementKind::ClassDecl { extends, accessors, .. } = &parse_cf("component extends=\"a.B\" accessors=\"false\" {}").unwrap()[0].kind else { panic!() };
+        assert_eq!((extends.as_deref(), *accessors), (Some("a.B"), false));
+        // `component` stays a variable name.
+        assert!(matches!(&parse_cf("component = 1;").unwrap()[0].kind, StatementKind::Expression(_)));
+        assert!(matches!(&parse_cf("component.x = 1;").unwrap()[0].kind, StatementKind::Expression(_)));
     }
 
     #[test]

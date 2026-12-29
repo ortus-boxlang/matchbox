@@ -2191,13 +2191,8 @@ fn process_file_with_args(
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        let ast = if ext == "bxm" {
-            parser::parse_bxm(&source, source_path.to_str())
-                .map_err(|e| anyhow::anyhow!("{} {}", "Parse Error:".red().bold(), e))?
-        } else {
-            parser::parse(&source, source_path.to_str())
-                .map_err(|e| anyhow::anyhow!("{} {}", "Parse Error:".red().bold(), e))?
-        };
+        let ast = parser::parse_source(&source, source_path.to_str())
+            .map_err(|e| anyhow::anyhow!("{} {}", "Parse Error:".red().bold(), e))?;
         let ast = if matches!(ext, "bx" | "cfc") && matches!(orig_target, None | Some("native")) {
             append_class_entry(ast, source_path, entry.clone())?
         } else {
@@ -4281,7 +4276,7 @@ fn watch_mode(
                         let res = (|| -> Result<()> {
                             let source_text = fs::read_to_string(source_path)?;
                             let ast =
-                                parser::parse(&source_text, source_path.to_str()).map_err(|e| {
+                                parser::parse_source(&source_text, source_path.to_str()).map_err(|e| {
                                     anyhow::anyhow!("{} {}", "Parse Error:".red().bold(), e)
                                 })?;
                             let cwd = std::env::current_dir().unwrap_or_else(|_| {

@@ -45,7 +45,7 @@ fn compiled_template(source: String, source_path: &str) -> Result<Chunk, String>
     if let Some(chunk) = cached {
         return Ok(chunk);
     }
-    let ast = if source_path.ends_with(".bxm") { parser::parse_bxm(&source, Some(source_path)) } else { parser::parse(&source, Some(source_path)) }
+    let ast = parser::parse_source(&source, Some(source_path))
         .map_err(|e| format!("Parse error in include {source_path}: {e}"))?;
     let chunk = Compiler::new(source_path)
         .compile_template(&ast, &source)
