@@ -6,3 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.102"
 serde_json = "1.0"
+
+[features]
+# CFML dialect support (`.cfc`, `.cfm`, `.cfs`). Off: CFML sources fail with "CFML support is not built in".
+cfml = []

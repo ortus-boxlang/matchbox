@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::tokenizer::*;
 use anyhow::{bail, Result};
+use crate::source_type::SourceType;
 
 pub mod template;
 
@@ -101,6 +102,28 @@ pub fn parse(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
             }
             Err(err)
         }
+    }
+}
+
+/// Parses `source` as the given [`SourceType`].
+///
+/// The BoxLang types call [`parse`] and [`parse_bxm`]. The CFML types need the `cfml` feature; without it they fail
+/// with "CFML support is not built in". With it, CFML script uses the script parser and CFML tags are not supported
+/// yet.
+///
+/// # Errors
+///
+/// Fails when the source does not parse, or when its type is CFML and the `cfml` feature is off or lacks the form.
+pub fn parse_as(source: &str, filename: Option<&str>, kind: SourceType) -> Result<Vec<Statement>> {
+    match kind {
+        SourceType::BoxScript => parse(source, filename),
+        SourceType::BoxTemplate => parse_bxm(source, filename),
+        #[cfg(feature = "cfml")]
+        SourceType::CfScript => parse(source, filename),
+        #[cfg(feature = "cfml")]
+        SourceType::CfTemplate => anyhow::bail!("CFML tags are not supported yet"),
+        #[cfg(not(feature = "cfml"))]
+        SourceType::CfScript | SourceType::CfTemplate => anyhow::bail!("CFML support is not built in"),
     }
 }
 
@@ -2641,6 +2664,16 @@ mod tests {
             (None, "required".into(), false),
             (None, "a".into(), false),
         ]);
+    }
+
+    #[test]
+    fn parse_as_picks_the_parser_for_the_type() {
+        assert!(parse_as("x = 1;", None, SourceType::BoxScript).is_ok());
+        assert!(parse_as("<bx:output>a</bx:output>", None, SourceType::BoxTemplate).is_ok());
+        let cf = parse_as("x = 1;", None, SourceType::CfScript);
+        if cfg!(feature = "cfml") { assert!(cf.is_ok()); }
+        else { assert!(cf.unwrap_err().to_string().contains("not built in")); }
+        assert!(parse_as("<cfoutput>a</cfoutput>", None, SourceType::CfTemplate).is_err());
     }
 
     #[test]
