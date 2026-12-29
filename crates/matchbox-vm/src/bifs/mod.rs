@@ -2118,22 +2118,13 @@ fn re_replace_no_case(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, St
     regex_replace(vm, args, true)
 }
 
-fn regex_prepare(pattern: &str, no_case: bool) -> String {
-    let pattern = regex_posix_replace(pattern, no_case);
-    regex_replace_non_quantifier_curly_braces(&pattern)
-}
-
 fn regex_match(vm: &mut dyn BxVM, args: &[BxValue], no_case: bool) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("reMatch() expects 2 arguments: (regex, string)".to_string());
     }
-    let pattern = regex_prepare(&vm.to_string(args[0]), no_case);
+    let pattern = vm.to_string(args[0]);
     let text = vm.to_string(args[1]);
-    let regex = regex::RegexBuilder::new(&pattern)
-        .case_insensitive(no_case)
-        .dot_matches_new_line(true)
-        .build()
-        .map_err(|e| format!("Invalid regex: {}", e))?;
+    let regex = crate::regex_cache::boxlang(&pattern, no_case)?;
     let array_id = vm.array_new();
     for cap in regex.find_iter(&text) {
         let s_id = vm.string_new(cap.as_str().to_string());
@@ -2142,52 +2133,12 @@ fn regex_match(vm: &mut dyn BxVM, args: &[BxValue], no_case: bool) -> Result<BxV
     Ok(BxValue::new_ptr(array_id))
 }
 
-thread_local! {
-    // Compiled programs only: never retain request text, captures or VM values.
-    static FIND_REGEX_CACHE: RefCell<std::collections::VecDeque<(String, bool, Rc<regex::Regex>)>> = RefCell::new(std::collections::VecDeque::new());
-}
-
-fn compiled_find_regex(pattern: &str, no_case: bool) -> Result<Rc<regex::Regex>, String> {
-    if let Some(regex) = FIND_REGEX_CACHE.with(|cache| {
-        cache.borrow().iter().find(|(key, flag, _)| key == pattern && *flag == no_case)
-            .map(|(_, _, regex)| Rc::clone(regex))
-    }) {
-        return Ok(regex);
-    }
-    if pattern.len() <= 256 {
-        if let Ok(regex) = regex::RegexBuilder::new(pattern)
-            .case_insensitive(no_case)
-            .dot_matches_new_line(true)
-            .size_limit(64 * 1024)
-            .dfa_size_limit(16 * 1024)
-            .build()
-        {
-            let regex = Rc::new(regex);
-            FIND_REGEX_CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                if cache.len() == 8 {
-                    cache.pop_front();
-                }
-                cache.push_back((pattern.to_owned(), no_case, Rc::clone(&regex)));
-            });
-            return Ok(regex);
-        }
-    }
-    // Cache admission must not reject patterns accepted by the original builder.
-    regex::RegexBuilder::new(pattern)
-        .case_insensitive(no_case)
-        .dot_matches_new_line(true)
-        .build()
-        .map(Rc::new)
-        .map_err(|e| format!("Invalid regex: {}", e))
-}
-
 fn regex_find(vm: &mut dyn BxVM, args: &[BxValue], no_case: bool) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("reFind() expects at least 2 arguments: (regex, string)".to_string());
     }
 
-    let pattern = regex_prepare(&vm.to_string(args[0]), no_case);
+    let pattern = vm.to_string(args[0]);
     let text = vm.to_string(args[1]);
     let mut start = if args.len() > 2 {
         args[2].as_number() as isize
@@ -2209,7 +2160,7 @@ fn regex_find(vm: &mut dyn BxVM, args: &[BxValue], no_case: bool) -> Result<BxVa
     }
     let start_idx = (start - 1) as usize;
     let start_byte_idx = char_to_byte_index(&text, start_idx);
-    let regex = compiled_find_regex(&pattern, no_case)?;
+    let regex = crate::regex_cache::boxlang(&pattern, no_case)?;
     let region = &text[start_byte_idx..];
     let mut matches = Vec::new();
     for cap in regex.captures_iter(region) {
@@ -2322,7 +2273,7 @@ fn regex_replace(vm: &mut dyn BxVM, args: &[BxValue], no_case: bool) -> Result<B
         );
     }
     let string = vm.to_string(args[0]);
-    let pattern = regex_prepare(&vm.to_string(args[1]), no_case);
+    let pattern = vm.to_string(args[1]);
     let substring = vm.to_string(args[2]);
     let scope = if args.len() > 3 {
         vm.to_string(args[3]).to_lowercase()
@@ -2330,11 +2281,7 @@ fn regex_replace(vm: &mut dyn BxVM, args: &[BxValue], no_case: bool) -> Result<B
         "one".to_string()
     };
 
-    let regex = regex::RegexBuilder::new(&pattern)
-        .case_insensitive(no_case)
-        .dot_matches_new_line(true)
-        .build()
-        .map_err(|e| format!("Invalid regex: {}", e))?;
+    let regex = crate::regex_cache::boxlang(&pattern, no_case)?;
 
     let result = if scope == "all" {
         regex.replace_all(&string, substring.as_str()).to_string()
@@ -2356,75 +2303,6 @@ fn char_to_byte_index(text: &str, char_idx: usize) -> usize {
 
 fn char_count_to_pos(text: &str, byte_idx: usize) -> usize {
     text[..byte_idx].chars().count() + 1
-}
-
-fn regex_posix_replace(expression: &str, no_case: bool) -> String {
-    let mut return_expression = expression.to_string();
-    let replacements = [
-        ("[:alnum:]", "a-zA-Z0-9"),
-        ("[:alpha:]", "a-zA-Z"),
-        ("[:blank:]", " \\t"),
-        ("[:cntrl:]", "\\x00-\\x1F\\x7F"),
-        ("[:digit:]", "0-9"),
-        ("[:graph:]", "\\x21-\\x7E"),
-        ("[:lower:]", if no_case { "a-zA-Z" } else { "a-z" }),
-        ("[:print:]", "\\x20-\\x7E"),
-        ("[:punct:]", "!\"#$%&'()*+,-./:;<=>?@\\[\\]^_`{|}~"),
-        ("[:space:]", "\\s"),
-        ("[:upper:]", if no_case { "a-zA-Z" } else { "A-Z" }),
-        ("[:xdigit:]", "0-9a-fA-F"),
-    ];
-    for (needle, replacement) in replacements {
-        return_expression = return_expression.replace(needle, replacement);
-        return_expression =
-            return_expression.replace(&format!("[{}]", needle), &format!("[{}]", replacement));
-    }
-    return_expression
-}
-
-fn regex_replace_non_quantifier_curly_braces(input: &str) -> String {
-    let mut escaped = String::new();
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\\' {
-            if i + 1 < chars.len() {
-                escaped.push(c);
-                escaped.push(chars[i + 1]);
-                i += 2;
-                continue;
-            }
-        }
-        if c == '{' {
-            let mut j = i + 1;
-            let mut has_digit = false;
-            while j < chars.len() && chars[j].is_ascii_digit() {
-                has_digit = true;
-                j += 1;
-            }
-            if has_digit {
-                if j < chars.len() && chars[j] == ',' {
-                    j += 1;
-                    while j < chars.len() && chars[j].is_ascii_digit() {
-                        j += 1;
-                    }
-                }
-                if j < chars.len() && chars[j] == '}' {
-                    escaped.extend(chars[i..=j].iter());
-                    i = j + 1;
-                    continue;
-                }
-            }
-            escaped.push_str("\\{");
-        } else if c == '}' {
-            escaped.push_str("\\}");
-        } else {
-            escaped.push(c);
-        }
-        i += 1;
-    }
-    escaped
 }
 
 fn mid_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -4050,20 +3928,13 @@ fn month_from_name(name: &str) -> Option<u32> {
 ///
 /// Text that needs none of this comes back unchanged, so the result can be fed to the parser again.
 fn normalize_date_text(input: &str) -> (String, bool) {
-    use regex::Regex;
-    use std::sync::OnceLock;
-    static LITERAL: OnceLock<Regex> = OnceLock::new();
-    static MIDNIGHT: OnceLock<Regex> = OnceLock::new();
-    static YMD: OnceLock<Regex> = OnceLock::new();
-    static MDY: OnceLock<Regex> = OnceLock::new();
-    static NAMED_MDY: OnceLock<Regex> = OnceLock::new();
-    static NAMED_DMY: OnceLock<Regex> = OnceLock::new();
-    let literal = LITERAL.get_or_init(|| Regex::new(r"^\{\s*(?:ts|d)\s+'([^']*)'\s*\}$").unwrap());
-    let midnight = MIDNIGHT.get_or_init(|| Regex::new(r"^((?:.*[ T])?)24:00(:00(?:\.0+)?)?((?:Z|[+-]\d{2}:?\d{2})?)$").unwrap());
-    let ymd = YMD.get_or_init(|| Regex::new(r"^(\d{4})([-/])(\d{1,2})[-/](\d{1,2})(.*)$").unwrap());
-    let mdy = MDY.get_or_init(|| Regex::new(r"^(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})(.*)$").unwrap());
-    let named_mdy = NAMED_MDY.get_or_init(|| Regex::new(r"^([A-Za-z]{3,9})\.? (\d{1,2}),? (\d{4})(.*)$").unwrap());
-    let named_dmy = NAMED_DMY.get_or_init(|| Regex::new(r"^(\d{1,2}) ([A-Za-z]{3,9})\.? (\d{4})(.*)$").unwrap());
+    use crate::regex_cache::common;
+    let literal = &*common::DATE_LITERAL;
+    let midnight = &*common::MIDNIGHT;
+    let ymd = &*common::YEAR_MONTH_DAY;
+    let mdy = &*common::MONTH_DAY_YEAR;
+    let named_mdy = &*common::NAMED_MONTH_DAY_YEAR;
+    let named_dmy = &*common::NAMED_DAY_MONTH_YEAR;
 
     let mut text = input.trim().to_string();
     if let Some(caps) = literal.captures(&text) {
@@ -5009,9 +4880,9 @@ fn slugify_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let slug = input.trim().to_lowercase();
     let slug = slug.split_whitespace().collect::<Vec<_>>().join("-");
     let pattern = format!("[^a-z0-9{}]", allow);
-    let re = regex::Regex::new(&pattern).map_err(|e| format!("slugify() invalid regex: {}", e))?;
+    let re = crate::regex_cache::plain(&pattern, false).map_err(|e| format!("slugify() invalid regex: {}", e))?;
     let mut slug = re.replace_all(&slug, "-").to_string();
-    let multi_dash = regex::Regex::new("-+").unwrap();
+    let multi_dash = &*crate::regex_cache::common::DASH_RUN;
     slug = multi_dash.replace_all(&slug, "-").to_string();
     slug = slug.trim_matches('-').to_string();
 
@@ -5036,7 +4907,7 @@ fn wrap_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
 
     if strip {
         input = input.replace('\r', " ").replace('\n', " ");
-        let multi_space = regex::Regex::new("\\s+").unwrap();
+        let multi_space = &*crate::regex_cache::common::WHITESPACE_RUN;
         input = multi_space.replace_all(&input, " ").to_string();
     }
 
@@ -5091,8 +4962,7 @@ fn string_bind_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
         return Err("stringBind() second argument must be a struct".to_string());
     }
 
-    let re = regex::Regex::new(r"\$\{([^:}]+)(?::([^}]+))?\}")
-        .map_err(|e| format!("stringBind() regex error: {}", e))?;
+    let re = &*crate::regex_cache::common::PLACEHOLDER;
     let result = re
         .replace_all(&input, |caps: &regex::Captures| {
             let placeholder = &caps[1];
@@ -5265,7 +5135,7 @@ fn sql_prettify_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
 
     for keyword in &sql_keywords {
         let pattern = format!(r"(?i)\b{}\b", regex::escape(keyword));
-        let re = regex::Regex::new(&pattern).unwrap();
+        let re = crate::regex_cache::plain(&pattern, false).expect("an escaped keyword is a valid pattern");
         result = re
             .replace_all(&result, format!("\n{}\n{}", keyword.to_uppercase(), indent))
             .to_string();
@@ -5273,7 +5143,7 @@ fn sql_prettify_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
 
     for keyword in &sql_indented_keywords {
         let pattern = format!(r"(?i)\b{}\b", regex::escape(keyword));
-        let re = regex::Regex::new(&pattern).unwrap();
+        let re = crate::regex_cache::plain(&pattern, false).expect("an escaped keyword is a valid pattern");
         result = re
             .replace_all(&result, format!("\n{}{}", indent, keyword.to_uppercase()))
             .to_string();
@@ -5281,13 +5151,13 @@ fn sql_prettify_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
 
     for op in &sql_logical_operators {
         let pattern = format!(r"(?i)\b{}\b", regex::escape(op));
-        let re = regex::Regex::new(&pattern).unwrap();
+        let re = crate::regex_cache::plain(&pattern, false).expect("an escaped keyword is a valid pattern");
         result = re
             .replace_all(&result, format!("{}\n", op.to_uppercase()))
             .to_string();
     }
 
-    let multi_newline = regex::Regex::new(r"\n\s*\n").unwrap();
+    let multi_newline = &*crate::regex_cache::common::BLANK_LINE;
     result = multi_newline.replace_all(&result, "\n").to_string();
     result = result.trim().to_string();
 

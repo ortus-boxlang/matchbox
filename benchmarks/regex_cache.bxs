@@ -1,0 +1,43 @@
+// Regex cache benchmark: repeated reFind, reReplace and reMatch calls on a few patterns, and the BIFs that
+// compile a fixed pattern (slugify, wrap). Run it with the MatchBox you want to measure:
+//
+//     matchbox benchmarks/regex_cache.bxs
+//
+// It prints the milliseconds each workload takes, then the total. Compare the numbers of two builds.
+text = "The quick brown fox, 12 jumps over 345 lazy dogs; user@example.com visited 2024-02-28 at 10:15." & chr( 10 ) & "Second line   with   extra   spaces and { braces } too.";
+lines = [];
+for ( i = 1; i <= 200; i++ ) lines.append( "line " & i & ": value=" & ( i * 7 ) & " key_" & i & " = ""text""  " );
+
+workloads = [
+	{ name: "reFind (3 patterns)", count: 30000, run: function() {
+		reFind( "[0-9]+", text ); reFind( "[[:alpha:]]+@[a-z.]+", text ); reFind( "\d{4}-\d{2}-\d{2}", text );
+	} },
+	{ name: "reReplace all (4 patterns)", count: 30000, run: function() {
+		reReplace( text, "\s+", " ", "all" ); reReplace( text, "[^a-z0-9 ]", "", "all" ); reReplace( text, "(\d+)", "<\1>", "all" ); reReplace( text, "^\s+|\s+$", "", "all" );
+	} },
+	{ name: "reReplaceNoCase (2 patterns)", count: 30000, run: function() {
+		reReplaceNoCase( text, "FOX|DOGS", "x", "all" ); reReplaceNoCase( text, "[[:upper:]]", "_", "all" );
+	} },
+	{ name: "reMatch (2 patterns)", count: 2000, run: function() {
+		reMatch( "[0-9]+", text ); reMatch( "\b\w{5}\b", text );
+	} },
+	{ name: "formatter style: strip strings on 200 lines", count: 150, run: function() {
+		for ( var line in lines ) {
+			reReplace( line, """[^""]*""", "", "all" ); reReplace( line, "^\s+", "" ); reFind( "^\s*//", line );
+		}
+	} },
+	{ name: "slugify", count: 30000, run: function() { slugify( "Hello World -- A Title: With Symbols!" ); } },
+	{ name: "wrap with strip", count: 30000, run: function() { wrap( text, 40, true ); } }
+];
+
+total = 0;
+for ( w in workloads ) {
+	// one warm up pass, then the timed passes
+	w.run();
+	start = getTickCount();
+	for ( n = 1; n <= w.count; n++ ) w.run();
+	took = getTickCount() - start;
+	total += took;
+	println( right( "       " & took, 7 ) & " ms  " & w.name & "  (" & w.count & " runs)" );
+}
+println( right( "       " & total, 7 ) & " ms  total" );
