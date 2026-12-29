@@ -9,11 +9,13 @@
 //! - [`common`] holds the fixed patterns the runtime itself needs, compiled on first use.
 //!
 //! The cache keeps compiled programs only, never request text, captures or VM values. It is per thread, so it
-//! needs no lock, and a [`Regex`] is cheap to clone, so callers get their own handle.
+//! needs no lock. Callers get a shared [`Arc`] handle, not a clone: a cloned `Regex` starts with an empty matcher
+//! scratch pool, which would throw away the warmed state the cache exists to keep.
 
 use regex::{Regex, RegexBuilder};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 /// The most ordinary patterns one thread keeps. The oldest one is dropped when a new one needs the room.
 const CAPACITY: usize = 256;
@@ -62,7 +64,7 @@ struct Tier {
     /// The most patterns this tier keeps, over all variants.
     capacity: usize,
     /// The compiled programs, one map per [`Variant`].
-    entries: [HashMap<String, Regex>; 4],
+    entries: [HashMap<String, Arc<Regex>>; 4],
     /// The patterns in the order they were added, to know which one to drop.
     order: VecDeque<(Variant, String)>,
 }
@@ -79,12 +81,12 @@ impl Tier {
     }
 
     /// The compiled form of `pattern`, when the tier holds it.
-    fn get(&self, variant: Variant, pattern: &str) -> Option<&Regex> {
+    fn get(&self, variant: Variant, pattern: &str) -> Option<&Arc<Regex>> {
         self.entries[variant.slot()].get(pattern)
     }
 
     /// Remembers `regex` for `pattern`, dropping the oldest entry when the tier is full.
-    fn insert(&mut self, variant: Variant, pattern: &str, regex: Regex) {
+    fn insert(&mut self, variant: Variant, pattern: &str, regex: Arc<Regex>) {
         if self.len() >= self.capacity {
             if let Some((oldest_variant, oldest)) = self.order.pop_front() {
                 self.entries[oldest_variant.slot()].remove(&oldest);
@@ -117,7 +119,7 @@ fn cached(
     variant: Variant,
     pattern: &str,
     build: impl Fn(&str, bool, bool) -> Result<Regex, regex::Error>,
-) -> Result<Regex, regex::Error> {
+) -> Result<Arc<Regex>, regex::Error> {
     let found = CACHE.with(|cache| {
         let cache = cache.borrow();
         cache.ordinary.get(variant, pattern).or_else(|| cache.large.get(variant, pattern)).cloned()
@@ -127,12 +129,13 @@ fn cached(
     }
     let keep = pattern.len() <= MAX_CACHED_PATTERN_LENGTH;
     if let Ok(regex) = build(pattern, variant.no_case, true) {
+        let regex = Arc::new(regex);
         if keep {
             CACHE.with(|cache| cache.borrow_mut().ordinary.insert(variant, pattern, regex.clone()));
         }
         return Ok(regex);
     }
-    let regex = build(pattern, variant.no_case, false)?;
+    let regex = Arc::new(build(pattern, variant.no_case, false)?);
     if keep {
         CACHE.with(|cache| cache.borrow_mut().large.insert(variant, pattern, regex.clone()));
     }
@@ -154,7 +157,7 @@ fn cached(
 /// let digits = matchbox_vm::regex_cache::boxlang("[[:digit:]]+", false).unwrap();
 /// assert_eq!(digits.find("ab123").map(|found| found.as_str()), Some("123"));
 /// ```
-pub fn boxlang(pattern: &str, no_case: bool) -> Result<Regex, String> {
+pub fn boxlang(pattern: &str, no_case: bool) -> Result<Arc<Regex>, String> {
     cached(Variant { syntax: Syntax::BoxLang, no_case }, pattern, |pattern, no_case, limited| {
         let prepared = prepare(pattern, no_case);
         let mut builder = RegexBuilder::new(&prepared);
@@ -182,7 +185,7 @@ pub fn boxlang(pattern: &str, no_case: bool) -> Result<Regex, String> {
 /// let word = matchbox_vm::regex_cache::plain(r"\bbox\b", true).unwrap();
 /// assert!(word.is_match("A Box"));
 /// ```
-pub fn plain(pattern: &str, no_case: bool) -> Result<Regex, regex::Error> {
+pub fn plain(pattern: &str, no_case: bool) -> Result<Arc<Regex>, regex::Error> {
     cached(Variant { syntax: Syntax::Plain, no_case }, pattern, |pattern, no_case, limited| {
         let mut builder = RegexBuilder::new(pattern);
         builder.case_insensitive(no_case);

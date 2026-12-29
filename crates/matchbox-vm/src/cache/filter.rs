@@ -15,7 +15,7 @@ pub struct KeyFilter {
     /// Which kind of filter this is, for `getClass().getSimpleName()` parity.
     kind: FilterKind,
     /// The compiled pattern, anchored so it must match the whole key.
-    pattern: Regex,
+    pattern: std::sync::Arc<Regex>,
 }
 
 /// The filter kinds, named like BoxLang's classes.
