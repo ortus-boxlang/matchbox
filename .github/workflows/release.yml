@@ -17,10 +17,11 @@ permissions:
   packages: write
   actions: write
 
-# Serialize stable releases. The snapshot caller cancels superseded builds.
+# Serialize stable releases. A newer snapshot cancels the older one, publication included, so a superseded build never
+# waits in the queue for runners; the snapshot caller (snapshot.yml) cancels the same way.
 concurrency:
   group: matchbox-release-${{ inputs.snapshot && 'snapshot' || 'stable' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ inputs.snapshot || false }}
 
 env:
   SNAPSHOT: ${{ inputs.snapshot || false }}
