@@ -122,6 +122,8 @@ pub(crate) mod cli;
 mod conversion;
 pub mod data_navigator;
 mod crypto;
+#[cfg(feature = "bif-crypto")]
+mod signature;
 mod array_callbacks;
 mod async_runtime;
 mod function_list;
@@ -162,8 +164,8 @@ pub(crate) mod xml;
 /// Build feature that provides a BIF, for BIFs that are compiled out by default-off features.
 const GATED: &[(&str, &[&str])] = &[
     ("bif-crypto", &[
-        "decrypt", "encrypt", "generatepbkdfkey", "generatesecretkey", "hash", "hash40",
-        "hmac",
+        "decrypt", "encrypt", "generatekeypair", "generatepbkdfkey", "generatesecretkey", "hash", "hash40",
+        "hmac", "signaturecreate", "signatureverify",
     ]),
     ("bif-cli", &[
         "cliclear", "cliconfirm", "cliexit", "cligetargs", "cliisterminal", "cliread",
@@ -514,6 +516,9 @@ pub fn register_all() -> BifMap {
         bifs.insert("generatepbkdfkey".to_string(), NativeBif { func: crypto::generate_pbkdf_key, params: params!["algorithm" = Str("AES"), "passphrase", "salt", "iterations", "keysize"] });
         bifs.insert("encrypt".to_string(), NativeBif { func: crypto::encrypt_bif, params: params!["object", "key", "algorithm", "encoding" = Str("UU"), "ivorsalt", "iterations", "precise" = Bool(true)] });
         bifs.insert("decrypt".to_string(), NativeBif { func: crypto::decrypt_bif, params: params!["string", "key", "algorithm", "encoding" = Str("UU"), "ivorsalt", "iterations", "precise" = Bool(false)] });
+        bifs.insert("generatekeypair".to_string(), NativeBif { func: signature::generate_key_pair_bif, params: params!["algorithm", "keysize", "curve"] });
+        bifs.insert("signaturecreate".to_string(), NativeBif { func: signature::signature_create_bif, params: params!["data", "privatekey", "algorithm" = Str("Ed25519"), "encoding" = Str("binary")] });
+        bifs.insert("signatureverify".to_string(), NativeBif { func: signature::signature_verify_bif, params: params!["data", "signature", "publickey", "algorithm" = Str("Ed25519")] });
     }
 
     // System BIFs

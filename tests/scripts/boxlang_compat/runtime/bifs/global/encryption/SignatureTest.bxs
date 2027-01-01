@@ -1,0 +1,67 @@
+// ---------------------------------------------------------------------------
+// boxlang_compat: ortus/boxlang/runtime/bifs/global/encryption/SignatureTest.java
+// and GenerateKeyPairTest.java (Ed25519 cases; MatchBox supports Ed25519 only)
+// ---------------------------------------------------------------------------
+
+message    = "BoxLang signs this"
+privatePem = "-----BEGIN PRIVATE KEY-----" & char( 10 ) & "MC4CAQAwBQYDK2VwBCIEIC0qjDhLTJ5XOXIzMdRVYVLy/S35zzB68h6Vz09jEz/C" & char( 10 ) & "-----END PRIVATE KEY-----" & char( 10 )
+publicPem  = "-----BEGIN PUBLIC KEY-----" & char( 10 ) & "MCowBQYDK2VwAyEAUCNk1XCpPirImruft4S81XVA8RFeAszZ0NHD41LFFjs=" & char( 10 ) & "-----END PUBLIC KEY-----" & char( 10 )
+sigHex     = "fa62f02f36f10ff80ede95048aad30a478e7beb733f1bae3cdd3aace2284e247a4db6afbba020d645b5aa196cd396ce642973d94e355a8d6e06e62c56ac20c0a"
+sigBase64  = "+mLwLzbxD/gO3pUEiq0wpHjnvrcz8brjzdOqziKE4kek22r7ugINZFtaoZbNOWzmQpc9lONVqNbgbmLFasIMCg=="
+
+// testMatchesOpenSSL
+assert signatureCreate( message, privatePem, "Ed25519", "hex" ) == sigHex : "testMatchesOpenSSL hex"
+assert signatureCreate( message, privatePem, "Ed25519", "base64" ) == sigBase64 : "testMatchesOpenSSL base64"
+binarySignature = signatureCreate( message, privatePem )
+assert isBinary( binarySignature ) : "testMatchesOpenSSL binary type"
+assert len( binarySignature ) == 64 : "testMatchesOpenSSL binary length"
+
+// testVerifiesOpenSSLSignatures
+assert signatureVerify( message, sigHex, publicPem ) : "testVerifies hex"
+assert signatureVerify( message, sigBase64, publicPem ) : "testVerifies base64"
+assert signatureVerify( message, binarySignature, publicPem, "Ed25519" ) : "testVerifies binary"
+assert signatureVerify( data = message, signature = sigHex, publicKey = publicPem ) : "testVerifies named arguments"
+
+// testRejectsBadSignatures
+assert !signatureVerify( message & ".", sigHex, publicPem ) : "testRejects changed data"
+assert !signatureVerify( message, replace( sigHex, "fa", "fb", "one" ), publicPem ) : "testRejects changed signature"
+assert !signatureVerify( message, "not a signature", publicPem ) : "testRejects malformed signature"
+assert !signatureVerify( message, "", publicPem ) : "testRejects empty signature"
+
+// testGenerateKeyPairEd25519
+keys = generateKeyPair( "ed25519" )
+assert keys.algorithm == "Ed25519" : "testGenerateKeyPair algorithm"
+assert structKeyList( keys ) == "algorithm,privateKey,publicKey,privatePem,publicPem" : "testGenerateKeyPair key order"
+assert len( toBinary( keys.privateKey ) ) == 48 : "testGenerateKeyPair private DER length"
+assert len( toBinary( keys.publicKey ) ) == 44 : "testGenerateKeyPair public DER length"
+assert keys.privatePem.startsWith( "-----BEGIN PRIVATE KEY-----" ) : "testGenerateKeyPair private PEM"
+assert keys.publicPem.endsWith( "-----END PUBLIC KEY-----" & char( 10 ) ) : "testGenerateKeyPair public PEM"
+
+// testRoundTripPemAndDer
+signature = signatureCreate( message, keys.privatePem, "Ed25519", "base64" )
+assert signatureVerify( message, signature, keys.publicKey ) : "testRoundTrip PEM to DER"
+signature = signatureCreate( message, keys.privateKey )
+assert signatureVerify( message, signature, keys.publicPem ) : "testRoundTrip DER to PEM"
+
+// testBinaryData
+bytes = charsetDecode( message, "utf-8" )
+assert signatureCreate( bytes, privatePem, "Ed25519", "hex" ) == sigHex : "testBinaryData signs the same bytes"
+assert signatureVerify( bytes, sigHex, publicPem ) : "testBinaryData verifies"
+
+// testErrorTypes
+function errorType( callback ) {
+	try {
+		callback()
+	} catch ( any e ) {
+		return e.type
+	}
+	return "none"
+}
+assert errorType( () => signatureCreate( message, privatePem, "RSA" ) ) == "UnsupportedAlgorithm" : "testUnsupportedAlgorithm RSA"
+assert errorType( () => signatureVerify( message, sigHex, publicPem, "X25519" ) ) == "UnsupportedAlgorithm" : "testUnsupportedAlgorithm X25519"
+assert errorType( () => signatureCreate( message, "garbage" ) ) == "InvalidKey" : "testInvalidKey garbage"
+assert errorType( () => signatureCreate( message, publicPem ) ) == "InvalidKey" : "testInvalidKey public used as private"
+assert errorType( () => signatureVerify( message, sigHex, privatePem ) ) == "InvalidKey" : "testInvalidKey private used as public"
+assert errorType( () => signatureCreate( message, privatePem, "Ed25519", "uu" ) ) == "InvalidArgument" : "testInvalidArgument encoding"
+assert errorType( () => generateKeyPair( "DSA" ) ) != "none" : "testGenerateKeyPair unknown algorithm"
+assert errorType( () => generateKeyPair( "Ed25519", 2048 ) ) != "none" : "testGenerateKeyPair keySize only for RSA"

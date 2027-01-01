@@ -82,6 +82,7 @@ The JVM BoxLang runtime ships with a very large standard library of BIFs coverin
 | `compress( ..., modified = date )` | ✅ MatchBox only: a reproducible archive. Entries are always in path order; `modified` gives every entry that time, fixed modes (0644, or 0755 for folders and executables) and, in tar formats, owner and group 0 | ❌ |
 | `resourceRead()`, `resourceReadBinary()`, `resourceExists()`, `resourceInfo()`, `resourceList()` | ✅ MatchBox only: files packed with the program ([Resources](building-and-deploying/native-builds.md#resources)) | ❌ |
 | `dataNavigate()` | ✅ Follows BoxLang's code, with the gaps in [Data navigators](#data-navigators) | ✅ |
+| `generateKeyPair()`, `signatureCreate()`, `signatureVerify()` | ✅ Ed25519 only (`bif-crypto`); Ed448, and X25519, X448, RSA and EC key pairs, throw | ✅ |
 
 > **Workaround:** Missing BIFs can often be implemented in pure BoxLang and placed in the `prelude.bxs` or a shared include file, or implemented as [Native Fusion](building-and-deploying/native-builds.md#native-fusion-rust-interop) Rust BIFs.
 

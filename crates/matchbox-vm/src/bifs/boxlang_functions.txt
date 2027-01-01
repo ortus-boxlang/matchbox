@@ -586,6 +586,8 @@ SetNew|type:string:0;values:any:0;caseSensitive:boolean:0;isSynchronized:boolean
 SetOf|
 SetTimezone|timezone:string:1
 Sgn|number:numeric:1
+SignatureCreate|data:any:1;privateKey:string:1;algorithm:string:0;encoding:string:0
+SignatureVerify|data:any:1;signature:any:1;publicKey:string:1;algorithm:string:0
 Sin|number:numeric:1
 Sleep|duration:long:1
 Slugify|string:string:1;maxLength:integer:0;allow:string:0
