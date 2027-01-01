@@ -192,8 +192,13 @@ pub fn zip_compress(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
         fs::File::create(&dest_path).map_err(|e| format!("Failed to create zip file: {}", e))?;
     let mut zip = zip::ZipWriter::new(file);
     for entry in entries.iter().filter(|entry| !entry.directory) {
+        // fs::metadata follows a link, so a linked file is sized by what it points at
+        let size = fs::metadata(&entry.path)
+            .map_err(|e| format!("Failed to read file: {}", e))?
+            .len();
         let mut options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(needs_zip64(size));
         if let Some(time) = modified {
             options = options
                 .last_modified_time(time)
@@ -211,6 +216,15 @@ pub fn zip_compress(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     zip.finish()
         .map_err(|e| format!("Failed to finalize zip: {}", e))?;
     Ok(BxValue::new_ptr(vm.string_new(dest_str)))
+}
+
+/// Whether a file of `size` bytes needs a ZIP64 entry.
+///
+/// A plain zip entry records sizes in 32 bits, so a file of 4 GiB or more must be written as ZIP64, or the zip
+/// writer stops with "Large file option has not been set". Smaller files keep the plain entry every unzip reads.
+#[cfg(feature = "bif-zip")]
+fn needs_zip64(size: u64) -> bool {
+    size >= u64::from(u32::MAX)
 }
 
 /// One file or folder that `compress()` puts in an archive.
@@ -524,5 +538,18 @@ pub fn zip_is_zip_file(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, S
             Err(_) => Ok(BxValue::new_bool(false)),
         },
         Err(_) => Ok(BxValue::new_bool(false)),
+    }
+}
+
+#[cfg(all(test, feature = "bif-zip"))]
+mod zip64_tests {
+    use super::needs_zip64;
+
+    #[test]
+    fn files_of_four_gib_or_more_are_zip64() {
+        assert!(!needs_zip64(0));
+        assert!(!needs_zip64(u64::from(u32::MAX) - 1));
+        assert!(needs_zip64(u64::from(u32::MAX)));
+        assert!(needs_zip64(19_000 * 1024 * 1024));
     }
 }
