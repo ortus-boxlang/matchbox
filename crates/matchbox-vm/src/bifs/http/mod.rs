@@ -10,6 +10,8 @@
 //! streams, [`multipart`] and [`ntlm`] build request bodies and authentication, and [`views`] are the objects
 //! callbacks get where BoxLang passes Java objects.
 
+#[cfg(all(feature = "bif-http", target_arch = "wasm32"))]
+mod browser;
 #[cfg(feature = "bif-http")]
 mod client;
 #[cfg(feature = "bif-http")]
@@ -30,8 +32,6 @@ mod sse;
 mod views;
 #[cfg(feature = "bif-http")]
 mod wire;
-#[cfg(all(feature = "bif-http", target_arch = "wasm32"))]
-mod browser;
 
 #[cfg(feature = "bif-http")]
 use crate::types::{BxVM, BxValue};
@@ -88,12 +88,15 @@ pub fn http_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
         ("proxyPassword", proxy_password.is_some(), "proxyUser", proxy_user.is_some()),
     ] {
         if present && !pair_present {
-            let message = format!("Input [{name}] for component [http] requires the following records to be present: {pair}");
+            let message =
+                format!("Input [{name}] for component [http] requires the following records to be present: {pair}");
             let _ = vm.raise_typed_exception("BoxValidationException", &message, "");
             return Err(message);
         }
     }
-    let proxy_port = proxy_port.map(|port| u16::try_from(port as i64).map_err(|_| format!("Invalid proxyPort [{port}]"))).transpose()?;
+    let proxy_port = proxy_port
+        .map(|port| u16::try_from(port as i64).map_err(|_| format!("Invalid proxyPort [{port}]")))
+        .transpose()?;
     let settings = client::ClientSettings {
         http_version,
         redirect,

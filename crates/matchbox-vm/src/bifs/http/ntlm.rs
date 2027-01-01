@@ -15,7 +15,8 @@ const SIGNATURE: &[u8; 8] = b"NTLMSSP\0";
 
 /// The negotiate flags BoxLang sends: Unicode, request target, NTLM, always sign, extended session security,
 /// target info, 128 and 56 bit.
-const FLAGS: u32 = 0x0000_0001 | 0x0000_0004 | 0x0000_0200 | 0x0000_8000 | 0x0008_0000 | 0x0080_0000 | 0x2000_0000 | 0x8000_0000;
+const FLAGS: u32 =
+    0x0000_0001 | 0x0000_0004 | 0x0000_0200 | 0x0000_8000 | 0x0008_0000 | 0x0080_0000 | 0x2000_0000 | 0x8000_0000;
 
 /// The Type 1 (negotiate) message, base64 encoded. Neither the domain nor the workstation is advertised.
 pub fn negotiate() -> String {
@@ -51,7 +52,13 @@ pub fn challenge(encoded: &str) -> Result<Vec<u8>, String> {
 /// # Errors
 ///
 /// Fails when the server did not negotiate NTLM and Unicode, or its target information is missing or malformed.
-pub fn authenticate(username: &str, password: &str, domain: &str, workstation: &str, type2: &[u8]) -> Result<String, String> {
+pub fn authenticate(
+    username: &str,
+    password: &str,
+    domain: &str,
+    workstation: &str,
+    type2: &[u8],
+) -> Result<String, String> {
     let mut client_challenge = [0u8; 8];
     client_challenge.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..8]);
     authenticate_with(username, password, domain, workstation, type2, client_challenge, windows_file_time_now())
@@ -94,16 +101,11 @@ fn authenticate_with(
     let lm_response = if has_timestamp(target_info) {
         vec![0u8; 24]
     } else {
-        [hmac_md5(&response_key, &[server_challenge, &client_challenge].concat()).as_slice(), &client_challenge].concat()
+        [hmac_md5(&response_key, &[server_challenge, &client_challenge].concat()).as_slice(), &client_challenge]
+            .concat()
     };
-    let fields: [Vec<u8>; 6] = [
-        lm_response,
-        nt_response,
-        utf16le(domain),
-        utf16le(username),
-        utf16le(workstation),
-        Vec::new(),
-    ];
+    let fields: [Vec<u8>; 6] =
+        [lm_response, nt_response, utf16le(domain), utf16le(username), utf16le(workstation), Vec::new()];
     let mut message = Vec::new();
     message.extend_from_slice(SIGNATURE);
     message.extend_from_slice(&3u32.to_le_bytes());

@@ -203,7 +203,7 @@ impl BxNativeObject for BxQueryColumn {
 
     /// Marks the object as a query column for the VM's index handling.
     fn native_data(&self, kind: &str) -> Option<*mut std::ffi::c_void> {
-        (kind == "matchbox.query_column").then(|| self as *const Self as *mut std::ffi::c_void)
+        (kind == "matchbox.query_column").then_some(self as *const Self as *mut std::ffi::c_void)
     }
 
     /// `getCell( row )` and `setCell( row, value )` address one row of the column; `columnData()`
@@ -781,7 +781,7 @@ impl BxNativeObject for BxQuery {
                 Ok(BxValue::new_ptr(_id))
             }
             "getcell" => {
-                if args.len() < 1 {
+                if args.is_empty() {
                     return Err(
                         "getCell() requires at least 1 argument: (columnName [, rowNumber])"
                             .to_string(),
@@ -954,13 +954,13 @@ impl BxNativeObject for BxQuery {
                         (args[0].as_number() as usize, args[1])
                     } else if args.len() >= 2 && args[0].is_number() && !vm.is_struct_value(args[1])
                     {
-                        // rowNumber, rowData (non-struct) — treat as append with specified position
+                        // rowNumber, rowData (non-struct): treat as append with specified position
                         (args[0].as_number() as usize, args[1])
                     } else if args.len() == 2 && vm.is_struct_value(args[0]) {
                         // rowData, rowNumber
                         (args[1].as_number() as usize, args[0])
                     } else if args.len() == 1 && vm.is_struct_value(args[0]) {
-                        // Just rowData — append
+                        // Just rowData: append
                         (0, args[0])
                     } else if args.len() == 1 {
                         // Single scalar for single-column query

@@ -4368,7 +4368,7 @@ mod tests {
         let result = matchbox_vm::datasource::registry::get("db").unwrap()
             .execute("SELECT 1 AS val", &[]).unwrap();
         assert_eq!(result.rows.len(), 1);
-        assert_eq!(result.rows[0][0], matchbox_vm::datasource::traits::SqlValue::Int(1));
+        assert_eq!(result.rows[0][0], matchbox_vm::query::SqlValue::Int(1));
     }
 
     #[test]

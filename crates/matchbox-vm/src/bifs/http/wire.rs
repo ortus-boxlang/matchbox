@@ -189,7 +189,8 @@ pub(super) fn parse_cookie(text: &str) -> Option<Vec<(String, CookieCell)>> {
 }
 
 /// The columns of `result.cookies`, in BoxLang's order.
-pub(super) const COOKIE_COLUMNS: [&str; 8] = ["name", "value", "path", "domain", "expires", "secure", "httpOnly", "samesite"];
+pub(super) const COOKIE_COLUMNS: [&str; 8] =
+    ["name", "value", "path", "domain", "expires", "secure", "httpOnly", "samesite"];
 
 /// A cell of the cookies query: text, or `true` for a flag attribute with no value.
 #[derive(Debug, Clone, PartialEq)]
@@ -310,7 +311,10 @@ mod tests {
     /// Output file names from the option, the disposition header or the URL.
     #[test]
     fn filenames() {
-        assert_eq!(output_filename(Some("x.txt"), Some("attachment; filename=\"y.txt\""), "/z.txt"), Some("x.txt".into()));
+        assert_eq!(
+            output_filename(Some("x.txt"), Some("attachment; filename=\"y.txt\""), "/z.txt"),
+            Some("x.txt".into())
+        );
         assert_eq!(output_filename(None, Some("attachment; filename=\"y.txt\""), "/z.txt"), Some("y.txt".into()));
         assert_eq!(output_filename(None, None, "/files/z.txt"), Some("z.txt".into()));
         assert_eq!(output_filename(None, None, "/"), None);

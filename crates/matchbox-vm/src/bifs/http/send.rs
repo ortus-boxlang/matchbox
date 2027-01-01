@@ -332,7 +332,11 @@ pub(super) fn send(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>) -> Resu
 /// # Errors
 ///
 /// As [`send`], without [`WOULD_BLOCK`].
-fn drive(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending) -> Result<Option<BxValue>, String> {
+fn drive(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+) -> Result<Option<BxValue>, String> {
     loop {
         match sending.phase {
             Phase::Waiting(until) => {
@@ -348,7 +352,10 @@ fn drive(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sen
                     let result = state.borrow().result;
                     set(vm, result, "retryCount", BxValue::new_int(0));
                 }
-                start_attempt(vm, state, sending)?;
+                if let Err(error) = start_attempt(vm, state, sending) {
+                    finish_attempt(vm, state, sending)?;
+                    return Err(error);
+                }
                 sending.phase = Phase::Running;
             }
             Phase::Running => {
@@ -371,7 +378,15 @@ fn drive(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sen
                                 (state.retry.on_retry, state.result)
                             };
                             if let Some(on_retry) = on_retry {
-                                call(vm, on_retry, vec![BxValue::new_int(sending.retry_count as i32), result, BxValue::new_number(wait)])?;
+                                call(
+                                    vm,
+                                    on_retry,
+                                    vec![
+                                        BxValue::new_int(sending.retry_count as i32),
+                                        result,
+                                        BxValue::new_number(wait),
+                                    ],
+                                )?;
                             }
                             sending.phase = Phase::Waiting(Instant::now() + Duration::from_secs_f64(wait));
                             continue;
@@ -547,7 +562,14 @@ fn start_attempt(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: 
 
 impl Attempt {
     /// A new attempt, before its exchange starts.
-    fn new(started: Instant, client: BxValue, request_view: BxValue, sent: SentRequest, bytes_sent: u64, options: Options) -> Self {
+    fn new(
+        started: Instant,
+        client: BxValue,
+        request_view: BxValue,
+        sent: SentRequest,
+        bytes_sent: u64,
+        options: Options,
+    ) -> Self {
         Self {
             started,
             exchange: None,
@@ -636,7 +658,15 @@ fn advance(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut S
             let now = Instant::now();
             if attempt.head_deadline.is_some_and(|deadline| now >= deadline) {
                 let timeout = attempt.options.timeout;
-                fail(vm, state, sending, Failure { kind: FailureKind::Timeout, message: format!("The request timed out after {timeout} second(s)") })?;
+                fail(
+                    vm,
+                    state,
+                    sending,
+                    Failure {
+                        kind: FailureKind::Timeout,
+                        message: format!("The request timed out after {timeout} second(s)"),
+                    },
+                )?;
                 return Ok(Progress::Finished);
             }
             if attempt.idle_deadline.is_some_and(|deadline| now >= deadline) {
@@ -678,7 +708,12 @@ fn advance(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut S
 /// # Errors
 ///
 /// Fails when an `onHTTPRawResponse` listener throws.
-fn on_head(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending, head: Head) -> Result<(), String> {
+fn on_head(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+    head: Head,
+) -> Result<(), String> {
     let result = state.borrow().result;
     let attempt = sending.attempt.as_mut().ok_or("No HTTP attempt is running")?;
     attempt.head_deadline = None;
@@ -698,7 +733,8 @@ fn on_head(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut S
     let content_type = wire::first_header(&attempt.groups, "content-type").map(str::to_string);
     let charset = result::process_content_type(vm, result, content_type.as_deref(), &options.charset);
     let binary = options.on_binary_chunk.is_some();
-    let sse = !binary && (options.sse || content_type.as_deref().is_some_and(|value| value.contains("text/event-stream")));
+    let sse =
+        !binary && (options.sse || content_type.as_deref().is_some_and(|value| value.contains("text/event-stream")));
     set(vm, result, "stream", BxValue::new_bool(true));
     set(vm, result, "sse", BxValue::new_bool(sse));
     if (binary || sse) && options.timeout > 0 {
@@ -742,7 +778,11 @@ fn on_head(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut S
         }
     }
     if vm.has_interceptors("onHTTPRawResponse") {
-        announce(vm, "onHTTPRawResponse", &[("result", result), ("response", response), ("httpClient", client), ("httpRequest", request_view)])?;
+        announce(
+            vm,
+            "onHTTPRawResponse",
+            &[("result", result), ("response", response), ("httpClient", client), ("httpRequest", request_view)],
+        )?;
     }
     Ok(())
 }
@@ -752,7 +792,12 @@ fn on_head(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut S
 /// # Errors
 ///
 /// Fails when the attempt is gone. Callback failures are reported through `onError`, as BoxLang does.
-fn on_chunk(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending, bytes: &[u8]) -> Result<(), String> {
+fn on_chunk(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+    bytes: &[u8],
+) -> Result<(), String> {
     let result = state.borrow().result;
     let attempt = sending.attempt.as_mut().ok_or("No HTTP attempt is running")?;
     if attempt.idle_deadline.is_some() {
@@ -794,7 +839,13 @@ fn on_chunk(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut 
 /// # Errors
 ///
 /// Fails when the attempt is gone.
-fn binary_chunk(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending, result: BxValue, bytes: &[u8]) -> Result<(), String> {
+fn binary_chunk(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+    result: BxValue,
+    bytes: &[u8],
+) -> Result<(), String> {
     let attempt = sending.attempt.as_mut().ok_or("No HTTP attempt is running")?;
     let Mode::Binary { chunks, total } = &mut attempt.mode else { return Ok(()) };
     *chunks += 1;
@@ -814,10 +865,10 @@ fn binary_chunk(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &
     sending.chunk_delivered = true;
     match call(vm, callback, vec![data, BxValue::new_ptr(info)]) {
         Ok(value) => {
-            if value.is_bool() && !value.as_bool() {
-                if let Some(attempt) = sending.attempt.as_mut() {
-                    attempt.stopped = true;
-                }
+            if value.is_bool() && !value.as_bool()
+                && let Some(attempt) = sending.attempt.as_mut()
+            {
+                attempt.stopped = true;
             }
         }
         Err(message) => {
@@ -837,16 +888,23 @@ fn binary_chunk(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &
 /// # Errors
 ///
 /// Never fails today; kept fallible for symmetry with the other reporters.
-fn callback_failed(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending, result: BxValue, message: &str, prefix: &str) -> Result<(), String> {
+fn callback_failed(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+    result: BxValue,
+    message: &str,
+    prefix: &str,
+) -> Result<(), String> {
     let exception = callback_exception(vm, message);
     let text = vm.to_string(get(vm, exception, "message"));
     mark_error(state, exception, text.clone());
     set_text(vm, result, "errorDetail", &format!("{prefix}{text}"));
     let on_error = sending.attempt.as_ref().and_then(|attempt| attempt.options.on_error);
-    if let Some(on_error) = on_error {
-        if let Err(error) = fire_final(vm, sending, on_error, vec![exception, result]) {
-            let _ = vm.take_pending_exception(&error);
-        }
+    if let Some(on_error) = on_error
+        && let Err(error) = fire_final(vm, sending, on_error, vec![exception, result])
+    {
+        let _ = vm.take_pending_exception(&error);
     }
     Ok(())
 }
@@ -856,7 +914,13 @@ fn callback_failed(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending
 /// # Errors
 ///
 /// Fails when the attempt is gone.
-fn text_line(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending, result: BxValue, line: String) -> Result<(), String> {
+fn text_line(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+    result: BxValue,
+    line: String,
+) -> Result<(), String> {
     let attempt = sending.attempt.as_mut().ok_or("No HTTP attempt is running")?;
     let limit = attempt.options.stream_limit;
     let callback = attempt.options.on_chunk.ok_or("No chunk callback")?;
@@ -868,7 +932,17 @@ fn text_line(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut
             text.keep(&format!("{line}{LINE_SEPARATOR}"), limit);
             let (number, total) = (*chunks, *total);
             let content = string(vm, &line);
-            (vec![BxValue::new_number(number as f64), content, BxValue::new_number(total as f64), result, client, response], "Streaming callback error: ")
+            (
+                vec![
+                    BxValue::new_number(number as f64),
+                    content,
+                    BxValue::new_number(total as f64),
+                    result,
+                    client,
+                    response,
+                ],
+                "Streaming callback error: ",
+            )
         }
         Mode::Events { text, parser, events, last_id } => {
             let Some(event) = parser.line(&line) else { return Ok(()) };
@@ -894,10 +968,10 @@ fn text_line(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut
     sending.chunk_delivered = true;
     match call(vm, callback, args) {
         Ok(value) => {
-            if events && value.is_bool() && !value.as_bool() {
-                if let Some(attempt) = sending.attempt.as_mut() {
-                    attempt.stopped = true;
-                }
+            if events && value.is_bool() && !value.as_bool()
+                && let Some(attempt) = sending.attempt.as_mut()
+            {
+                attempt.stopped = true;
             }
         }
         Err(message) => {
@@ -964,7 +1038,8 @@ fn on_end(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Se
                     text_line(vm, state, sending, result, line)?;
                 }
                 let attempt = sending.attempt.as_mut().ok_or("No HTTP attempt is running")?;
-                let Mode::Lines { text: t, chunks: c, total: n } = std::mem::replace(&mut attempt.mode, Mode::Waiting) else {
+                let Mode::Lines { text: t, chunks: c, total: n } = std::mem::replace(&mut attempt.mode, Mode::Waiting)
+                else {
                     return Ok(());
                 };
                 (text, chunks, total) = (t, c, n);
@@ -997,7 +1072,9 @@ fn on_end(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Se
                     }
                 }
                 let attempt = sending.attempt.as_mut().ok_or("No HTTP attempt is running")?;
-                let Mode::Events { text: t, parser: p, events: e, last_id: l } = std::mem::replace(&mut attempt.mode, Mode::Waiting) else {
+                let Mode::Events { text: t, parser: p, events: e, last_id: l } =
+                    std::mem::replace(&mut attempt.mode, Mode::Waiting)
+                else {
                     return Ok(());
                 };
                 (text, parser, events, last_id) = (t, p, e, l);
@@ -1021,7 +1098,13 @@ fn on_end(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Se
 /// # Errors
 ///
 /// Fails with what a listener or `onComplete` threw.
-fn stream_complete(vm: &mut dyn BxVM, sending: &mut Sending, result: BxValue, count: u64, events: bool) -> Result<(), String> {
+fn stream_complete(
+    vm: &mut dyn BxVM,
+    sending: &mut Sending,
+    result: BxValue,
+    count: u64,
+    events: bool,
+) -> Result<(), String> {
     let attempt = sending.attempt.as_ref().ok_or("No HTTP attempt is running")?;
     let (client, response, on_complete) = (attempt.client, attempt.response_view, attempt.options.on_complete);
     if vm.has_interceptors("onHTTPResponse") {
@@ -1041,7 +1124,11 @@ fn stream_complete(vm: &mut dyn BxVM, sending: &mut Sending, result: BxValue, co
                 ],
             )?;
         } else {
-            announce(vm, "onHTTPResponse", &[("result", result), ("response", response), ("httpClient", client), ("chunkCount", count_value)])?;
+            announce(
+                vm,
+                "onHTTPResponse",
+                &[("result", result), ("response", response), ("httpClient", client), ("chunkCount", count_value)],
+            )?;
         }
     }
     if let Some(on_complete) = on_complete {
@@ -1117,7 +1204,13 @@ fn write_file(_directory: &str, _name: &str, _content: Saved<'_>) -> Result<(), 
 /// # Errors
 ///
 /// Fails with the `asBinaryNever()` exception, or what a listener or callback threw.
-fn end_buffered(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending, result: BxValue, body: Vec<u8>) -> Result<(), String> {
+fn end_buffered(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+    result: BxValue,
+    body: Vec<u8>,
+) -> Result<(), String> {
     let attempt = sending.attempt.as_mut().ok_or("No HTTP attempt is running")?;
     let head = attempt.head.clone().ok_or("The response has no head")?;
     let response = RawResponse {
@@ -1132,7 +1225,11 @@ fn end_buffered(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &
     attempt.response_view = response;
     let (client, request_view) = (attempt.client, attempt.request_view);
     if vm.has_interceptors("onHTTPRawResponse") {
-        announce(vm, "onHTTPRawResponse", &[("result", result), ("response", response), ("httpClient", client), ("httpRequest", request_view)])?;
+        announce(
+            vm,
+            "onHTTPRawResponse",
+            &[("result", result), ("response", response), ("httpClient", client), ("httpRequest", request_view)],
+        )?;
     }
     let attempt = sending.attempt.as_mut().ok_or("No HTTP attempt is running")?;
     let options = attempt.options.clone();
@@ -1173,7 +1270,16 @@ fn end_buffered(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &
     set(vm, result, "executionTime", BxValue::new_number(attempt.millis() as f64));
     result::process_content_type(vm, result, content_type.as_deref(), &options.charset);
     if vm.has_interceptors("onHTTPResponse") {
-        announce(vm, "onHTTPResponse", &[("result", result), ("response", response), ("httpClient", client), ("chunkCount", BxValue::new_number(0.0))])?;
+        announce(
+            vm,
+            "onHTTPResponse",
+            &[
+                ("result", result),
+                ("response", response),
+                ("httpClient", client),
+                ("chunkCount", BxValue::new_number(0.0)),
+            ],
+        )?;
     }
     if let Some(on_complete) = options.on_complete {
         fire_final(vm, sending, on_complete, vec![result, response, client, BxValue::new_number(0.0)])?;
@@ -1187,7 +1293,13 @@ fn end_buffered(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &
 /// # Errors
 ///
 /// Fails with what `onError` threw.
-fn generic_failure(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending, class: &str, message: &str) -> Result<(), String> {
+fn generic_failure(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+    class: &str,
+    message: &str,
+) -> Result<(), String> {
     let result = state.borrow().result;
     let exception = vm.exception_new(class, message, "");
     let on_error = sending.attempt.as_ref().and_then(|attempt| attempt.options.on_error);
@@ -1214,7 +1326,12 @@ fn generic_failure(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending
 ///
 /// Fails with BoxLang's exception for a failure it raises (an NTLM server that sends no challenge), or what
 /// `onError` threw.
-fn fail(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending, failure: Failure) -> Result<(), String> {
+fn fail(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    sending: &mut Sending,
+    failure: Failure,
+) -> Result<(), String> {
     let (result, charset, core) = {
         let state = state.borrow();
         (state.result, state.charset.clone(), std::sync::Arc::clone(&state.client))
@@ -1229,15 +1346,33 @@ fn fail(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Send
     use std::sync::atomic::Ordering::Relaxed;
     let (class, exception_message, status, status_text, content, detail) = match failure.kind {
         FailureKind::Raise => return Err(failure.message),
-        FailureKind::Argument => return generic_failure(vm, state, sending, "java.lang.IllegalArgumentException", &failure.message),
-        FailureKind::Io if streaming => return generic_failure(vm, state, sending, "java.io.IOException", &failure.message),
+        FailureKind::Argument => {
+            return generic_failure(vm, state, sending, "java.lang.IllegalArgumentException", &failure.message);
+        }
+        FailureKind::Io if streaming => {
+            return generic_failure(vm, state, sending, "java.io.IOException", &failure.message);
+        }
         FailureKind::Timeout => {
             core.stats.timeouts.fetch_add(1, Relaxed);
-            ("java.net.http.HttpTimeoutException", "request timed out".to_string(), 408, "Request Timeout", "Request Timeout", format!("The request timed out after {timeout} second(s)"))
+            (
+                "java.net.http.HttpTimeoutException",
+                "request timed out".to_string(),
+                408,
+                "Request Timeout",
+                "Request Timeout",
+                format!("The request timed out after {timeout} second(s)"),
+            )
         }
         FailureKind::Connect => {
             core.stats.connection_failures.fetch_add(1, Relaxed);
-            ("java.net.ConnectException", failure.message.clone(), 502, "Bad Gateway", "Connection Failure", format!("Unknown host: {host}: Name or service not known."))
+            (
+                "java.net.ConnectException",
+                failure.message.clone(),
+                502,
+                "Bad Gateway",
+                "Connection Failure",
+                format!("Unknown host: {host}: Name or service not known."),
+            )
         }
         FailureKind::Tls => {
             let detail = format!("javax.net.ssl.SSLHandshakeException: {}", failure.message);
@@ -1272,7 +1407,8 @@ fn idle_timeout(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &
     attempt.exchange = None;
     attempt.mode = Mode::Waiting;
     core.stats.timeouts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let detail = format!("The stream was idle for more than {} second(s) without receiving data", attempt.options.timeout);
+    let detail =
+        format!("The stream was idle for more than {} second(s) without receiving data", attempt.options.timeout);
     let millis = attempt.millis();
     let on_error = attempt.options.on_error;
     let exception = vm.exception_new("java.net.http.HttpTimeoutException", &detail, "");
@@ -1300,7 +1436,13 @@ fn should_retry(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &
         (state.result, state.retry.on.clone(), state.retry.when)
     };
     let status = get(vm, result, "statusCode");
-    let status = if status.is_null() { 500 } else if status.is_int() { status.as_int() } else { status.as_number() as i32 };
+    let status = if status.is_null() {
+        500
+    } else if status.is_int() {
+        status.as_int()
+    } else {
+        status.as_number() as i32
+    };
     if on.iter().any(|code| i32::from(*code) == status) {
         return Ok(true);
     }
@@ -1321,7 +1463,9 @@ fn next_wait(vm: &dyn BxVM, state: &Rc<RefCell<RequestState>>, retry: u32) -> f6
         let state = state.borrow();
         (state.result, state.retry.clone())
     };
-    if let Some(after) = result::first_response_header(vm, result, "Retry-After").and_then(|value| retry_after_seconds(&value)) {
+    if let Some(after) =
+        result::first_response_header(vm, result, "Retry-After").and_then(|value| retry_after_seconds(&value))
+    {
         return if after > retry_settings.max_delay { -1.0 } else { after };
     }
     let mut wait = retry_settings.delay;
@@ -1352,8 +1496,26 @@ fn retry_after_seconds(value: &str) -> Option<f64> {
 ///
 /// Fails with BoxLang's messages for a second body, an unknown param type, a body that is neither text nor binary,
 /// and for the MatchBox-only options used together in ways that cannot work.
-fn prepare(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, options: &Options) -> Result<(Prepared, SentRequest), String> {
-    let (url, port, method, http_version, user_agent, username, password, auth_type, domain, workstation, params, sse, transport_flags) = {
+fn prepare(
+    vm: &mut dyn BxVM,
+    state: &Rc<RefCell<RequestState>>,
+    options: &Options,
+) -> Result<(Prepared, SentRequest), String> {
+    let (
+        url,
+        port,
+        method,
+        http_version,
+        user_agent,
+        username,
+        password,
+        auth_type,
+        domain,
+        workstation,
+        params,
+        sse,
+        transport_flags,
+    ) = {
         let state = state.borrow();
         (
             state.url.clone(),
@@ -1368,7 +1530,13 @@ fn prepare(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, options: &Optio
             state.workstation.clone(),
             state.params,
             state.sse,
-            (state.no_proxy, state.ipv4_only, state.cert_info, state.trust_certificate, state.client.settings.proxy_server.is_some()),
+            (
+                state.no_proxy,
+                state.ipv4_only,
+                state.cert_info,
+                state.trust_certificate,
+                state.client.settings.proxy_server.is_some(),
+            ),
         )
     };
     let (no_proxy, ipv4_only, cert_info, trust, has_proxy) = transport_flags;
@@ -1427,7 +1595,8 @@ fn prepare(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, options: &Optio
     let params_id = params.as_gc_id().ok_or("The params are not an array")?;
     for index in 0..vm.array_len(params_id) {
         let param = vm.array_get(params_id, index);
-        let param_id = param.as_gc_id().filter(|_| vm.is_struct_value(param)).ok_or("Each http param must be a struct")?;
+        let param_id =
+            param.as_gc_id().filter(|_| vm.is_struct_value(param)).ok_or("Each http param must be a struct")?;
         let text = |vm: &dyn BxVM, key: &str| {
             let value = vm.struct_get(param_id, key);
             (!value.is_null()).then(|| vm.to_string(value))
@@ -1505,7 +1674,10 @@ fn prepare(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, options: &Optio
             let (filename, bytes) = read_upload(vm, &path)?;
             let content_type = mime
                 .or_else(|| {
-                    let extension = filename.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
+                    let extension = filename
+                        .rsplit_once('.')
+                        .map(|(_, extension)| extension.to_ascii_lowercase())
+                        .unwrap_or_default();
                     crate::bifs::mime::for_extension(&extension).map(str::to_string)
                 })
                 .unwrap_or_else(|| "application/octet-stream".into());

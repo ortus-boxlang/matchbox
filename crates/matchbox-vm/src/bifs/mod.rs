@@ -138,6 +138,7 @@ mod fs;
 mod http;
 #[cfg(all(any(feature = "bif-socket", feature = "bif-http"), not(target_arch = "wasm32")))]
 mod pkcs12;
+#[cfg(any(feature = "bif-io", feature = "bif-http"))]
 mod mime;
 mod query;
 #[cfg(all(feature = "bif-socket", not(target_arch = "wasm32"), not(target_os = "espidf")))]

@@ -44,11 +44,17 @@ impl ClientSettings {
         if let (Some(server), Some(port)) = (&self.proxy_server, self.proxy_port) {
             text.push_str(&format!("proxy={server}:{port};"));
             if let Some(user) = &self.proxy_user {
-                text.push_str(&format!("proxyAuth={user};proxyPass={};", if self.proxy_password.is_some() { "yes" } else { "no" }));
+                text.push_str(&format!(
+                    "proxyAuth={user};proxyPass={};",
+                    if self.proxy_password.is_some() { "yes" } else { "no" }
+                ));
             }
         }
         if let Some(cert) = &self.client_cert {
-            text.push_str(&format!("cert={cert};certPass={};", if self.client_cert_password.is_some() { "yes" } else { "no" }));
+            text.push_str(&format!(
+                "cert={cert};certPass={};",
+                if self.client_cert_password.is_some() { "yes" } else { "no" }
+            ));
         }
         let hash: String = Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
         format!("bxHttp-{hash}")
@@ -149,7 +155,10 @@ impl ClientCore {
     ///
     /// Fails when the settings cannot be turned into a client, such as an unreadable client certificate.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn transport(&self, transport: &super::exchange::Transport) -> Result<reqwest::blocking::Client, String> {
+    pub(super) fn transport(
+        &self,
+        transport: &super::exchange::Transport,
+    ) -> Result<reqwest::blocking::Client, String> {
         let mut clients = self.transports.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(client) = clients.get(transport) {
             return Ok(client.clone());
@@ -336,12 +345,17 @@ mod tests {
     /// The key hashes the settings text, so equal settings share a key and a password only shows as a flag.
     #[test]
     fn keys_follow_the_settings() {
-        let settings = ClientSettings { http_version: "HTTP/2".into(), redirect: true, connect_timeout: 15, ..Default::default() };
+        let settings =
+            ClientSettings { http_version: "HTTP/2".into(), redirect: true, connect_timeout: 15, ..Default::default() };
         assert!(settings.key().starts_with("bxHttp-"));
         assert_eq!(settings.key(), settings.clone().key());
         let other = ClientSettings { redirect: false, ..settings.clone() };
         assert_ne!(settings.key(), other.key());
-        let a = ClientSettings { client_cert: Some("c".into()), client_cert_password: Some("x".into()), ..settings.clone() };
+        let a = ClientSettings {
+            client_cert: Some("c".into()),
+            client_cert_password: Some("x".into()),
+            ..settings.clone()
+        };
         let b = ClientSettings { client_cert_password: Some("y".into()), ..a.clone() };
         assert_eq!(a.key(), b.key());
     }

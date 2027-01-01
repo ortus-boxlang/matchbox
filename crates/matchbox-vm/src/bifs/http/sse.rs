@@ -67,11 +67,7 @@ impl EventParser {
     /// without a colon and unknown fields are ignored; `retry:` is read and ignored, as BoxLang does.
     pub(super) fn line(&mut self, line: &str) -> Option<Event> {
         if line.is_empty() {
-            return Some(Event {
-                data: std::mem::take(&mut self.data),
-                event: self.event.take(),
-                id: self.id.take(),
-            });
+            return Some(Event { data: std::mem::take(&mut self.data), event: self.event.take(), id: self.id.take() });
         }
         if line.starts_with(':') {
             return None;

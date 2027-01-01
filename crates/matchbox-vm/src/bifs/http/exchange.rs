@@ -2,7 +2,7 @@
 //!
 //! Natively an [`Exchange`] runs the request on its own thread with `reqwest` and sends events over a bounded
 //! channel, so `send()` can wait without blocking other fibers and stop a stream by dropping the exchange. In the
-//! browser the exchange is driven by `fetch` (see [`super::browser`]). Either way the body arrives decoded from
+//! browser the exchange is driven by `fetch` (see the `browser` module). Either way the body arrives decoded from
 //! its `Content-Encoding`, in chunks of at most [`CHUNK_SIZE`] bytes.
 
 /// The most bytes one [`Event::Chunk`] carries, as BoxLang's binary stream buffer.
@@ -141,7 +141,11 @@ mod native {
         /// # Errors
         ///
         /// Fails when the client cannot be built, such as for an unreadable client certificate.
-        pub(in super::super) fn start(_vm: &mut dyn crate::types::BxVM, core: &ClientCore, prepared: Prepared) -> Result<Self, String> {
+        pub(in super::super) fn start(
+            _vm: &mut dyn crate::types::BxVM,
+            core: &ClientCore,
+            prepared: Prepared,
+        ) -> Result<Self, String> {
             let client = core.transport(&prepared.transport)?;
             let (sender, events) = sync_channel(16);
             std::thread::Builder::new()
@@ -164,7 +168,10 @@ mod native {
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => {
                     self.finished = true;
-                    Some(Event::Fail(Failure { kind: FailureKind::Io, message: "The connection closed unexpectedly".into() }))
+                    Some(Event::Fail(Failure {
+                        kind: FailureKind::Io,
+                        message: "The connection closed unexpectedly".into(),
+                    }))
                 }
             }
         }
@@ -218,7 +225,11 @@ mod native {
     }
 
     /// The `reqwest` request for `prepared`, with `authorization` replacing any `Authorization` header.
-    fn request(client: &reqwest::blocking::Client, prepared: &Prepared, authorization: Option<&str>) -> reqwest::blocking::RequestBuilder {
+    fn request(
+        client: &reqwest::blocking::Client,
+        prepared: &Prepared,
+        authorization: Option<&str>,
+    ) -> reqwest::blocking::RequestBuilder {
         let method = reqwest::Method::from_bytes(prepared.method.as_bytes()).unwrap_or(reqwest::Method::GET);
         let mut builder = client.request(method, &prepared.url);
         for (name, value) in &prepared.headers {
@@ -257,12 +268,21 @@ mod native {
             .find_map(|value| value.strip_prefix("NTLM ").map(str::to_string));
         drop(response);
         let Some(challenge) = challenge else {
-            return Err(Failure { kind: FailureKind::Raise, message: "NTLM login failed: No challenge received from server.".into() });
+            return Err(Failure {
+                kind: FailureKind::Raise,
+                message: "NTLM login failed: No challenge received from server.".into(),
+            });
         };
         let argument = |message: String| Failure { kind: FailureKind::Argument, message };
         let type2 = ntlm::challenge(&challenge).map_err(argument)?;
-        let answer = ntlm::authenticate(&credentials.username, &credentials.password, &credentials.domain, &credentials.workstation, &type2)
-            .map_err(argument)?;
+        let answer = ntlm::authenticate(
+            &credentials.username,
+            &credentials.password,
+            &credentials.domain,
+            &credentials.workstation,
+            &type2,
+        )
+        .map_err(argument)?;
         request(client, prepared, Some(&format!("NTLM {answer}"))).send().map_err(|error| failure(&error))
     }
 
@@ -282,14 +302,21 @@ mod native {
                 .and_then(|info| info.peer_certificate())
                 .map(|der| Sha256::digest(der).iter().map(|byte| format!("{byte:02x}")).collect::<String>())
         });
-        Head { status: response.status().as_u16(), version: version.into(), headers, url: response.url().to_string(), certificate: certificate.flatten() }
+        Head {
+            status: response.status().as_u16(),
+            version: version.into(),
+            headers,
+            url: response.url().to_string(),
+            certificate: certificate.flatten(),
+        }
     }
 
     /// Classifies a `reqwest` error, with the innermost message as Java reports it.
     fn failure(error: &reqwest::Error) -> Failure {
         let mut message = error.without_url_ref();
         let mut tls = false;
-        let mut pending: Vec<&(dyn std::error::Error + 'static)> = std::error::Error::source(error).into_iter().collect();
+        let mut pending: Vec<&(dyn std::error::Error + 'static)> =
+            std::error::Error::source(error).into_iter().collect();
         while let Some(inner) = pending.pop() {
             tls |= inner.is::<rustls::Error>();
             message = inner.to_string();
@@ -363,7 +390,10 @@ mod native {
     /// # Errors
     ///
     /// Fails with BoxLang's messages for a missing or unreadable client certificate, and when TLS cannot be set up.
-    pub(in super::super) fn build_client(settings: &ClientSettings, transport: &Transport) -> Result<reqwest::blocking::Client, String> {
+    pub(in super::super) fn build_client(
+        settings: &ClientSettings,
+        transport: &Transport,
+    ) -> Result<reqwest::blocking::Client, String> {
         let policy = if settings.redirect {
             // Java's NORMAL policy: follow, except from HTTPS to HTTP, at most five times.
             reqwest::redirect::Policy::custom(|attempt| {
@@ -391,7 +421,8 @@ mod native {
             builder = builder.no_proxy();
         }
         if let (Some(server), Some(port)) = (&settings.proxy_server, settings.proxy_port) {
-            let mut proxy = reqwest::Proxy::all(format!("http://{server}:{port}")).map_err(|error| format!("Invalid proxy: {error}"))?;
+            let mut proxy = reqwest::Proxy::all(format!("http://{server}:{port}"))
+                .map_err(|error| format!("Invalid proxy: {error}"))?;
             if let (Some(user), Some(password)) = (&settings.proxy_user, &settings.proxy_password) {
                 proxy = proxy.basic_auth(user, password);
             }
@@ -419,9 +450,10 @@ mod native {
             .with_safe_default_protocol_versions()
             .map_err(|error| format!("HTTP client configuration failed: {error}"))?;
         let builder = match transport.trust {
-            Some(fingerprint) => builder
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(PinnedCertificate { fingerprint, algorithms: provider.signature_verification_algorithms })),
+            Some(fingerprint) => builder.dangerous().with_custom_certificate_verifier(Arc::new(PinnedCertificate {
+                fingerprint,
+                algorithms: provider.signature_verification_algorithms,
+            })),
             None => {
                 let mut roots = rustls::RootCertStore::empty();
                 roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -438,13 +470,17 @@ mod native {
                     return Err(format!("Client certificate file is not readable: {path}"));
                 }
                 let password = settings.client_cert_password.as_deref().unwrap_or("");
-                let (chain, key) = crate::bifs::pkcs12::read_identity(path, password)
-                    .map_err(|_| format!("Failed to load client certificate keystore (check password or file format): {path}"))?;
-                builder.with_client_auth_cert(chain, key).map_err(|error| format!("Failed to initialize SSL context with client certificate: {error}"))?
+                let (chain, key) = crate::bifs::pkcs12::read_identity(path, password).map_err(|_| {
+                    format!("Failed to load client certificate keystore (check password or file format): {path}")
+                })?;
+                builder
+                    .with_client_auth_cert(chain, key)
+                    .map_err(|error| format!("Failed to initialize SSL context with client certificate: {error}"))?
             }
             None => builder.with_no_client_auth(),
         };
-        config.alpn_protocols = if transport.http1 { vec![b"http/1.1".to_vec()] } else { vec![b"h2".to_vec(), b"http/1.1".to_vec()] };
+        config.alpn_protocols =
+            if transport.http1 { vec![b"http/1.1".to_vec()] } else { vec![b"h2".to_vec(), b"http/1.1".to_vec()] };
         Ok(config)
     }
 

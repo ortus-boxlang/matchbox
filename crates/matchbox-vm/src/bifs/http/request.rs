@@ -48,7 +48,15 @@ pub(super) struct Retry {
 
 impl Default for Retry {
     fn default() -> Self {
-        Self { times: 0, delay: 1.0, on: DEFAULT_RETRY_ON.to_vec(), backoff: Backoff::Fixed, max_delay: 60.0, when: None, on_retry: None }
+        Self {
+            times: 0,
+            delay: 1.0,
+            on: DEFAULT_RETRY_ON.to_vec(),
+            backoff: Backoff::Fixed,
+            max_delay: 60.0,
+            when: None,
+            on_retry: None,
+        }
     }
 }
 
@@ -375,7 +383,10 @@ fn retry_number(vm: &mut dyn BxVM, name: &str, value: BxValue) -> Result<f64, St
 /// Fails with BoxLang's message otherwise.
 fn retry_status(vm: &mut dyn BxVM, value: BxValue) -> Result<u16, String> {
     let shown = vm.to_string(value);
-    let number = vm.cast_value_to_type(value, "numeric").ok().map(|n| if n.is_int() { n.as_int() as f64 } else { n.as_number() });
+    let number = vm
+        .cast_value_to_type(value, "numeric")
+        .ok()
+        .map(|n| if n.is_int() { n.as_int() as f64 } else { n.as_number() });
     match number {
         Some(number) if number.fract() == 0.0 && (100.0..=599.0).contains(&number) => Ok(number as u16),
         _ => Err(format!("The retry on status code [{shown}] must be a number from 100 to 599")),
@@ -437,9 +448,12 @@ fn set_retry(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, key: &str, va
             };
             state.borrow_mut().retry.backoff = backoff;
         }
-        "when" => state.borrow_mut().retry.when = function_arg(vm, &[value], 0, "The retry when value must be a function")?,
+        "when" => {
+            state.borrow_mut().retry.when = function_arg(vm, &[value], 0, "The retry when value must be a function")?
+        }
         "onretry" => {
-            state.borrow_mut().retry.on_retry = function_arg(vm, &[value], 0, "The retry onRetry value must be a function")?
+            state.borrow_mut().retry.on_retry =
+                function_arg(vm, &[value], 0, "The retry onRetry value must be a function")?
         }
         _ => {
             return Err(format!(
@@ -554,7 +568,9 @@ fn dispatch(
             state.borrow_mut().debug = bool_arg(vm, args, 0, "debug")?;
             Ok(this)
         }
-        "context" => Err("context() is not supported: MatchBox runs every request callback in the calling code's context".into()),
+        "context" => {
+            Err("context() is not supported: MatchBox runs every request callback in the calling code's context".into())
+        }
         "multipart" => {
             state.borrow_mut().multipart = bool_arg(vm, args, 0, "multipart")?;
             Ok(this)
@@ -688,7 +704,8 @@ fn dispatch(
         "withretrywhen" => set_retry(vm, state, "when", arg(args, 0)).map(|_| this),
         "onretry" => set_retry(vm, state, "onRetry", arg(args, 0)).map(|_| this),
         "transform" => {
-            let function = function_arg(vm, args, 0, "Transformer must be a Function")?.ok_or("Transformer must be a Function")?;
+            let function =
+                function_arg(vm, args, 0, "Transformer must be a Function")?.ok_or("Transformer must be a Function")?;
             state.borrow_mut().transformer = Some(Transformer::Function(function));
             Ok(this)
         }
@@ -715,7 +732,8 @@ fn dispatch(
         }
         "when" => {
             if bool_arg(vm, args, 0, "when")? {
-                let action = function_arg(vm, args, 1, "when() requires an action function")?.ok_or("when() requires an action function")?;
+                let action = function_arg(vm, args, 1, "when() requires an action function")?
+                    .ok_or("when() requires an action function")?;
                 call(vm, action, vec![this])?;
             }
             Ok(this)
@@ -862,7 +880,13 @@ impl BxNativeObject for HttpRequest {
     /// # Errors
     ///
     /// Always fails: the method does not exist.
-    fn call_method(&mut self, _vm: &mut dyn BxVM, _id: usize, name: &str, _args: &[BxValue]) -> Result<BxValue, String> {
+    fn call_method(
+        &mut self,
+        _vm: &mut dyn BxVM,
+        _id: usize,
+        name: &str,
+        _args: &[BxValue],
+    ) -> Result<BxValue, String> {
         Err(format!("BoxHttpRequest has no method [{name}]"))
     }
 

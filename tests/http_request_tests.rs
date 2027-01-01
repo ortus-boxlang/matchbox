@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// One request the test server received.
@@ -60,7 +60,11 @@ fn read_request(socket: &mut TcpStream) -> Option<Request> {
         .filter_map(|line| line.split_once(':'))
         .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
         .collect();
-    let length = headers.iter().find(|(name, _)| name == "content-length").and_then(|(_, value)| value.parse().ok()).unwrap_or(0);
+    let length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse().ok())
+        .unwrap_or(0);
     let mut body = vec![0; length];
     socket.read_exact(&mut body).ok()?;
     Some(Request { method, target, headers, body })
@@ -124,7 +128,9 @@ impl Server {
 
 /// Removes the proxy variables, so the tests connect directly unless they set one.
 fn clear_proxies(command: &mut Command) {
-    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
+    for key in
+        ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]
+    {
         command.env_remove(key);
     }
 }
@@ -162,7 +168,8 @@ fn check(server: &Server, script: &str) -> String {
 /// A server that answers every request with a JSON echo of it.
 fn echo_server() -> Server {
     Server::start(|request, socket| {
-        let headers: Vec<String> = request.headers.iter().map(|(name, value)| format!("\"{name}\":\"{}\"", value.replace('"', "'"))).collect();
+        let headers: Vec<String> =
+            request.headers.iter().map(|(name, value)| format!("\"{name}\":\"{}\"", value.replace('"', "'"))).collect();
         let body = format!(
             "{{\"method\":\"{}\",\"target\":\"{}\",\"headers\":{{{}}},\"body\":\"{}\"}}",
             request.method,
@@ -322,7 +329,12 @@ fn the_result_struct_has_boxlang_keys_and_types() {
     let server = Server::start(|_, socket| {
         let _ = socket.write_all(&response(
             "200 OK",
-            &[("Content-Type", "text/html; charset=UTF-8"), ("Set-Cookie", "sid=abc; Path=/; Secure; HttpOnly"), ("Set-Cookie", "t=1; Max-Age=86400"), ("X-Single", "one")],
+            &[
+                ("Content-Type", "text/html; charset=UTF-8"),
+                ("Set-Cookie", "sid=abc; Path=/; Secure; HttpOnly"),
+                ("Set-Cookie", "t=1; Max-Age=86400"),
+                ("X-Single", "one"),
+            ],
             b"<p>hi</p>",
         ));
     });
@@ -361,11 +373,19 @@ fn response_bodies_are_decoded_typed_saved_and_transformed() {
         let answer = if path.starts_with("/gzip") {
             let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
             encoder.write_all(b"hello gzip").unwrap();
-            response("200 OK", &[("Content-Type", "text/plain"), ("Content-Encoding", "gzip")], &encoder.finish().unwrap())
+            response(
+                "200 OK",
+                &[("Content-Type", "text/plain"), ("Content-Encoding", "gzip")],
+                &encoder.finish().unwrap(),
+            )
         } else if path.starts_with("/deflate") {
             let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
             encoder.write_all(b"hello deflate").unwrap();
-            response("200 OK", &[("Content-Type", "text/plain"), ("Content-Encoding", "deflate")], &encoder.finish().unwrap())
+            response(
+                "200 OK",
+                &[("Content-Type", "text/plain"), ("Content-Encoding", "deflate")],
+                &encoder.finish().unwrap(),
+            )
         } else if path.starts_with("/png") {
             response("200 OK", &[("Content-Type", "image/png")], b"\x89PNG")
         } else if path.starts_with("/latin") {
@@ -377,7 +397,11 @@ fn response_bodies_are_decoded_typed_saved_and_transformed() {
         } else if path.starts_with("/timeout") {
             response("408 Request Timeout", &[("Content-Type", "text/plain")], b"server said")
         } else if path.starts_with("/disposition") {
-            response("200 OK", &[("Content-Type", "text/plain"), ("Content-Disposition", "attachment; filename=\"named.txt\"")], b"named")
+            response(
+                "200 OK",
+                &[("Content-Type", "text/plain"), ("Content-Disposition", "attachment; filename=\"named.txt\"")],
+                b"named",
+            )
         } else {
             response("200 OK", &[("Content-Type", "text/plain")], b"plain body")
         };
@@ -539,13 +563,19 @@ fn streaming_delivers_lines_events_and_binary_chunks() {
         let answer = if path.starts_with("/lines") {
             response("200 OK", &[("Content-Type", "text/plain")], b"one\ntwo\r\nthree")
         } else if path.starts_with("/sse") {
-            response("200 OK", &[("Content-Type", "text/event-stream")], b": hello\nevent: tick\nid: 7\ndata: a\ndata: b\n\ndata: second\n\ndata: [DONE]\n\ndata: after\n\n")
+            response(
+                "200 OK",
+                &[("Content-Type", "text/event-stream")],
+                b": hello\nevent: tick\nid: 7\ndata: a\ndata: b\n\ndata: second\n\ndata: [DONE]\n\ndata: after\n\n",
+            )
         } else if path.starts_with("/bin") {
             response("200 OK", &[("Content-Type", "application/octet-stream")], &vec![7u8; 20000])
         } else if path.starts_with("/denied") {
             response("401 Unauthorized", &[("Content-Type", "text/plain")], b"no key")
         } else if path.starts_with("/stall") {
-            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 100\r\n\r\nabc");
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 100\r\n\r\nabc",
+            );
             let _ = socket.flush();
             thread::sleep(Duration::from_millis(2500));
             return;
@@ -638,7 +668,11 @@ fn callbacks_get_the_client_request_and_response_views() {
 #[test]
 fn interceptors_hear_the_http_events() {
     let server = Server::start(|request, socket| {
-        let _ = socket.write_all(&response(if request.target.starts_with("/bad") { "500 Oops" } else { "200 OK" }, &[], b"x"));
+        let _ = socket.write_all(&response(
+            if request.target.starts_with("/bad") { "500 Oops" } else { "200 OK" },
+            &[],
+            b"x",
+        ));
     });
     check(
         &server,
@@ -844,7 +878,14 @@ fn http_works_in_a_standalone_native_binary() {
         ),
     )
     .unwrap();
-    assert_success(Command::new(env!("CARGO_BIN_EXE_matchbox")).args(["--target", "native", "--output"]).arg(&executable).arg(script).output().unwrap());
+    assert_success(
+        Command::new(env!("CARGO_BIN_EXE_matchbox"))
+            .args(["--target", "native", "--output"])
+            .arg(&executable)
+            .arg(script)
+            .output()
+            .unwrap(),
+    );
     let mut command = Command::new(executable);
     clear_proxies(&mut command);
     assert_success(command.env("HTTP_PROXY", "http://127.0.0.1:0").output().unwrap());
@@ -881,7 +922,8 @@ s = http.server.HTTPServer(("127.0.0.1", int(sys.argv[3])), H)
 c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(sys.argv[1], sys.argv[2])
 s.socket = c.wrap_socket(s.socket, server_side=True); s.serve_forever()
 "#;
-    let child = Command::new("python3").args(["-c", program]).arg(&cert).arg(&key).arg(port.to_string()).spawn().ok()?;
+    let child =
+        Command::new("python3").args(["-c", program]).arg(&cert).arg(&key).arg(port.to_string()).spawn().ok()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
         if Instant::now() > deadline {
@@ -919,7 +961,9 @@ fn a_self_signed_certificate_is_trusted_only_when_asked_to() {
 
 #[test]
 fn trusting_one_certificate_does_not_trust_another() {
-    let (Some((_a, mut first, first_port)), Some((_b, mut second, second_port))) = (self_signed_server(), self_signed_server()) else {
+    let (Some((_a, mut first, first_port)), Some((_b, mut second, second_port))) =
+        (self_signed_server(), self_signed_server())
+    else {
         eprintln!("skipped: openssl or python3 is missing");
         return;
     };

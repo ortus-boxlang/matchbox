@@ -136,7 +136,11 @@ pub(super) fn check_param(kind: &str, name: &str) -> Result<(), String> {
     match kind {
         "file" => Err("file() is not supported in the browser: a page has no file system".into()),
         "cookie" => Err("cookie() is not supported in the browser: the browser sends its own cookies".into()),
-        "header" | "cgi" if FORBIDDEN_HEADERS.contains(&name.to_ascii_lowercase().as_str()) || name.to_ascii_lowercase().starts_with("sec-") || name.to_ascii_lowercase().starts_with("proxy-") => {
+        "header" | "cgi"
+            if FORBIDDEN_HEADERS.contains(&name.to_ascii_lowercase().as_str())
+                || name.to_ascii_lowercase().starts_with("sec-")
+                || name.to_ascii_lowercase().starts_with("proxy-") =>
+        {
             Err(format!("The header [{name}] is not supported in the browser: browsers do not let a page set it"))
         }
         _ => Ok(()),
@@ -184,12 +188,19 @@ impl Exchange {
                 Some(previous) => format!("{previous}, {value}"),
                 None => value.clone(),
             };
-            Reflect::set(&headers, &JsValue::from_str(name), &JsValue::from_str(&value)).map_err(|error| format!("Invalid header [{name}]: {error:?}"))?;
+            Reflect::set(&headers, &JsValue::from_str(name), &JsValue::from_str(&value))
+                .map_err(|error| format!("Invalid header [{name}]: {error:?}"))?;
         }
-        let body = if prepared.body.is_empty() { JsValue::UNDEFINED } else { Uint8Array::from(prepared.body.as_slice()).into() };
-        let arguments = Array::of4(&JsValue::from_str(&prepared.url), &JsValue::from_str(&prepared.method), &headers, &body);
+        let body = if prepared.body.is_empty() {
+            JsValue::UNDEFINED
+        } else {
+            Uint8Array::from(prepared.body.as_slice()).into()
+        };
+        let arguments =
+            Array::of4(&JsValue::from_str(&prepared.url), &JsValue::from_str(&prepared.method), &headers, &body);
         let start = Function::new_with_args("url, method, headers, body", CONTROLLER_JS);
-        let controller = Reflect::apply(&start, &JsValue::NULL, &arguments).map_err(|error| format!("Could not start the HTTP request: {error:?}"))?;
+        let controller = Reflect::apply(&start, &JsValue::NULL, &arguments)
+            .map_err(|error| format!("Could not start the HTTP request: {error:?}"))?;
         Ok(Self { controller, pending: None, stage: Stage::Head, received: 0, queued: Default::default() })
     }
 
@@ -245,7 +256,9 @@ impl Exchange {
                             .as_array()
                             .map(|list| {
                                 list.iter()
-                                    .filter_map(|pair| Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string())))
+                                    .filter_map(|pair| {
+                                        Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string()))
+                                    })
                                     .collect()
                             })
                             .unwrap_or_default();
@@ -305,4 +318,3 @@ impl Drop for Exchange {
         }
     }
 }
-

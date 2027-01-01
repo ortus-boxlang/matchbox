@@ -58,7 +58,8 @@ fn cookies_query(vm: &mut dyn BxVM, groups: &HeaderGroups) -> BxValue {
         .map(|name| QueryColumn { name: (*name).to_string(), col_type: QueryColumnType::Varchar })
         .collect();
     let mut rows = Vec::new();
-    let cookies = groups.iter().find(|(name, _)| name.eq_ignore_ascii_case("set-cookie")).map(|(_, values)| values.clone());
+    let cookies =
+        groups.iter().find(|(name, _)| name.eq_ignore_ascii_case("set-cookie")).map(|(_, values)| values.clone());
     for text in cookies.unwrap_or_default() {
         let Some(cells) = wire::parse_cookie(&text) else { continue };
         let row: Vec<SqlValue> = wire::COOKIE_COLUMNS
@@ -105,7 +106,12 @@ pub(super) fn populate_metadata(vm: &mut dyn BxVM, result: BxValue, groups: &Hea
 
 /// Fills `mimetype`, `charset` and `text` from the `Content-Type`, as `processContentType`, and returns the
 /// charset: the one in the header, or `default_charset`.
-pub(super) fn process_content_type(vm: &mut dyn BxVM, result: BxValue, content_type: Option<&str>, default_charset: &str) -> String {
+pub(super) fn process_content_type(
+    vm: &mut dyn BxVM,
+    result: BxValue,
+    content_type: Option<&str>,
+    default_charset: &str,
+) -> String {
     let mut charset = default_charset.to_string();
     if let Some(content_type) = content_type.filter(|value| !value.is_empty()) {
         set_text(vm, result, "mimetype", wire::mime_of(content_type));
@@ -149,7 +155,9 @@ pub(super) fn ensure_defaults(vm: &mut dyn BxVM, result: BxValue, charset: &str)
         let value = BxValue::new_ptr(vm.struct_new());
         set(vm, result, "responseHeader", value);
     }
-    for (key, default) in [("header", ""), ("fileContent", ""), ("errorDetail", ""), ("HTTP_Version", ""), ("mimetype", "")] {
+    for (key, default) in
+        [("header", ""), ("fileContent", ""), ("errorDetail", ""), ("HTTP_Version", ""), ("mimetype", "")]
+    {
         if !has(vm, result, key) {
             set_text(vm, result, key, default);
         }

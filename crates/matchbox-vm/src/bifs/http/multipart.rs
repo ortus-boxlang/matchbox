@@ -62,7 +62,12 @@ mod tests {
     #[test]
     fn body_layout() {
         let parts = vec![
-            Part::File { name: "f".into(), filename: "a.txt".into(), content_type: "text/plain".into(), bytes: b"hi".to_vec() },
+            Part::File {
+                name: "f".into(),
+                filename: "a.txt".into(),
+                content_type: "text/plain".into(),
+                bytes: b"hi".to_vec(),
+            },
             Part::Field { name: "x".into(), value: "1".into() },
         ];
         let body = String::from_utf8(build_with(&parts, "B")).unwrap();
