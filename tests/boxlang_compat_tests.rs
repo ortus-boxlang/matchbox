@@ -318,6 +318,7 @@ compat_test!(bf_encryption_generate_pbkdf_key, "runtime/bifs/global/encryption/G
 compat_test!(bf_encryption_generate_secret_key, "runtime/bifs/global/encryption/GenerateSecretKeyTest.bxs");
 compat_test!(bf_encryption_hash, "runtime/bifs/global/encryption/HashTest.bxs");
 compat_test!(bf_encryption_hmac, "runtime/bifs/global/encryption/HmacTest.bxs");
+compat_test!(bf_encryption_signature, "runtime/bifs/global/encryption/SignatureTest.bxs", requires "bif-crypto");
 
 // ---------------------------------------------------------------------------
 // runtime/bifs/global/i18n — .../i18n/*.java
