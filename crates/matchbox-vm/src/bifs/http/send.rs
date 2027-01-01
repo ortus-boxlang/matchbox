@@ -676,7 +676,13 @@ fn advance(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut S
             return Ok(Progress::Pending);
         };
         match event {
-            Event::Head(head) => on_head(vm, state, sending, head)?,
+            Event::Head(head) => {
+                on_head(vm, state, sending, head)?;
+                // Head processing can end the attempt itself, such as for a stream in an unknown charset.
+                if sending.attempt.as_ref().is_some_and(|attempt| attempt.exchange.is_none()) {
+                    return Ok(Progress::Finished);
+                }
+            }
             Event::Chunk(bytes) => {
                 on_chunk(vm, state, sending, &bytes)?;
                 let stopped = sending.attempt.as_ref().is_some_and(|attempt| attempt.stopped);
@@ -865,7 +871,8 @@ fn binary_chunk(
     sending.chunk_delivered = true;
     match call(vm, callback, vec![data, BxValue::new_ptr(info)]) {
         Ok(value) => {
-            if value.is_bool() && !value.as_bool()
+            if value.is_bool()
+                && !value.as_bool()
                 && let Some(attempt) = sending.attempt.as_mut()
             {
                 attempt.stopped = true;
@@ -968,7 +975,9 @@ fn text_line(
     sending.chunk_delivered = true;
     match call(vm, callback, args) {
         Ok(value) => {
-            if events && value.is_bool() && !value.as_bool()
+            if events
+                && value.is_bool()
+                && !value.as_bool()
                 && let Some(attempt) = sending.attempt.as_mut()
             {
                 attempt.stopped = true;
@@ -1540,7 +1549,7 @@ fn prepare(
         )
     };
     let (no_proxy, ipv4_only, cert_info, trust, has_proxy) = transport_flags;
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", feature = "js"))]
     super::browser::check_supported(state, options.output_directory.is_some())?;
 
     // The URL: everything before the first `?`, and the pairs of the query that follows it.
@@ -1607,7 +1616,7 @@ fn prepare(
         };
         let kind = text(vm, "type").unwrap_or_default();
         let name = text(vm, "name").unwrap_or_default();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "js"))]
         super::browser::check_param(&kind.to_ascii_lowercase(), &name)?;
         user_params = true;
         match kind.to_ascii_lowercase().as_str() {
@@ -1713,6 +1722,10 @@ fn prepare(
         }
         if trust.is_some() {
             return Err("certInfo() and trustCertificate() cannot be combined".into());
+        }
+        let userinfo = url::Url::parse(&base).is_ok_and(|url| !url.username().is_empty() || url.password().is_some());
+        if username.is_some() || password.is_some() || userinfo {
+            return Err("certInfo() cannot be combined with credentials, because the server is not verified".into());
         }
     }
     if no_proxy && has_proxy {

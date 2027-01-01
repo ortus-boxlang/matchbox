@@ -1,12 +1,8 @@
 use super::{join_list, parse_list_items};
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 use crate::query::BxQuery;
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 use crate::query::QueryColumn;
 use crate::types::{NativeBif, BxVM, BxValue};
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 use std::cell::RefCell;
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 use std::rc::Rc;
 
 pub fn register_list_query_extra_bifs(bifs: &mut super::BifMap) {
@@ -43,7 +39,6 @@ pub fn register_list_query_extra_bifs(bifs: &mut super::BifMap) {
     bifs.insert("stringreduceright".to_string(), NativeBif { func: string_reduce_right, params: params!["list", "callback", "initialvalue", "delimiter" = Str(","), "includeemptyfields" = Bool(false), "multicharacterdelimiter" = Bool(false)] });
     bifs.insert("stringsome".to_string(), NativeBif { func: string_some, params: params!["list", "callback", "delimiter" = Str(","), "includeemptyfields" = Bool(false), "multicharacterdelimiter" = Bool(false), "parallel" = Bool(false), "maxthreads", "virtual" = Bool(false)] });
     bifs.insert("stringsort".to_string(), NativeBif { func: string_sort, params: params!["list", "sorttype", "sortorder" = Str("asc"), "delimiter" = Str(","), "includeemptyfields" = Bool(false), "multicharacterdelimiter" = Bool(false), "localesensitive" = Bool(false), "callback"] });
-    #[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
     {
         bifs.insert("queryeach".to_string(), NativeBif { func: query_each, params: params!["query", "callback", "parallel" = Bool(false), "maxthreads", "ordered" = Bool(false), "virtual" = Bool(false)] });
         bifs.insert("queryevery".to_string(), NativeBif { func: query_every, params: params!["query", "closure", "parallel" = Bool(false), "maxthreads", "virtual" = Bool(false)] });
@@ -661,7 +656,6 @@ pub fn string_sort(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
     Ok(BxValue::new_ptr(vm.string_new(chars.into_iter().collect())))
 }
 
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_each(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("queryEach() expects 2 arguments".to_string());
@@ -682,7 +676,6 @@ pub fn query_each(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String
     }
     Ok(BxValue::new_null())
 }
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_every(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("queryEvery() expects 2 arguments".to_string());
@@ -706,7 +699,6 @@ pub fn query_every(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Strin
     }
     Ok(BxValue::new_bool(true))
 }
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_filter(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("queryFilter() expects 2 arguments".to_string());
@@ -732,7 +724,6 @@ pub fn query_filter(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     }
     Ok(BxValue::new_ptr(result_id))
 }
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_map(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("queryMap() expects 2 arguments".to_string());
@@ -768,11 +759,9 @@ pub fn query_map(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
     }
     Ok(BxValue::new_ptr(result_id))
 }
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_none(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     Ok(BxValue::new_bool(!query_some(vm, args)?.as_bool()))
 }
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_reduce(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 3 {
         return Err("queryReduce() expects 3 arguments".to_string());
@@ -799,11 +788,9 @@ pub fn query_reduce(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     }
     Ok(accumulator)
 }
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_register_function(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     Err("queryRegisterFunction() not supported".to_string())
 }
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_some(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("querySome() expects 2 arguments".to_string());
@@ -827,7 +814,6 @@ pub fn query_some(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String
     }
     Ok(BxValue::new_bool(false))
 }
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 pub fn query_sort(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     if args.len() < 2 {
         return Err("querySort() expects at least 2 arguments".to_string());
@@ -866,21 +852,18 @@ pub fn query_sort(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String
     Ok(args[0])
 }
 
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 fn query_id(args: &[BxValue]) -> Result<usize, String> {
     args[0]
         .as_gc_id()
         .ok_or_else(|| "first argument must be a query object".to_string())
 }
 
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 fn query_row_count(vm: &mut dyn BxVM, query_id: usize) -> Result<usize, String> {
     Ok(vm
         .native_object_call_method(query_id, "recordcount", &[])?
         .as_number() as usize)
 }
 
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 fn query_row(vm: &mut dyn BxVM, query_id: usize, row_index: usize) -> Result<BxValue, String> {
     vm.native_object_call_method(
         query_id,
@@ -889,18 +872,15 @@ fn query_row(vm: &mut dyn BxVM, query_id: usize, row_index: usize) -> Result<BxV
     )
 }
 
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 fn query_columns(vm: &mut dyn BxVM, query_id: usize) -> Result<Vec<QueryColumn>, String> {
     vm.native_object_query_columns(query_id)
         .ok_or_else(|| "first argument must be a query object".to_string())
 }
 
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 fn new_query(vm: &mut dyn BxVM, columns: &[QueryColumn]) -> usize {
     vm.native_object_new(Rc::new(RefCell::new(BxQuery::new(columns.to_vec()))))
 }
 
-#[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 fn query_callback(
     vm: &mut dyn BxVM,
     callback: &BxValue,

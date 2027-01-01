@@ -108,6 +108,8 @@ The JVM BoxLang runtime ships with a very large standard library of BIFs coverin
 - **Header names** in `responseHeader` and `header` are lowercase. The HTTP stack MatchBox uses does not keep the spelling a server sends over HTTP/1.1; struct keys are case-insensitive, so reads work the same.
 - **HTTP/2 over plain HTTP.** Java tries an `h2c` upgrade on `http://` URLs with `HTTP/2`; MatchBox negotiates HTTP/2 over TLS only and uses HTTP/1.1 on `http://`, so `HTTP_Version` can be `HTTP/1.1` where BoxLang reports `HTTP/2`.
 - **Two bodies.** Sending two bodies fails with `Cannot use a body httpparam with an existing http body`, without the Java body publisher BoxLang appends to the message.
+- **Saved file names.** A file name taken from `Content-Disposition` or the URL keeps only its last path segment, so a response cannot write outside `outputDirectory()`. BoxLang uses the header's name as it is.
+- **`certInfo()` refuses credentials** (`withBasicAuth()`, `withNTLMAuth()` or a user in the URL), because the server is not verified.
 - **MatchBox-only options**: `noProxy()`, `ipv4Only()`, `certInfo()` and `trustCertificate( sha256 )`. BoxLang has no equivalent.
 - **The struct form is gone**: `http( { url: ... } )` was MatchBox-only and now fails with a message that points to the chained calls.
 - **In the browser**, `http()` runs on `fetch` and fails clearly for what `fetch` cannot do, such as `redirect = false`, proxies, client certificates, HTTP/1.1, NTLM and file uploads. `Set-Cookie` is never visible there and `HTTP_Version` is empty. See [HTTP Requests](http.md#in-the-browser).

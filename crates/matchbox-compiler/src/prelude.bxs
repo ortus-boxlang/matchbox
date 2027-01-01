@@ -2016,6 +2016,10 @@ function __bxScheduleFetcher(attributes) {
             request.withBasicAuth(username, password);
         }
         var response = request.send();
+        // A failed request returns a result; the task must still fail, so its onFailure handlers run.
+        if (request.hasError()) {
+            throw(object = request.getException());
+        }
         if (publish && len(path) && len(file)) {
             var target = path & "/" & file;
             if (overwrite || !fileExists(target)) {

@@ -110,8 +110,44 @@ pub(super) enum Event {
     Fail(Failure),
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "js"))]
 pub(super) use super::browser::Exchange;
+#[cfg(all(target_arch = "wasm32", not(feature = "js")))]
+pub(super) use unsupported::Exchange;
+
+/// A WebAssembly build without the `js` feature has no way to reach the network.
+#[cfg(all(target_arch = "wasm32", not(feature = "js")))]
+mod unsupported {
+    use super::super::client::ClientCore;
+    use super::{Event, Prepared};
+    use crate::types::{BxVM, Tracer};
+
+    /// An exchange that cannot start.
+    pub(in super::super) struct Exchange;
+
+    impl Exchange {
+        /// Always fails: there is no transport.
+        ///
+        /// # Errors
+        ///
+        /// Always, with a message that names the missing feature.
+        pub(in super::super) fn start(
+            _vm: &mut dyn BxVM,
+            _core: &ClientCore,
+            _prepared: Prepared,
+        ) -> Result<Self, String> {
+            Err("http() is not available in this WebAssembly build: only a browser build (--target js) can send requests, with fetch".into())
+        }
+
+        /// Never reached, because [`Exchange::start`] fails.
+        pub(in super::super) fn poll(&mut self, _vm: &mut dyn BxVM) -> Option<Event> {
+            None
+        }
+
+        /// Holds no values.
+        pub(in super::super) fn trace(&self, _tracer: &mut dyn Tracer) {}
+    }
+}
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use native::{Exchange, build_client};
 
@@ -146,7 +182,13 @@ mod native {
             core: &ClientCore,
             prepared: Prepared,
         ) -> Result<Self, String> {
-            let client = core.transport(&prepared.transport)?;
+            // NTLM authenticates a connection, so the handshake gets a client of its own: its pool holds only the
+            // connection the challenge came on, and the answer goes out on it.
+            let client = if prepared.ntlm.is_some() {
+                build_client(&core.settings, &prepared.transport)?
+            } else {
+                core.transport(&prepared.transport)?
+            };
             let (sender, events) = sync_channel(16);
             std::thread::Builder::new()
                 .name("matchbox-http".into())
@@ -259,13 +301,15 @@ mod native {
         let negotiate = format!("NTLM {}", ntlm::negotiate());
         let mut first = request(client, prepared, Some(&negotiate));
         first = first.body(Vec::new());
-        let response = first.send().map_err(|error| failure(&error))?;
+        let mut response = first.send().map_err(|error| failure(&error))?;
         let challenge = response
             .headers()
             .get_all("www-authenticate")
             .iter()
             .filter_map(|value| value.to_str().ok())
             .find_map(|value| value.strip_prefix("NTLM ").map(str::to_string));
+        // Read the challenge body to its end, so the connection goes back to the pool for the answer.
+        let _ = std::io::copy(&mut response, &mut std::io::sink());
         drop(response);
         let Some(challenge) = challenge else {
             return Err(Failure {

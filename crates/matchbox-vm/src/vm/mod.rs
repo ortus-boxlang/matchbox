@@ -8557,11 +8557,8 @@ impl VM {
                 // --- Control Flow / Misc ---
                 op::ITER_END => {
                     // The loop is left (it ran out or `break`): the query goes back to the row it was on.
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let collection_slot = stack_base + op0 as usize;
-                        self.unwind_query_loops(fiber_idx, collection_slot);
-                    }
+                    let collection_slot = stack_base + op0 as usize;
+                    self.unwind_query_loops(fiber_idx, collection_slot);
                 }
                 op::ITER_NEXT => {
                     let collection_slot = op0;

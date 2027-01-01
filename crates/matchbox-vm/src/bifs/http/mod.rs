@@ -10,7 +10,7 @@
 //! streams, [`multipart`] and [`ntlm`] build request bodies and authentication, and [`views`] are the objects
 //! callbacks get where BoxLang passes Java objects.
 
-#[cfg(all(feature = "bif-http", target_arch = "wasm32"))]
+#[cfg(all(feature = "bif-http", target_arch = "wasm32", feature = "js"))]
 mod browser;
 #[cfg(feature = "bif-http")]
 mod client;
@@ -108,7 +108,7 @@ pub fn http_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
         client_cert: text(vm, 8),
         client_cert_password: text(vm, 9),
     };
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", feature = "js"))]
     browser::check_client(&settings)?;
     let core = client::client_for(settings);
     Ok(request::HttpRequest::value(vm, core, url))

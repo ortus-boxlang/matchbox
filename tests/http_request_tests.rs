@@ -996,3 +996,54 @@ fn certificate_options_are_validated_before_any_request() {
         &[],
     ));
 }
+
+#[test]
+fn review_fixes_hold() {
+    let server = Server::start(|request, socket| {
+        let answer = if request.target.starts_with("/bogus-charset") {
+            response("200 OK", &[("Content-Type", "text/plain; charset=no-such-charset")], b"text")
+        } else {
+            response(
+                "200 OK",
+                &[
+                    ("Content-Type", "text/plain"),
+                    ("Content-Disposition", "attachment; filename=\"../../escaped.txt\""),
+                ],
+                b"kept",
+            )
+        };
+        let _ = socket.write_all(&answer);
+    });
+    check(
+        &server,
+        r#"
+        r = http( BASE & "/bogus-charset" ).onChunk( ( n, line ) => {} ).send();
+        check( r.statusCode == 500 && r.errorDetail contains "UnsupportedCharsetException", "unknown charset ends the stream " & r.errorDetail );
+        directoryCreate( "inside/deeper", true, true );
+        http( BASE & "/escape" ).outputDirectory( "inside/deeper" ).send();
+        check( fileExists( "inside/deeper/escaped.txt" ) && !fileExists( "escaped.txt" ), "server file names stay in the output directory" );
+        function fails( f ) { try { f(); return ""; } catch ( any e ) { return e.message; } }
+        check( fails( () => http( "https://127.0.0.1:1/" ).certInfo().withBasicAuth( "u", "p" ).send() ) contains "credentials", "certInfo refuses basic auth" );
+        check( fails( () => http( "https://u:p@127.0.0.1:1/" ).certInfo().send() ) contains "credentials", "certInfo refuses URL credentials" );
+        check( isQuery( queryNew( "a" ) ), "isQuery" );
+        println( "ok" );
+    "#,
+    );
+}
+
+#[test]
+fn a_failed_scheduled_url_task_fails_the_task() {
+    // The tasks file lives in the MatchBox home, so the test gets a home of its own.
+    let home = tempfile::tempdir().unwrap();
+    let out = assert_success(run(
+        r#"
+        bx:schedule action="create" task="t1" url="http://127.0.0.1:1/job" interval="3600" startDate="2099-01-01" onException="pause" scheduler="s1";
+        bx:schedule action="run" task="t1" scheduler="s1";
+        sleep( 1500 );
+        bx:schedule action="list" result="all" scheduler="s1";
+        for ( t in all ) { println( t.name & " disabled=" & t.disabled ); }
+    "#,
+        &[("MATCHBOX_HOME", home.path().display().to_string())],
+    ));
+    assert!(out.contains("t1 disabled=true"), "a refused connection must pause the task: {out}");
+}

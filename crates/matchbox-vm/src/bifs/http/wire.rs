@@ -214,6 +214,9 @@ fn java_double(value: f64) -> String {
 
 /// The file name a download is saved under: `outputFile` when set, else the `filename` of the
 /// `Content-Disposition` header, else the last segment of the URL path. `None` when there is none.
+///
+/// A name the server chose keeps only its last path segment, and `.` or `..` is refused, so a response cannot
+/// write outside the output directory. BoxLang uses the header's name as it is.
 pub(super) fn output_filename(output_file: Option<&str>, disposition: Option<&str>, url_path: &str) -> Option<String> {
     if let Some(file) = output_file.filter(|file| !file.trim().is_empty()) {
         return Some(file.to_string());
@@ -226,11 +229,17 @@ pub(super) fn output_filename(output_file: Option<&str>, disposition: Option<&st
             .chars()
             .take_while(|c| *c != '"' && *c != ';')
             .collect();
-        if !name.trim().is_empty() {
+        if let Some(name) = plain_name(&name) {
             return Some(name);
         }
     }
-    url_path.rsplit('/').find(|segment| !segment.is_empty()).map(str::to_string)
+    url_path.rsplit('/').find(|segment| !segment.is_empty()).and_then(plain_name)
+}
+
+/// The last segment of a server-supplied path, or `None` when it is empty, `.` or `..`.
+fn plain_name(name: &str) -> Option<String> {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    (!last.is_empty() && last != "." && last != ".." && !last.contains(':')).then(|| last.to_string())
 }
 
 /// URL-encodes `text` as BoxLang's `EncryptionUtil.urlEncode`: Java's `URLEncoder` in UTF-8 with `+` turned
@@ -318,6 +327,13 @@ mod tests {
         assert_eq!(output_filename(None, Some("attachment; filename=\"y.txt\""), "/z.txt"), Some("y.txt".into()));
         assert_eq!(output_filename(None, None, "/files/z.txt"), Some("z.txt".into()));
         assert_eq!(output_filename(None, None, "/"), None);
+        assert_eq!(output_filename(None, Some("attachment; filename=\"../../etc/x.txt\""), "/z"), Some("x.txt".into()));
+        assert_eq!(
+            output_filename(None, Some("attachment; filename=\"C:\\\\evil.txt\""), "/z"),
+            Some("evil.txt".into())
+        );
+        assert_eq!(output_filename(None, Some("attachment; filename=\"..\""), "/z.txt"), Some("z.txt".into()));
+        assert_eq!(output_filename(None, None, "/a/.."), None);
     }
 
     /// URL encoding follows Java's URLEncoder with spaces as %20.

@@ -189,12 +189,14 @@ Interceptors hear `onHTTPRequest` (`result`, `httpClient`, `httpRequest`), `onHT
 | :--- | :--- |
 | `noProxy()` | Ignores the system and environment proxies for this request. |
 | `ipv4Only()` | Connects over IPv4 only, redirects included. |
-| `certInfo()` | Accepts any server certificate and adds `certificate.sha256` to the result, so a person can check the fingerprint before trusting it. It needs an `https` URL and cannot be combined with params, a body, `outputDirectory()` or `trustCertificate()`, because the server is not verified. |
+| `certInfo()` | Accepts any server certificate and adds `certificate.sha256` to the result, so a person can check the fingerprint before trusting it. It needs an `https` URL and cannot be combined with params, a body, credentials, `outputDirectory()` or `trustCertificate()`, because the server is not verified. |
 | `trustCertificate( sha256 )` | Accepts exactly the server certificate with this SHA-256 (64 hex digits, colons allowed), such as a self-signed one. The handshake signature is still checked; the chain and host name are not. |
 
 ## In the browser
 
 In a `--target js` build `http()` uses `fetch`, with the same API and result. Streaming works. What `fetch` cannot do fails with a message that says so: `redirect = false`, proxies, `clientCert`, a `connectionTimeout` other than the default, `httpVersion( "HTTP/1.1" )`, `withNTLMAuth()`, `noProxy()`, `ipv4Only()`, `certInfo()`, `trustCertificate()`, `file()`, `outputDirectory()`, `userAgent()`, `cookie()`, headers browsers forbid (such as `Cookie`, `Host` or `Referer`) and the `TRACE` method. The browser's rules also apply: the server must allow the request with CORS, `responseHeader` lists only the headers CORS exposes, and `Set-Cookie` is never visible, so `cookies` is empty. `HTTP_Version` is empty, because `fetch` does not report the protocol.
+
+A WASI build (`--target wasi`) has no network access: `send()` fails with a message that says so.
 
 ## Moving from the struct form
 
