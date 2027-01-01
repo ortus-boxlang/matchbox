@@ -57,3 +57,21 @@ extract( format = "zip", source = root & "/one.zip", destination = listed, entry
 assert fileExists( listed & "/data/b.txt" ) && !fileExists( listed & "/data/a.txt" ) : "entryPaths takes one path";
 
 println( "extract entryPaths: ok" );
+
+// compress() streams each file (BL-2886): a file bigger than any read buffer comes back whole from every format.
+big = root & "/big";
+directoryCreate( big );
+bigText = repeatString( "0123456789abcdef", 200000 );
+fileWrite( big & "/large.bin", bigText );
+for ( format in [ "zip", "tar", "tgz", "tbz2" ] ) {
+	archive = root & "/big." & format;
+	compress( format = format, source = big, destination = archive, modified = stamp );
+	out = root & "/big-out-" & format;
+	extract( format = format, source = archive, destination = out );
+	assert fileRead( out & "/big/large.bin" ) == bigText : format & " keeps a large file whole";
+}
+compress( format = "bzip2", source = big & "/large.bin", destination = root & "/large.bz2" );
+extract( format = "bzip2", source = root & "/large.bz2", destination = root & "/bz-out" );
+assert directoryList( root & "/bz-out" ).len() == 1 : "bzip2 of one file extracts one file";
+
+println( "compress large files: ok" );

@@ -509,8 +509,8 @@ pub fn register_all() -> BifMap {
     // Crypto BIFs
     #[cfg(feature = "bif-crypto")]
     {
-        bifs.insert("hash".to_string(), NativeBif { func: crypto::hash_bif, params: params!["input", "algorithm" = Str("MD5"), "encoding" = Str("utf-8"), "numiterations" = Int(1)] });
-        bifs.insert("hash40".to_string(), NativeBif { func: crypto::hash40_bif, params: params!["input", "algorithm" = Str("MD5"), "encoding" = Str("utf-8"), "numiterations" = Int(1)] });
+        bifs.insert("hash".to_string(), NativeBif { func: crypto::hash_bif, params: params!["input", "algorithm" = Str("MD5"), "encoding" = Str("utf-8"), "numiterations" = Int(1), "isfile" = Bool(false)] });
+        bifs.insert("hash40".to_string(), NativeBif { func: crypto::hash40_bif, params: params!["input", "algorithm" = Str("MD5"), "encoding" = Str("utf-8"), "numiterations" = Int(1), "isfile" = Bool(false)] });
         bifs.insert("hmac".to_string(), NativeBif { func: crypto::hmac_bif, params: params!["input", "key", "algorithm" = Str("HmacMD5"), "encoding" = Str("utf-8"), "numiterations" = Int(1)] });
         bifs.insert("generatesecretkey".to_string(), NativeBif { func: crypto::generate_secret_key, params: params!["algorithm" = Str("AES"), "keysize"] });
         bifs.insert("generatepbkdfkey".to_string(), NativeBif { func: crypto::generate_pbkdf_key, params: params!["algorithm" = Str("AES"), "passphrase", "salt", "iterations", "keysize"] });
