@@ -40,7 +40,8 @@ pub fn create(config: &DatasourceConfig) -> Result<Arc<dyn DbDriver>, String> {
 #[cfg(all(test, feature = "bif-datasource"))]
 pub(crate) mod live {
     use super::*;
-    use crate::datasource::traits::{QueryParam, SqlValue};
+    use crate::datasource::traits::{QueryParam};
+    use crate::query::{SqlValue};
 
     /// The engines with a live test, which are the `driver` names too.
     pub(crate) const ENGINES: [&str; 4] = ["postgresql", "mysql", "mariadb", "mssql"];
@@ -114,7 +115,7 @@ pub(crate) mod live {
                 driver.database_info(&InfoRequest { kind, table: table.map(str::to_string), pattern: pattern.map(str::to_string), filter: None, dbname: None })
             };
             // The values of a column, by name, lower case.
-            let values = |found: &crate::datasource::traits::QueryResult, column: &str| -> Vec<String> {
+            let values = |found: &crate::query::QueryResult, column: &str| -> Vec<String> {
                 let index = found.columns.iter().position(|c| c.name.eq_ignore_ascii_case(column)).unwrap_or_else(|| panic!("{engine}: no column {column}"));
                 found.rows.iter().map(|row| match &row[index] { SqlValue::Text(t) => t.to_lowercase(), other => format!("{other:?}").to_lowercase() }).collect()
             };

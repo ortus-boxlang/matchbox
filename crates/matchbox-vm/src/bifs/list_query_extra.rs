@@ -1,8 +1,8 @@
 use super::{join_list, parse_list_items};
 #[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
-use crate::datasource::BxQuery;
+use crate::query::BxQuery;
 #[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
-use crate::datasource::traits::QueryColumn;
+use crate::query::QueryColumn;
 use crate::types::{NativeBif, BxVM, BxValue};
 #[cfg(all(feature = "bif-datasource", not(target_arch = "wasm32")))]
 use std::cell::RefCell;

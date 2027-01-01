@@ -16,7 +16,8 @@ use std::cell::RefCell;
 use crate::types::BxNativeObject;
 
 use crate::datasource::registry;
-use crate::datasource::traits::{DbConnection, QueryParam, QueryResult};
+use crate::datasource::traits::{DbConnection, QueryParam};
+use crate::query::QueryResult;
 use crate::types::{BxVM, BxValue};
 
 use super::datasource::announce_query_event;

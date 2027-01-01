@@ -642,7 +642,6 @@ pub struct VM {
     /// The deadlines of `orTimeout()` and `completeOnTimeout()`, checked by the scheduler on every pass.
     future_timers: Vec<FutureTimer>,
     /// The `for ( row in query )` loops that are running, innermost last; see [`QueryLoop`].
-    #[cfg(not(target_arch = "wasm32"))]
     query_loops: Vec<QueryLoop>,
     function_events: HashMap<usize, BxValue>,
     /// When each function that is announced was entered, by its context, for the `elapsedNanos` of BIF events.
@@ -723,7 +722,6 @@ struct FutureTimer {
 
 /// A `for ( row in query )` loop that is running. While it runs the query's current row follows the
 /// loop; when it is left, by running out, `break`, `return` or an exception, the row it found is put back.
-#[cfg(not(target_arch = "wasm32"))]
 struct QueryLoop {
     /// Fiber the loop runs on.
     fiber: usize,
@@ -736,7 +734,6 @@ struct QueryLoop {
 }
 
 /// What a read of a query column through the VM returns.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum ColumnRead {
     /// The cell of the current row (`q.col`).
@@ -2326,7 +2323,6 @@ impl BxVM for VM {
         Some(value)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn resolve_query_source_path(&self, path: &[String]) -> Option<BxValue> {
         let mut offset = 0;
         if path.first()?.eq_ignore_ascii_case("variables") {
@@ -2368,29 +2364,26 @@ impl BxVM for VM {
         Some(value)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn native_object_query_result(
         &self,
         id: usize,
-    ) -> Option<crate::datasource::traits::QueryResult> {
+    ) -> Option<crate::query::QueryResult> {
         match self.heap.get_opt(id) {
             Some(GcObject::NativeObject(obj)) => obj.borrow().query_result(),
             _ => None,
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn native_object_query_columns(
         &self,
         id: usize,
-    ) -> Option<Vec<crate::datasource::traits::QueryColumn>> {
+    ) -> Option<Vec<crate::query::QueryColumn>> {
         match self.heap.get_opt(id) {
             Some(GcObject::NativeObject(obj)) => obj.borrow().query_columns(),
             _ => None,
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn native_object_query_row_count(&self, id: usize) -> Option<usize> {
         match self.heap.get_opt(id) {
             Some(GcObject::NativeObject(obj)) => obj.borrow().query_row_count(),
@@ -2398,13 +2391,12 @@ impl BxVM for VM {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn native_object_query_cell(
         &self,
         id: usize,
         row_idx: usize,
         col_idx: usize,
-    ) -> Option<crate::datasource::traits::SqlValue> {
+    ) -> Option<crate::query::SqlValue> {
         match self.heap.get_opt(id) {
             Some(GcObject::NativeObject(obj)) => obj.borrow().query_cell(row_idx, col_idx),
             _ => None,
@@ -3393,7 +3385,6 @@ impl VM {
             last_uncaught_exception: None,
             combinators: Vec::new(),
             future_timers: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             query_loops: Vec::new(),
             function_events: HashMap::new(),
             function_event_started: HashMap::new(),
@@ -3675,7 +3666,6 @@ impl VM {
     /// # Errors
     /// An unknown column is an error ("Column 'x' does not exist in query"), as in BoxLang, unless
     /// `unknown_is_null` is set: inside `?:`, `isNull()` and `?.` it reads as null.
-    #[cfg(not(target_arch = "wasm32"))]
     fn query_column_value(&mut self, id: usize, name: &str, read: ColumnRead, unknown_is_null: bool) -> Result<BxValue, String> {
         let column = BxValue::new_ptr(self.string_new(name.to_string()));
         let exists = BxVM::native_object_call_method(self, id, "columnexists", &[column])?;
@@ -3696,7 +3686,6 @@ impl VM {
     /// Ends the query loops of `fiber_idx` whose query slot is at or above stack index `stack_len`, innermost
     /// first, and puts each query back on the row it was on before its loop began. Called wherever the stack
     /// is cut back: a `return`, a caught exception, a frame lost to an exception.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn unwind_query_loops(&mut self, fiber_idx: usize, stack_len: usize) {
         while let Some(entry) = self.query_loops.last() {
             if entry.fiber != fiber_idx || entry.collection_slot < stack_len {
@@ -3710,7 +3699,6 @@ impl VM {
     /// The value of an unscoped name inside a `for` loop over a query, as BoxLang resolves it: the column of
     /// that name in the current row, or `currentRow`, `recordCount`, `columnList` and `columnArray`. The innermost
     /// loop whose query has the name wins. `None` when no running loop has it.
-    #[cfg(not(target_arch = "wasm32"))]
     fn query_loop_value(&mut self, name: &str) -> Option<BxValue> {
         for index in (0..self.query_loops.len()).rev() {
             let query = self.query_loops[index].query;
@@ -3734,7 +3722,6 @@ impl VM {
     }
 
     /// Registers a `for` loop over `collection` (at absolute stack index `slot`) when it is a query.
-    #[cfg(not(target_arch = "wasm32"))]
     fn begin_query_loop(&mut self, fiber_idx: usize, slot: usize, collection: BxValue) {
         let Some(id) = collection.as_gc_id() else { return };
         if !matches!(self.heap.get_opt(id), Some(GcObject::NativeObject(_)))
@@ -3747,21 +3734,6 @@ impl VM {
         }
     }
 
-    /// Wasm has no queries, so there are no query loops to end.
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn unwind_query_loops(&mut self, _fiber_idx: usize, _stack_len: usize) {}
-
-    /// One step of `for ( row in query )`: the row struct and the 1-based row number.
-    #[cfg(target_arch = "wasm32")]
-    fn query_iteration_step(
-        &mut self,
-        _collection: BxValue,
-        _cursor: usize,
-    ) -> Result<Option<(bool, Option<BxValue>, Option<BxValue>)>> {
-        Ok(None)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn query_iteration_step(
         &mut self,
         collection: BxValue,
@@ -3866,7 +3838,6 @@ impl VM {
                     return Some(bif.to_string());
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if matches!(self.heap.get(id), GcObject::NativeObject(object) if object.borrow().query_columns().is_some()) {
                 // The functional members of a query are its query functions.
                 let bif = match name.as_str() {
@@ -6647,7 +6618,6 @@ impl VM {
                 op::GET_GLOBAL | op::GET_GLOBAL_CHECKED => {
                     let idx = op0;
                     // Inside a loop over a query an unscoped name may be one of its columns.
-                    #[cfg(not(target_arch = "wasm32"))]
                     if !self.query_loops.is_empty() {
                         let name_id = self.read_intern_id(fiber_idx, idx as usize)?;
                         let name = self.interner.resolve(name_id).to_string();
@@ -6789,7 +6759,6 @@ impl VM {
                     let name = self.interner.resolve(name_id).to_string().to_lowercase();
                     let val = self.private_value(fiber_idx, &name);
                     // Inside a loop over a query an unscoped name may be one of its columns.
-                    #[cfg(not(target_arch = "wasm32"))]
                     let val = match val {
                         None if !self.query_loops.is_empty() => self.query_loop_value(&name),
                         other => other,
@@ -7151,7 +7120,6 @@ impl VM {
                                 }
                                 self.fibers[fiber_idx].stack.push(value);
                             }
-                            #[cfg(not(target_arch = "wasm32"))]
                             GcObject::NativeObject(obj) if obj.borrow().native_data("matchbox.query_column").is_some() => {
                                 // `q.col[ n ]`: row n of the column.
                                 match BxVM::native_object_call_method(self, id, "getcell", &[index_val]) {
@@ -7159,7 +7127,6 @@ impl VM {
                                     Err(error) => vm_throw!("{}", error),
                                 }
                             }
-                            #[cfg(not(target_arch = "wasm32"))]
                             GcObject::NativeObject(obj) if obj.borrow().query_columns().is_some() => {
                                 // `q[ "col" ]`: the current row's cell, or the column for `q[ "col" ][ n ]`.
                                 let name = self.to_string(index_val);
@@ -7354,7 +7321,6 @@ impl VM {
                                 }
                                 self.fibers[fiber_idx].stack.push(val);
                             }
-                            #[cfg(not(target_arch = "wasm32"))]
                             GcObject::NativeObject(object) if object.borrow().native_data("matchbox.query_column").is_some() => {
                                 // `q.col[ n ] = v` writes row n of the column.
                                 match BxVM::native_object_call_method(self, id, "setcell", &[index_val, val]) {
@@ -7598,10 +7564,7 @@ impl VM {
                             GcObject::NativeObject(obj) => {
                                 let name =
                                     self.interner.resolve(name_id).to_string().to_lowercase();
-                                #[cfg(not(target_arch = "wasm32"))]
                                 let is_query = obj.borrow().query_columns().is_some();
-                                #[cfg(target_arch = "wasm32")]
-                                let is_query = false;
                                 let obj = obj.clone();
                                 let is_meta = obj.borrow().native_data(bx_meta::BX_META_KIND).is_some();
                                 let property = self.native_object_get(&obj, &name);
@@ -7942,7 +7905,6 @@ impl VM {
                             GcObject::NativeObject(obj) => {
                                 let name =
                                     self.interner.resolve(name_id).to_string().to_lowercase();
-                                #[cfg(not(target_arch = "wasm32"))]
                                 if obj.borrow().query_columns().is_some() {
                                     // `q.col = v` writes the cell of the current row.
                                     let column = BxValue::new_ptr(self.string_new(name));
@@ -8612,7 +8574,6 @@ impl VM {
                             )
                         };
 
-                        #[cfg(not(target_arch = "wasm32"))]
                         if cursor_val == 0 {
                             self.begin_query_loop(fiber_idx, collection_idx, collection);
                         }
@@ -10395,7 +10356,6 @@ impl VM {
                         }
                     }
                     // `query.filter( fn )` and the other functional members run the query function.
-                    #[cfg(not(target_arch = "wasm32"))]
                     if obj.borrow().query_columns().is_some() {
                         if let Some(bif_name) = self.resolve_member_method(&receiver_val, &name) {
                             return self.execute_bif_call(fiber_idx, bif_name, arg_count, receiver_val);

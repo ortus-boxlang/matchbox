@@ -25,7 +25,7 @@ use uuid::Uuid;
 #[cfg(all(feature = "bif-io", not(target_arch = "wasm32")))]
 use super::listing::{listing_query, ListingRow};
 #[cfg(all(feature = "bif-io", not(target_arch = "wasm32")))]
-use crate::datasource::{BxQuery, traits::QueryResult};
+use crate::query::{BxQuery, QueryResult};
 #[cfg(feature = "bif-io")]
 use std::{cell::RefCell, rc::Rc};
 

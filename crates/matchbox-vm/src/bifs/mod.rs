@@ -136,6 +136,7 @@ pub(crate) mod transaction;
 mod file_handle;
 mod fs;
 mod http;
+mod query;
 #[cfg(all(feature = "bif-socket", not(target_arch = "wasm32"), not(target_os = "espidf")))]
 mod socket;
 mod i18n;
@@ -647,37 +648,39 @@ pub fn register_all() -> BifMap {
     bifs.insert("__bxqueryapplicationstart".to_string(), NativeBif::positional(application_queries_start_bif));
     bifs.insert("__bxdatasourceapplicationend".to_string(), NativeBif::positional(application_datasources_end_bif));
 
+    // Query BIFs: part of every build
+    bifs.insert("querynew".to_string(), NativeBif { func: query::query_new, params: params!["columnlist", "columntypelist" = Str(""), "rowdata"] });
+    bifs.insert("queryaddrow".to_string(), NativeBif { func: query::query_add_row, params: params!["query", "rowdata"] });
+    bifs.insert("querycolumndata".to_string(), NativeBif { func: query::query_column_data, params: params!["query", "columnname"] });
+    bifs.insert("querycolumnlist".to_string(), NativeBif { func: query::query_column_list, params: params!["query"] });
+    bifs.insert("queryclear".to_string(), NativeBif { func: query::query_clear, params: params!["query"] });
+    bifs.insert("querycolumnarray".to_string(), NativeBif { func: query::query_column_array, params: params!["query"] });
+    bifs.insert("querycolumncount".to_string(), NativeBif { func: query::query_column_count, params: params!["query"] });
+    bifs.insert("querycolumnexists".to_string(), NativeBif { func: query::query_column_exists, params: params!["query", "column"] });
+    bifs.insert("querykeyexists".to_string(), NativeBif { func: query::query_key_exists, params: params!["query", "key"] });
+    bifs.insert("queryrecordcount".to_string(), NativeBif { func: query::query_record_count, params: params!["value"] });
+    bifs.insert("queryrowdata".to_string(), NativeBif { func: query::query_row_data, params: params!["query", "rownumber"] });
+    bifs.insert("queryreverse".to_string(), NativeBif { func: query::query_reverse, params: params!["query"] });
+    bifs.insert("queryrowswap".to_string(), NativeBif { func: query::query_row_swap, params: params!["query", "source", "destination"] });
+    bifs.insert("queryslice".to_string(), NativeBif { func: query::query_slice, params: params!["query", "offset", "length" = Int(0)] });
+    bifs.insert("querydeletecolumn".to_string(), NativeBif { func: query::query_delete_column, params: params!["query", "column"] });
+    bifs.insert("querydeleterow".to_string(), NativeBif { func: query::query_delete_row, params: params!["query", "row"] });
+    bifs.insert("queryaddcolumn".to_string(), NativeBif { func: query::query_add_column, params: params!["query", "columnname", "datatype" = Str("object"), "array"] });
+    bifs.insert("queryappend".to_string(), NativeBif { func: query::query_append, params: params!["query1", "query2"] });
+    bifs.insert("queryprepend".to_string(), NativeBif { func: query::query_prepend, params: params!["query1", "query2"] });
+    bifs.insert("querygetcell".to_string(), NativeBif { func: query::query_get_cell, params: params!["query", "column_name", "row_number"] });
+    bifs.insert("querysetcell".to_string(), NativeBif { func: query::query_set_cell, params: params!["query", "column", "value", "row"] });
+    bifs.insert("queryinsertat".to_string(), NativeBif { func: query::query_insert_at, params: params!["query", "value", "position"] });
+    bifs.insert("querysetrow".to_string(), NativeBif { func: query::query_set_row, params: params!["query", "rownumber" = Int(0), "rowdata"] });
+    bifs.insert("querycurrentrow".to_string(), NativeBif { func: query::query_current_row, params: params!["query"] });
+    bifs.insert("querygetresult".to_string(), NativeBif { func: query::query_get_result, params: params!["query"] });
+
     // Datasource BIFs
     #[cfg(feature = "bif-datasource")]
     {
         bifs.insert("datasourceregister".to_string(), NativeBif::positional(datasource::datasource_register));
         bifs.insert("datasourceunregister".to_string(), NativeBif::positional(datasource::datasource_unregister));
         bifs.insert("queryexecute".to_string(), NativeBif { func: datasource::query_execute, params: params!["sql", "params", "options"] });
-        bifs.insert("querynew".to_string(), NativeBif { func: datasource::query_new, params: params!["columnlist", "columntypelist" = Str(""), "rowdata"] });
-        bifs.insert("queryaddrow".to_string(), NativeBif { func: datasource::query_add_row, params: params!["query", "rowdata"] });
-        bifs.insert("querycolumndata".to_string(), NativeBif { func: datasource::query_column_data, params: params!["query", "columnname"] });
-        bifs.insert("querycolumnlist".to_string(), NativeBif { func: datasource::query_column_list, params: params!["query"] });
-        bifs.insert("queryclear".to_string(), NativeBif { func: datasource::query_clear, params: params!["query"] });
-        bifs.insert("querycolumnarray".to_string(), NativeBif { func: datasource::query_column_array, params: params!["query"] });
-        bifs.insert("querycolumncount".to_string(), NativeBif { func: datasource::query_column_count, params: params!["query"] });
-        bifs.insert("querycolumnexists".to_string(), NativeBif { func: datasource::query_column_exists, params: params!["query", "column"] });
-        bifs.insert("querykeyexists".to_string(), NativeBif { func: datasource::query_key_exists, params: params!["query", "key"] });
-        bifs.insert("queryrecordcount".to_string(), NativeBif { func: datasource::query_record_count, params: params!["value"] });
-        bifs.insert("queryrowdata".to_string(), NativeBif { func: datasource::query_row_data, params: params!["query", "rownumber"] });
-        bifs.insert("queryreverse".to_string(), NativeBif { func: datasource::query_reverse, params: params!["query"] });
-        bifs.insert("queryrowswap".to_string(), NativeBif { func: datasource::query_row_swap, params: params!["query", "source", "destination"] });
-        bifs.insert("queryslice".to_string(), NativeBif { func: datasource::query_slice, params: params!["query", "offset", "length" = Int(0)] });
-        bifs.insert("querydeletecolumn".to_string(), NativeBif { func: datasource::query_delete_column, params: params!["query", "column"] });
-        bifs.insert("querydeleterow".to_string(), NativeBif { func: datasource::query_delete_row, params: params!["query", "row"] });
-        bifs.insert("queryaddcolumn".to_string(), NativeBif { func: datasource::query_add_column, params: params!["query", "columnname", "datatype" = Str("object"), "array"] });
-        bifs.insert("queryappend".to_string(), NativeBif { func: datasource::query_append, params: params!["query1", "query2"] });
-        bifs.insert("queryprepend".to_string(), NativeBif { func: datasource::query_prepend, params: params!["query1", "query2"] });
-        bifs.insert("querygetcell".to_string(), NativeBif { func: datasource::query_get_cell, params: params!["query", "column_name", "row_number"] });
-        bifs.insert("querysetcell".to_string(), NativeBif { func: datasource::query_set_cell, params: params!["query", "column", "value", "row"] });
-        bifs.insert("queryinsertat".to_string(), NativeBif { func: datasource::query_insert_at, params: params!["query", "value", "position"] });
-        bifs.insert("querysetrow".to_string(), NativeBif { func: datasource::query_set_row, params: params!["query", "rownumber" = Int(0), "rowdata"] });
-        bifs.insert("querycurrentrow".to_string(), NativeBif { func: datasource::query_current_row, params: params!["query"] });
-        bifs.insert("querygetresult".to_string(), NativeBif { func: datasource::query_get_result, params: params!["query"] });
         bifs.insert("transactioncommit".to_string(), NativeBif { func: transaction::transaction_commit, params: params![] });
         bifs.insert("transactionrollback".to_string(), NativeBif { func: transaction::transaction_rollback, params: params!["savepoint"] });
         bifs.insert("transactionsetsavepoint".to_string(), NativeBif { func: transaction::transaction_set_savepoint, params: params!["savepoint"] });
@@ -2579,7 +2582,6 @@ fn len(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     }
     if let Some(id) = args[0].as_gc_id() {
         // A query measures as its row count, as in BoxLang.
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(rows) = vm.native_object_query_row_count(id) {
             return Ok(BxValue::new_number(rows as f64));
         }
@@ -3215,7 +3217,6 @@ pub(crate) fn struct_key_exists_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Resu
     if let Some(id) = args[0].as_gc_id() {
         let key = vm.to_string(args[1]);
         // The keys of a query are its columns.
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(columns) = vm.native_object_query_columns(id) {
             return Ok(BxValue::new_bool(columns.iter().any(|column| column.name.eq_ignore_ascii_case(&key))));
         }
@@ -3230,7 +3231,6 @@ fn struct_key_array_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, 
         return Err("structKeyArray() expects 1 argument".to_string());
     }
     if let Some(id) = args[0].as_gc_id() {
-        #[cfg(not(target_arch = "wasm32"))]
         let keys = match vm.native_object_query_columns(id) {
             Some(columns) => columns.into_iter().map(|column| column.name).collect(),
             None => vm.struct_key_array(id),
@@ -4711,12 +4711,9 @@ fn is_object_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
         return Ok(BxValue::new_bool(false));
     }
     let value = args[0];
-    #[cfg(not(target_arch = "wasm32"))]
     let is_query = value
         .as_gc_id()
         .is_some_and(|id| vm.native_object_query_row_count(id).is_some());
-    #[cfg(target_arch = "wasm32")]
-    let is_query = false;
     let is_object = if value.is_null()
         || value.is_bool()
         || value.is_number()

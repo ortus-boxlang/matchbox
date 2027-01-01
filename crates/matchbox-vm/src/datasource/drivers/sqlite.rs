@@ -1,8 +1,8 @@
 //This is the driver for the implementation of SQLite.
 
-use crate::datasource::traits::{
-    Canceller, DatasourceConfig, DbConnection, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue,
-};
+use crate::datasource::traits::{Canceller, DatasourceConfig, DbConnection, DbDriver, QueryParam};
+
+use crate::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
 use rusqlite::{
     Connection, OpenFlags,
     types::{Value, ValueRef},
@@ -212,7 +212,7 @@ impl DbConnection for SqliteConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::datasource::traits::SqlValue;
+    use crate::query::SqlValue;
 
     #[test]
     fn sqlite_select_returns_query_result() {

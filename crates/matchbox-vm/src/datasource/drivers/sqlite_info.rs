@@ -2,7 +2,9 @@
 //! `bx-sqlite` module uses: the same columns, the same order of rows, and its habits (a column's size is
 //! 2000000000 unless it is declared with one, `foreignkeys` lists the keys that point at a table).
 
-use crate::datasource::traits::{InfoKind, InfoRequest, QueryColumn, QueryColumnType, QueryResult, SqlValue};
+use crate::datasource::traits::{InfoKind, InfoRequest};
+
+use crate::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
 use rusqlite::Connection;
 
 /// The size `sqlite-jdbc` gives a column that is not declared with one.

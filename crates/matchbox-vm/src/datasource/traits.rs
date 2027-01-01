@@ -1,51 +1,10 @@
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QueryColumnType {
-    Varchar,
-    Integer,
-    BigInt,
-    Double,
-    Decimal,
-    Boolean,
-    Date,
-    Timestamp,
-    Blob,
-    Null,
-    Other(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum SqlValue {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    Text(String),
-    Bytes(Vec<u8>),
-}
+use crate::query::{QueryResult, SqlValue};
 
 #[derive(Debug, Clone)]
 pub struct QueryParam {
     pub value: SqlValue,
     /// Optional CF-style SQL type hint: "CF_SQL_VARCHAR", "CF_SQL_INTEGER", etc.
     pub sql_type: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct QueryColumn {
-    pub name: String,
-    pub col_type: QueryColumnType,
-}
-
-/// What a statement returned: the rows of a query, or how many rows a statement changed.
-#[derive(Debug, Clone, Default)]
-pub struct QueryResult {
-    pub columns: Vec<QueryColumn>,
-    /// Row-major: `rows[row_idx][col_idx]`
-    pub rows: Vec<Vec<SqlValue>>,
-    /// Rows changed by an `INSERT`, `UPDATE` or `DELETE`; `None` for a statement that returns rows.
-    pub update_count: Option<usize>,
-    /// The key the database generated for an `INSERT`, when the driver can tell.
-    pub generated_key: Option<SqlValue>,
 }
 
 /// The settings of one datasource, as `datasourceRegister()`, `this.datasources` or `matchbox.toml` give them.

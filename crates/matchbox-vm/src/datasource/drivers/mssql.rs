@@ -3,7 +3,9 @@
 //! `tiberius` is asynchronous, so the driver owns a small runtime and blocks on it. Connections are
 //! kept in a free list, so a query takes one, runs, and puts it back.
 
-use crate::datasource::traits::{Canceller, DatasourceConfig, DbConnection, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue};
+use crate::datasource::traits::{Canceller, DatasourceConfig, DbConnection, DbDriver, QueryParam};
+
+use crate::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use std::sync::{Arc, Mutex};
 use tiberius::{AuthMethod, Client, ColumnData, ColumnType, Config, FromSql, SqlBrowser, ToSql};

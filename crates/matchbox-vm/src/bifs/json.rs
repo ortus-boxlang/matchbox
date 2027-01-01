@@ -40,7 +40,6 @@ pub fn json_serialize(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, St
     Ok(BxValue::new_ptr(s_id))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn query_to_json(vm: &dyn BxVM, value: BxValue, format: &str) -> Option<JsonValue> {
     let id = value.as_gc_id()?;
     let query = vm.native_object_query_result(id)?;
@@ -111,12 +110,8 @@ pub(crate) fn query_to_json(vm: &dyn BxVM, value: BxValue, format: &str) -> Opti
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn json_to_query(vm: &mut dyn BxVM, value: &JsonValue) -> Option<BxValue> {
-    use crate::datasource::{
-        BxQuery,
-        traits::{QueryColumn, QueryColumnType, QueryResult},
-    };
+    use crate::query::{BxQuery, QueryColumn, QueryColumnType, QueryResult};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -154,7 +149,7 @@ fn json_to_query(vm: &mut dyn BxVM, value: &JsonValue) -> Option<BxValue> {
                         .and_then(JsonValue::as_array)
                         .and_then(|values| values.get(row))
                         .and_then(json_to_sql)
-                        .unwrap_or(crate::datasource::traits::SqlValue::Null)
+                        .unwrap_or(crate::query::SqlValue::Null)
                 })
                 .collect::<Vec<_>>()
         })
@@ -164,14 +159,8 @@ fn json_to_query(vm: &mut dyn BxVM, value: &JsonValue) -> Option<BxValue> {
     Some(BxValue::new_ptr(id))
 }
 
-#[cfg(target_arch = "wasm32")]
-fn json_to_query(_vm: &mut dyn BxVM, _value: &JsonValue) -> Option<BxValue> {
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn json_to_sql(value: &JsonValue) -> Option<crate::datasource::traits::SqlValue> {
-    use crate::datasource::traits::SqlValue;
+fn json_to_sql(value: &JsonValue) -> Option<crate::query::SqlValue> {
+    use crate::query::SqlValue;
 
     Some(match value {
         JsonValue::Null => SqlValue::Null,
@@ -185,14 +174,8 @@ fn json_to_sql(value: &JsonValue) -> Option<crate::datasource::traits::SqlValue>
     })
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn query_to_json(_vm: &dyn BxVM, _value: BxValue, _format: &str) -> Option<JsonValue> {
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn sql_to_json(value: crate::datasource::traits::SqlValue) -> JsonValue {
-    use crate::datasource::traits::SqlValue;
+fn sql_to_json(value: crate::query::SqlValue) -> JsonValue {
+    use crate::query::SqlValue;
 
     match value {
         SqlValue::Null => JsonValue::Null,
@@ -342,7 +325,6 @@ fn bx_to_json_inner(vm: &dyn BxVM, val: BxValue, seen: &mut HashSet<usize>) -> J
         }
     } else if let Some(id) = val.as_gc_id() {
         // A query inside a struct or array is written as an array of row structs, as BoxLang does.
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(query) = query_to_json(vm, val, "struct") {
             return query;
         }

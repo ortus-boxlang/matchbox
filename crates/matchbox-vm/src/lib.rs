@@ -12,6 +12,7 @@ pub mod stdout;
 pub mod process_groups;
 #[cfg(all(feature = "qoq", not(target_arch = "wasm32")))]
 pub mod qoq;
+pub mod query;
 pub mod types;
 pub mod vm;
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]

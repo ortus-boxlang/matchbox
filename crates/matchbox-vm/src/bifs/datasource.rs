@@ -2,11 +2,13 @@
 use crate::types::{BxVM, BxValue};
 
 #[cfg(feature = "bif-datasource")]
-use crate::datasource::traits::{
-    DatasourceConfig, QueryColumn, QueryColumnType, QueryParam, SqlValue,
-};
+use crate::datasource::traits::{DatasourceConfig, QueryParam};
 #[cfg(feature = "bif-datasource")]
-use crate::datasource::{BxQuery, bx_to_sql, registry, sql_to_bx};
+use crate::query::SqlValue;
+#[cfg(feature = "bif-datasource")]
+use crate::datasource::registry;
+#[cfg(feature = "bif-datasource")]
+use crate::query::{BxQuery, bx_to_sql, column_type_details, java_string_hash, sql_to_bx};
 #[cfg(all(
     feature = "bif-datasource",
     feature = "qoq",
@@ -445,7 +447,7 @@ pub fn query_execute(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         ];
         announce_query_event(vm, "preQueryExecute", &fields)?;
     }
-    let executed = (|| -> Result<crate::datasource::traits::QueryResult, String> {
+    let executed = (|| -> Result<crate::query::QueryResult, String> {
     let result = if let Some(hit) = early_hit.take() {
         cached = true;
         hit
@@ -614,7 +616,7 @@ fn run_statement(
     sql: &str,
     params: &[QueryParam],
     timeout: Option<std::time::Duration>,
-) -> Result<crate::datasource::traits::QueryResult, String> {
+) -> Result<crate::query::QueryResult, String> {
     match driver {
         Some(_) if in_transaction => super::transaction::execute(sql, params, timeout),
         Some(driver) => execute_with_timeout(driver.as_ref(), sql, params, timeout),
@@ -654,7 +656,7 @@ fn execute_with_timeout(
     sql: &str,
     params: &[QueryParam],
     timeout: Option<std::time::Duration>,
-) -> Result<crate::datasource::traits::QueryResult, String> {
+) -> Result<crate::query::QueryResult, String> {
     let Some(timeout) = timeout else { return driver.execute(sql, params) };
     let mut conn = driver.connect()?;
     if conn.set_query_timeout(timeout) {
@@ -674,7 +676,7 @@ pub(crate) fn run_on_connection_with_timeout(
     sql: &str,
     params: &[QueryParam],
     timeout: std::time::Duration,
-) -> Result<crate::datasource::traits::QueryResult, String> {
+) -> Result<crate::query::QueryResult, String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
     let cancel = conn.canceller();
@@ -703,7 +705,7 @@ pub(crate) fn run_on_connection_with_timeout(
 /// # Errors
 /// Fails when the SQL does not parse, binds or executes, or a table is not a query.
 #[cfg(all(feature = "bif-datasource", feature = "qoq", not(target_arch = "wasm32")))]
-fn execute_qoq(vm: &dyn BxVM, sql: &str, params: &[QueryParam]) -> Result<crate::datasource::traits::QueryResult, String> {
+fn execute_qoq(vm: &dyn BxVM, sql: &str, params: &[QueryParam]) -> Result<crate::query::QueryResult, String> {
     let query = parse_cached_qoq(sql)?;
     let bind = qoq::BindParams {
         positional: params.iter().map(|param| param.value.clone()).collect(),
@@ -719,7 +721,7 @@ fn execute_qoq(vm: &dyn BxVM, sql: &str, params: &[QueryParam]) -> Result<crate:
 /// # Errors
 /// Always fails and names the missing feature.
 #[cfg(all(feature = "bif-datasource", any(not(feature = "qoq"), target_arch = "wasm32")))]
-fn execute_qoq(_vm: &dyn BxVM, _sql: &str, _params: &[QueryParam]) -> Result<crate::datasource::traits::QueryResult, String> {
+fn execute_qoq(_vm: &dyn BxVM, _sql: &str, _params: &[QueryParam]) -> Result<crate::query::QueryResult, String> {
     Err("Query of queries requires the `qoq` build feature".to_string())
 }
 
@@ -773,7 +775,7 @@ fn parse_cached_qoq(sql: &str) -> Result<qoq::Query, String> {
 struct VmQuerySource<'a> {
     vm: &'a dyn BxVM,
     id: usize,
-    columns: Vec<QueryColumn>,
+    columns: Vec<crate::query::QueryColumn>,
     row_count: usize,
 }
 
@@ -783,7 +785,7 @@ struct VmQuerySource<'a> {
     not(target_arch = "wasm32")
 ))]
 impl<'a> qoq::QuerySource for VmQuerySource<'a> {
-    fn columns(&self) -> &[QueryColumn] {
+    fn columns(&self) -> &[crate::query::QueryColumn] {
         &self.columns
     }
 
@@ -1001,455 +1003,6 @@ fn bindings_array(vm: &mut dyn BxVM, params: &[QueryParam]) -> BxValue {
         vm.array_push(array, value);
     }
     BxValue::new_ptr(array)
-}
-
-// ─── queryNew ────────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_new(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    let column_arg = args
-        .first()
-        .ok_or_else(|| "queryNew() requires a column list".to_string())?;
-    let col_names = query_list_arg(vm, *column_arg, "columnList")?;
-
-    let col_types = if args.len() > 1 {
-        query_list_arg(vm, args[1], "columnTypeList")?
-    } else {
-        vec![]
-    };
-
-    let columns: Vec<QueryColumn> = col_names
-        .into_iter()
-        .enumerate()
-        .map(|(i, name)| {
-            let col_type = col_types
-                .get(i)
-                .map(|t| parse_col_type(t))
-                .unwrap_or(QueryColumnType::Varchar);
-            QueryColumn { name, col_type }
-        })
-        .collect();
-
-    let mut query = BxQuery::new(columns);
-    if args.len() > 2 && !args[2].is_null() {
-        if vm.is_struct_value(args[2]) {
-            add_query_struct_row(vm, &mut query, args[2])?;
-        } else {
-            populate_query_rows(vm, &mut query, args[2])?;
-        }
-    }
-
-    let id = vm.native_object_new(Rc::new(RefCell::new(query)));
-    Ok(BxValue::new_ptr(id))
-}
-
-#[cfg(feature = "bif-datasource")]
-fn query_list_arg(vm: &dyn BxVM, value: BxValue, name: &str) -> Result<Vec<String>, String> {
-    if value.is_null() {
-        return Ok(vec![]);
-    }
-
-    if vm.is_array_value(value) {
-        let arr_id = value
-            .as_gc_id()
-            .ok_or_else(|| format!("queryNew() {name} array is invalid"))?;
-        return Ok((0..vm.array_len(arr_id))
-            .map(|i| vm.to_string(vm.array_get(arr_id, i)).trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect());
-    }
-
-    if vm.is_string_value(value) {
-        return Ok(vm
-            .to_string(value)
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect());
-    }
-
-    Err(format!(
-        "queryNew() {name} must be a comma-delimited string or array"
-    ))
-}
-
-#[cfg(feature = "bif-datasource")]
-fn populate_query_rows(
-    vm: &mut dyn BxVM,
-    query: &mut BxQuery,
-    row_data: BxValue,
-) -> Result<(), String> {
-    let row_data_id = row_data
-        .as_gc_id()
-        .filter(|_| vm.is_array_value(row_data))
-        .ok_or_else(|| "queryNew() rowData must be an array".to_string())?;
-
-    for row_idx in 0..vm.array_len(row_data_id) {
-        let row = vm.array_get(row_data_id, row_idx);
-        if vm.is_struct_value(row) {
-            add_query_struct_row(vm, query, row)?;
-        } else if vm.is_array_value(row) {
-            add_query_array_row(vm, query, row)?;
-        } else if query.columns.len() == 1 {
-            add_query_scalar_row(query, row, vm);
-        } else {
-            return Err("queryNew() rowData entries must be structs or arrays".to_string());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "bif-datasource")]
-fn add_query_struct_row(
-    vm: &mut dyn BxVM,
-    query: &mut BxQuery,
-    row: BxValue,
-) -> Result<(), String> {
-    let struct_id = row
-        .as_gc_id()
-        .ok_or_else(|| "queryNew() row struct is invalid".to_string())?;
-    for (col_idx, col) in query.columns.iter().enumerate() {
-        let bx_val = vm.struct_get(struct_id, &col.name);
-        query.data[col_idx].push(bx_to_sql(vm, bx_val));
-    }
-    query.record_count += 1;
-    Ok(())
-}
-
-#[cfg(feature = "bif-datasource")]
-fn add_query_array_row(vm: &mut dyn BxVM, query: &mut BxQuery, row: BxValue) -> Result<(), String> {
-    let row_id = row
-        .as_gc_id()
-        .ok_or_else(|| "queryNew() row array is invalid".to_string())?;
-    for col_idx in 0..query.columns.len() {
-        let bx_val = if col_idx < vm.array_len(row_id) {
-            vm.array_get(row_id, col_idx)
-        } else {
-            BxValue::new_null()
-        };
-        query.data[col_idx].push(bx_to_sql(vm, bx_val));
-    }
-    query.record_count += 1;
-    Ok(())
-}
-
-#[cfg(feature = "bif-datasource")]
-fn add_query_scalar_row(query: &mut BxQuery, row: BxValue, vm: &dyn BxVM) {
-    query.data[0].push(bx_to_sql(vm, row));
-    query.record_count += 1;
-}
-
-// ─── queryAddRow ─────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_add_row(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryAddRow() expects a query: (query [, rows])".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryAddRow() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "addrow", &args[1..])
-}
-
-// ─── queryColumnData ─────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_column_data(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryColumnData() expects 2 arguments: (query, columnName)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryColumnData() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "columndata", &args[1..])
-}
-
-// ─── queryColumnList ─────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_column_list(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryColumnList() expects 1 argument: (query)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryColumnList() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "columnlist", &[])
-}
-
-// ─── queryClear ──────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_clear(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryClear() expects 1 argument: (query)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryClear() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "clear", &[])
-}
-
-// ─── queryColumnArray ────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_column_array(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryColumnArray() expects 1 argument: (query)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryColumnArray() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "columnarray", &[])
-}
-
-// ─── queryColumnCount ────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_column_count(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryColumnCount() expects 1 argument: (query)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryColumnCount() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "columncount", &[])
-}
-
-// ─── queryColumnExists ───────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_column_exists(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryColumnExists() expects 2 arguments: (query, columnName)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryColumnExists() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "columnexists", &args[1..])
-}
-
-// ─── queryKeyExists ──────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_key_exists(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryKeyExists() expects 2 arguments: (query, key)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryKeyExists() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "keyexists", &args[1..])
-}
-
-// ─── queryRecordCount ────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_record_count(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryRecordCount() expects 1 argument: (query)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryRecordCount() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "recordcount", &[])
-}
-
-// ─── queryRowData ────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_row_data(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryRowData() expects 2 arguments: (query, rowNumber)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryRowData() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "getrow", &args[1..])
-}
-
-// ─── queryReverse ────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_reverse(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryReverse() expects 1 argument: (query)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryReverse() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "reverse", &[])
-}
-
-// ─── queryRowSwap ────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_row_swap(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 3 {
-        return Err("queryRowSwap() expects 3 arguments: (query, source, destination)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryRowSwap() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "rowswap", &args[1..])
-}
-
-// ─── querySlice ──────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_slice(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err(
-            "querySlice() expects at least 2 arguments: (query, offset [, length])".to_string(),
-        );
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "querySlice() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "slice", &args[1..])
-}
-
-// ─── queryDeleteColumn ───────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_delete_column(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryDeleteColumn() expects 2 arguments: (query, columnName)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryDeleteColumn() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "deletecolumn", &args[1..])
-}
-
-// ─── queryDeleteRow ──────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_delete_row(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryDeleteRow() expects 2 arguments: (query, row)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryDeleteRow() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "deleterow", &args[1..])
-}
-
-// ─── queryAddColumn ──────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_add_column(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryAddColumn() expects at least 2 arguments: (query, columnName [, datatype, arrayData])".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryAddColumn() first argument must be a query object".to_string())?;
-    // Build args for native method: columnName, datatype, arrayData
-    let col_name = args.get(1).copied().unwrap_or(BxValue::new_null());
-    let (datatype, array_data) = if args.get(2).is_some_and(|value| vm.is_array_value(*value)) {
-        (
-            BxValue::new_ptr(vm.string_new("object".to_string())),
-            args[2],
-        )
-    } else {
-        (
-            args.get(2)
-                .copied()
-                .unwrap_or_else(|| BxValue::new_ptr(vm.string_new("object".to_string()))),
-            args.get(3).copied().unwrap_or(BxValue::new_null()),
-        )
-    };
-    vm.native_object_call_method(query_id, "addcolumn", &[col_name, datatype, array_data])
-}
-
-// ─── queryAppend ─────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_append(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryAppend() expects 2 arguments: (query1, query2)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryAppend() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "append", &args[1..])
-}
-
-// ─── queryPrepend ────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_prepend(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err("queryPrepend() expects 2 arguments: (query1, query2)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryPrepend() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "prepend", &args[1..])
-}
-
-// ─── queryGetCell ────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_get_cell(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err(
-            "queryGetCell() expects at least 2 arguments: (query, columnName [, rowNumber])"
-                .to_string(),
-        );
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryGetCell() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "getcell", &args[1..])
-}
-
-// ─── querySetCell ────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_set_cell(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 3 {
-        return Err(
-            "querySetCell() expects at least 3 arguments: (query, columnName, value [, rowNumber])"
-                .to_string(),
-        );
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "querySetCell() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "setcell", &args[1..])
-}
-
-// ─── queryInsertAt ───────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_insert_at(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 3 {
-        return Err("queryInsertAt() expects 3 arguments: (query, value, position)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryInsertAt() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "insertat", &args[1..])
-}
-
-// ─── querySetRow ─────────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_set_row(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.len() < 2 {
-        return Err(
-            "querySetRow() expects at least 2 arguments: (query, rowData [, rowNumber])"
-                .to_string(),
-        );
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "querySetRow() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "setrow", &args[1..])
-}
-
-// ─── queryCurrentRow ─────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_current_row(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryCurrentRow() expects 1 argument: (query)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryCurrentRow() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "currentrow", &[])
-}
-
-// ─── queryGetResult ──────────────────────────────────────────────────────────
-#[cfg(feature = "bif-datasource")]
-pub fn query_get_result(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
-    if args.is_empty() {
-        return Err("queryGetResult() expects 1 argument: (query)".to_string());
-    }
-    let query_id = args[0]
-        .as_gc_id()
-        .ok_or_else(|| "queryGetResult() first argument must be a query object".to_string())?;
-    vm.native_object_call_method(query_id, "getresult", &[])
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -1835,70 +1388,6 @@ pub(crate) fn query_result_metadata(vm: &mut dyn BxVM, details: &crate::datasour
     metadata_id
 }
 
-/// The struct `getMetaData()` of a query gives: `executionTime`, `recordCount`, `columnMetadata`, `hashcode`, the
-/// cache settings, `type` and `columnList`, in BoxLang's order. A query that was not run by a statement has no
-/// cache key or provider and was not cached.
-#[cfg(feature = "bif-datasource")]
-pub(crate) fn query_object_metadata(vm: &mut dyn BxVM, columns: &[crate::datasource::traits::QueryColumn], record_count: usize) -> BxValue {
-    let metadata_id = vm.struct_new_ordered();
-    vm.struct_set(metadata_id, "executionTime", BxValue::new_number(0.0));
-    vm.struct_set(metadata_id, "recordCount", BxValue::new_number(record_count as f64));
-    let column_metadata = vm.struct_new();
-    for (index, column) in columns.iter().enumerate() {
-        let (jdbc_type, bx_type) = column_type_details(&column.col_type);
-        let info = vm.struct_new();
-        vm.struct_set(info, "decimals", BxValue::new_null());
-        vm.struct_set(info, "index", BxValue::new_number(index as f64));
-        vm.struct_set(info, "maxLength", BxValue::new_number(2_147_483_647.0));
-        let name = BxValue::new_ptr(vm.string_new(column.name.clone()));
-        vm.struct_set(info, "name", name);
-        vm.struct_set(info, "nullable", BxValue::new_bool(true));
-        vm.struct_set(info, "readOnly", BxValue::new_bool(false));
-        vm.struct_set(info, "sqltype", BxValue::new_number(jdbc_type as f64));
-        let bx_type = BxValue::new_ptr(vm.string_new(bx_type.to_string()));
-        vm.struct_set(info, "type", bx_type);
-        vm.struct_set(column_metadata, &column.name, BxValue::new_ptr(info));
-    }
-    vm.struct_set(metadata_id, "columnMetadata", BxValue::new_ptr(column_metadata));
-    let column_list = columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>().join(",");
-    vm.struct_set(metadata_id, "hashcode", BxValue::new_number(java_string_hash(&column_list) as f64));
-    vm.struct_set(metadata_id, "cacheTimeout", BxValue::new_number(0.0));
-    let kind = BxValue::new_ptr(vm.string_new("Query".to_string()));
-    vm.struct_set(metadata_id, "type", kind);
-    let empty = BxValue::new_ptr(vm.string_new(String::new()));
-    vm.struct_set(metadata_id, "cacheKey", empty);
-    let empty = BxValue::new_ptr(vm.string_new(String::new()));
-    vm.struct_set(metadata_id, "cacheProvider", empty);
-    vm.struct_set(metadata_id, "cached", BxValue::new_bool(false));
-    vm.struct_set(metadata_id, "cacheLastAccessTimeout", BxValue::new_number(0.0));
-    let column_list = BxValue::new_ptr(vm.string_new(column_list));
-    vm.struct_set(metadata_id, "columnList", column_list);
-    BxValue::new_ptr(metadata_id)
-}
-
-/// The JDBC type code and BoxLang's name for a column type, as `result.columnMetadata` reports them.
-#[cfg(feature = "bif-datasource")]
-fn column_type_details(column_type: &QueryColumnType) -> (i32, &'static str) {
-    match column_type {
-        QueryColumnType::Integer => (4, "integer"),
-        QueryColumnType::BigInt => (-5, "bigint"),
-        QueryColumnType::Double => (7, "numeric"),
-        QueryColumnType::Decimal => (3, "numeric"),
-        QueryColumnType::Boolean => (16, "boolean"),
-        QueryColumnType::Date => (91, "date"),
-        QueryColumnType::Timestamp => (93, "timestamp"),
-        QueryColumnType::Blob => (2004, "binary"),
-        QueryColumnType::Null => (0, "null"),
-        QueryColumnType::Varchar | QueryColumnType::Other(_) => (12, "string"),
-    }
-}
-
-/// Java's `String.hashCode()`: BoxLang's `hashcode` and generated cache keys are built from it.
-#[cfg(feature = "bif-datasource")]
-fn java_string_hash(text: &str) -> i32 {
-    text.encode_utf16().fold(0i32, |hash, unit| hash.wrapping_mul(31).wrapping_add(i32::from(unit)))
-}
-
 #[cfg(feature = "bif-datasource")]
 fn render_sql(sql: &str, params: &[QueryParam]) -> String {
     let mut rendered = String::with_capacity(sql.len());
@@ -1999,36 +1488,11 @@ pub(crate) fn query_result_to_struct(
     Ok(BxValue::new_ptr(outer_id))
 }
 
-#[cfg(feature = "bif-datasource")]
-fn parse_col_type(s: &str) -> QueryColumnType {
-    match s.to_lowercase().as_str() {
-        "varchar" | "string" | "cf_sql_varchar" | "cf_sql_char" | "cf_sql_longvarchar" => {
-            QueryColumnType::Varchar
-        }
-        "integer" | "int" | "cf_sql_integer" | "cf_sql_smallint" | "cf_sql_tinyint" => {
-            QueryColumnType::Integer
-        }
-        "bigint" | "cf_sql_bigint" => QueryColumnType::BigInt,
-        "double" | "float" | "cf_sql_double" | "cf_sql_float" | "cf_sql_real" => {
-            QueryColumnType::Double
-        }
-        "decimal" | "numeric" | "cf_sql_decimal" | "cf_sql_numeric" | "cf_sql_money" => {
-            QueryColumnType::Decimal
-        }
-        "boolean" | "bit" | "cf_sql_bit" => QueryColumnType::Boolean,
-        "date" | "cf_sql_date" => QueryColumnType::Date,
-        "timestamp" | "datetime" | "cf_sql_timestamp" => QueryColumnType::Timestamp,
-        "blob" | "binary" | "cf_sql_blob" | "cf_sql_binary" | "cf_sql_varbinary" => {
-            QueryColumnType::Blob
-        }
-        other => QueryColumnType::Other(other.to_string()),
-    }
-}
-
 #[cfg(all(test, feature = "bif-datasource"))]
 mod timeout_tests {
     use super::*;
-    use crate::datasource::traits::{Canceller, DbConnection, QueryResult};
+    use crate::datasource::traits::{Canceller, DbConnection};
+    use crate::query::QueryResult;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;

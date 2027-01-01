@@ -155,8 +155,8 @@ pub(crate) struct ListingRow {
 /// Builds the query of a listing: `name`, `size`, `type`, `dateLastModified`, `attributes`, `mode`
 /// and `directory`, the columns of BoxLang's `directoryList( listInfo = "query" )`. `mode` is empty.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn listing_query(rows: Vec<ListingRow>) -> crate::datasource::traits::QueryResult {
-    use crate::datasource::traits::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
+pub(crate) fn listing_query(rows: Vec<ListingRow>) -> crate::query::QueryResult {
+    use crate::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
     let column = |name: &str, col_type| QueryColumn { name: name.to_string(), col_type };
     let columns = vec![
         column("name", QueryColumnType::Varchar),

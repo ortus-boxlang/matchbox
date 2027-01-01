@@ -480,16 +480,11 @@ pub trait BxVM {
         None
     }
     fn soap_client_set(&mut self, _url: String, _client: BxValue) {}
-    #[cfg(not(target_arch = "wasm32"))]
     fn resolve_query_source_path(&self, path: &[String]) -> Option<BxValue>;
-    #[cfg(not(target_arch = "wasm32"))]
-    fn native_object_query_result(&self, id: usize) -> Option<crate::datasource::traits::QueryResult>;
-    #[cfg(not(target_arch = "wasm32"))]
-    fn native_object_query_columns(&self, id: usize) -> Option<Vec<crate::datasource::traits::QueryColumn>>;
-    #[cfg(not(target_arch = "wasm32"))]
+    fn native_object_query_result(&self, id: usize) -> Option<crate::query::QueryResult>;
+    fn native_object_query_columns(&self, id: usize) -> Option<Vec<crate::query::QueryColumn>>;
     fn native_object_query_row_count(&self, id: usize) -> Option<usize>;
-    #[cfg(not(target_arch = "wasm32"))]
-    fn native_object_query_cell(&self, id: usize, row_idx: usize, col_idx: usize) -> Option<crate::datasource::traits::SqlValue>;
+    fn native_object_query_cell(&self, id: usize, row_idx: usize, col_idx: usize) -> Option<crate::query::SqlValue>;
     fn resolve_variable_path(&self, _path: &str) -> Option<BxValue> {
         None
     }
@@ -762,20 +757,16 @@ pub trait BxNativeObject: fmt::Debug {
     fn external_allocation_bytes(&self) -> usize { 0 }
     fn set_property(&mut self, name: &str, value: BxValue);
     fn call_method(&mut self, vm: &mut dyn BxVM, id: usize, name: &str, args: &[BxValue]) -> Result<BxValue, String>;
-    #[cfg(not(target_arch = "wasm32"))]
-    fn query_result(&self) -> Option<crate::datasource::traits::QueryResult> {
+    fn query_result(&self) -> Option<crate::query::QueryResult> {
         None
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn query_columns(&self) -> Option<Vec<crate::datasource::traits::QueryColumn>> {
+    fn query_columns(&self) -> Option<Vec<crate::query::QueryColumn>> {
         self.query_result().map(|result| result.columns)
     }
-    #[cfg(not(target_arch = "wasm32"))]
     fn query_row_count(&self) -> Option<usize> {
         self.query_result().map(|result| result.rows.len())
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn query_cell(&self, row_idx: usize, col_idx: usize) -> Option<crate::datasource::traits::SqlValue> {
+    fn query_cell(&self, row_idx: usize, col_idx: usize) -> Option<crate::query::SqlValue> {
         self.query_result()
             .and_then(|result| result.rows.get(row_idx).and_then(|row| row.get(col_idx)).cloned())
     }
