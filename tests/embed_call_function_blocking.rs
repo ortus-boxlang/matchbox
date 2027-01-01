@@ -5,8 +5,12 @@ use matchbox_vm::{types::{BxValue, BxVM}, vm::VM};
 
 const SCRIPT: &str = r#"
 function fetchLength( url ) {
-    var r = jsonDeserialize( http( { url: url, timeout: 10, noProxy: true } ).get() );
-    return r.status;
+    var r = http( url ).timeout( 10 ).noProxy().sendAsync().get();
+    return r.statusCode;
+}
+
+function fetchDirect( url ) {
+    return http( url ).timeout( 10 ).noProxy().send().statusCode;
 }
 "#;
 
@@ -45,6 +49,20 @@ fn call_function_value_returns_the_value_after_a_blocking_get() {
         let mut vm = VM::new();
         vm.interpret(compile(SCRIPT)).expect("define");
         let f = vm.get_global("fetchLength").expect("function");
+        let url = BxValue::new_ptr(vm.string_new(format!("http://127.0.0.1:{port}/")));
+        let out = vm.call_function_value(f, vec![url], None).expect("call");
+        assert_eq!(vm.to_string(out), "200", "round {round}");
+    }
+}
+
+#[test]
+fn call_function_value_returns_the_value_after_a_waiting_send() {
+    let rounds = 10;
+    let port = serve(rounds);
+    for round in 0..rounds {
+        let mut vm = VM::new();
+        vm.interpret(compile(SCRIPT)).expect("define");
+        let f = vm.get_global("fetchDirect").expect("function");
         let url = BxValue::new_ptr(vm.string_new(format!("http://127.0.0.1:{port}/")));
         let out = vm.call_function_value(f, vec![url], None).expect("call");
         assert_eq!(vm.to_string(out), "200", "round {round}");

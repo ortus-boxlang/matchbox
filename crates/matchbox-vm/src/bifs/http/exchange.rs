@@ -141,7 +141,7 @@ mod native {
         /// # Errors
         ///
         /// Fails when the client cannot be built, such as for an unreadable client certificate.
-        pub(in super::super) fn start(core: &ClientCore, prepared: Prepared) -> Result<Self, String> {
+        pub(in super::super) fn start(_vm: &mut dyn crate::types::BxVM, core: &ClientCore, prepared: Prepared) -> Result<Self, String> {
             let client = core.transport(&prepared.transport)?;
             let (sender, events) = sync_channel(16);
             std::thread::Builder::new()
@@ -152,7 +152,7 @@ mod native {
         }
 
         /// The next event, or `None` when none is ready yet.
-        pub(in super::super) fn poll(&mut self) -> Option<Event> {
+        pub(in super::super) fn poll(&mut self, _vm: &mut dyn crate::types::BxVM) -> Option<Event> {
             if self.finished {
                 return None;
             }
@@ -168,6 +168,9 @@ mod native {
                 }
             }
         }
+
+        /// The worker holds no VM values, so there is nothing to keep alive.
+        pub(in super::super) fn trace(&self, _tracer: &mut dyn crate::types::Tracer) {}
     }
 
     /// Runs the request and sends its events. Stops as soon as the receiver is gone.
@@ -286,13 +289,16 @@ mod native {
     fn failure(error: &reqwest::Error) -> Failure {
         let mut message = error.without_url_ref();
         let mut tls = false;
-        let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
-        while let Some(inner) = source {
-            if inner.is::<rustls::Error>() {
-                tls = true;
-            }
+        let mut pending: Vec<&(dyn std::error::Error + 'static)> = std::error::Error::source(error).into_iter().collect();
+        while let Some(inner) = pending.pop() {
+            tls |= inner.is::<rustls::Error>();
             message = inner.to_string();
-            source = inner.source();
+            // An `io::Error` does not list the error it wraps as its source, so look inside it too.
+            if let Some(wrapped) = inner.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref) {
+                pending.push(wrapped);
+            } else if let Some(source) = inner.source() {
+                pending.push(source);
+            }
         }
         let kind = if error.is_timeout() {
             FailureKind::Timeout

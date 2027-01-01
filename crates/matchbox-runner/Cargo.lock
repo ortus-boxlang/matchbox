@@ -1942,6 +1942,7 @@ dependencies = [
  "sysinfo",
  "tar",
  "toml",
+ "url",
  "urlencoding",
  "uuid",
  "walkdir",

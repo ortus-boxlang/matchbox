@@ -258,26 +258,23 @@ Every call to an exported function runs as its own fiber in one VM. Calls can ov
 
 ### `http()` in the browser
 
-With the `bif-http` feature, `http()` uses `fetch` and returns the same result as native MatchBox: call `.get()` and deserialize the JSON.
+With the `bif-http` feature, `http()` uses `fetch` and has the same API and result as native MatchBox: chain the request and call `send()`.
 
 ```boxlang
 function status(url) {
-    var response = jsonDeserialize(http({ url: url, method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).get())
-    return response.status
+    return http(url).post().jsonBody("{}").send().statusCode
+}
+
+function tokens(url) {
+    var words = []
+    http(url).onChunk((event) => words.append(event.data)).send()
+    return words
 }
 ```
 
-The result has `status`, `headers` (lowercase names, each value an array), `body` and `file_content`. A 4xx or 5xx status returns normally. A network failure or timeout throws.
+A 4xx or 5xx status returns normally, and a network failure returns a result with `statusCode` 502. Streaming with `onChunk()` and `onBinaryChunk()` works. Settings `fetch` cannot honour fail with a message that says so: `redirect = false`, proxies, client certificates, a `connectionTimeout` other than the default, HTTP/1.1, NTLM, `noProxy()`, `ipv4Only()`, `certInfo()`, `trustCertificate()`, `file()`, `outputDirectory()`, `userAgent()`, `cookie()`, headers browsers forbid and the `TRACE` method.
 
-| Option | In the browser |
-| :--- | :--- |
-| `url`, `method`, `headers`, `body` | Supported. |
-| `timeout` | Supported, in seconds, default `30`, `0` disables it. |
-| `redirect` | Only `true`. `redirect: false` throws, because `fetch` hides the redirect response. |
-| `path` | Throws. The browser cannot write files. |
-| `connectionTimeout`, `noProxy`, `ipv4Only` | Throw. The browser does not expose them. |
-
-The browser's own rules still apply: the server must allow the request with CORS, and `headers` only lists the response headers that CORS exposes. `http()` returns the whole body, so for streaming use `js.fetch` as shown above.
+The browser's own rules still apply: the server must allow the request with CORS, `responseHeader` only lists the headers CORS exposes, and `Set-Cookie` is never visible. See [HTTP Requests](../http.md#in-the-browser).
 
 ---
 

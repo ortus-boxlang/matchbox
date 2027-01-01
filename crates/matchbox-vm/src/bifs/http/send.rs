@@ -70,6 +70,9 @@ impl Sending {
             for value in [attempt.client, attempt.request_view, attempt.response_view] {
                 tracer.mark(&value);
             }
+            if let Some(exchange) = &attempt.exchange {
+                exchange.trace(tracer);
+            }
         }
     }
 }
@@ -535,7 +538,7 @@ fn start_attempt(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: 
             Some(vec!["result".into(), "httpClient".into(), "httpRequest".into()]),
         )?;
     }
-    let exchange = Exchange::start(&core, prepared)?;
+    let exchange = Exchange::start(vm, &core, prepared)?;
     if let Some(attempt) = sending.attempt.as_mut() {
         attempt.exchange = Some(exchange);
     }
@@ -574,7 +577,7 @@ fn empty_sent() -> SentRequest {
 
 /// The host of a URL, for the client's observed hosts.
 fn reqwest_host(url: &str) -> Option<String> {
-    reqwest::Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_string))
+    url::Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_string))
 }
 
 /// Announces `event` with a struct of `fields`.
@@ -624,7 +627,10 @@ fn finish_attempt(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending:
 /// Fails with what a callback or listener threw, and with the exceptions BoxLang raises while reading.
 fn advance(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, sending: &mut Sending) -> Result<Progress, String> {
     loop {
-        let event = sending.attempt.as_mut().and_then(|attempt| attempt.exchange.as_mut()).and_then(Exchange::poll);
+        let event = match sending.attempt.as_mut().and_then(|attempt| attempt.exchange.as_mut()) {
+            Some(exchange) => exchange.poll(vm),
+            None => None,
+        };
         let Some(event) = event else {
             let attempt = sending.attempt.as_ref().ok_or("No HTTP attempt is running")?;
             let now = Instant::now();
@@ -1068,7 +1074,7 @@ enum Saved<'a> {
 /// the file cannot be written.
 fn save(attempt: &Attempt, directory: &str, content: Saved<'_>) -> Result<(), (&'static str, String)> {
     let disposition = wire::first_header(&attempt.groups, "content-disposition");
-    let path = reqwest::Url::parse(&attempt.sent.uri).map(|url| url.path().to_string()).unwrap_or_default();
+    let path = url::Url::parse(&attempt.sent.uri).map(|url| url.path().to_string()).unwrap_or_default();
     let name = wire::output_filename(attempt.options.output_file.as_deref(), disposition, &path)
         .ok_or(("java.lang.RuntimeException", "Unable to determine filename from response".to_string()))?;
     write_file(directory, &name, content).map_err(|message| ("java.io.IOException", message))
@@ -1367,7 +1373,7 @@ fn prepare(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, options: &Optio
     };
     let (no_proxy, ipv4_only, cert_info, trust, has_proxy) = transport_flags;
     #[cfg(target_arch = "wasm32")]
-    super::browser::check_supported(state, options)?;
+    super::browser::check_supported(state, options.output_directory.is_some())?;
 
     // The URL: everything before the first `?`, and the pairs of the query that follows it.
     let mut parts = url.split('?');
@@ -1389,7 +1395,7 @@ fn prepare(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, options: &Optio
         })
         .unwrap_or_default();
     if let Some(port) = port {
-        let mut parsed = reqwest::Url::parse(&base).map_err(|_| format!("Invalid URI: {base}"))?;
+        let mut parsed = url::Url::parse(&base).map_err(|_| format!("Invalid URI: {base}"))?;
         let port = u16::try_from(port).map_err(|_| format!("Invalid URI: {base}"))?;
         parsed.set_port(Some(port)).map_err(|_| format!("Invalid URI: {base}"))?;
         base = parsed.to_string();
@@ -1432,6 +1438,8 @@ fn prepare(vm: &mut dyn BxVM, state: &Rc<RefCell<RequestState>>, options: &Optio
         };
         let kind = text(vm, "type").unwrap_or_default();
         let name = text(vm, "name").unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        super::browser::check_param(&kind.to_ascii_lowercase(), &name)?;
         user_params = true;
         match kind.to_ascii_lowercase().as_str() {
             "header" => {

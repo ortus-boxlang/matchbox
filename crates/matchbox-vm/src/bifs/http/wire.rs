@@ -3,12 +3,6 @@
 //! turns these answers into the result struct.
 
 /// The reason phrase BoxLang gives a status code, `Unknown Status` for a code it does not list.
-///
-/// # Examples
-///
-/// ```ignore
-/// assert_eq!(reason(404), "Not Found");
-/// ```
 pub(super) fn reason(status: u16) -> &'static str {
     match status {
         100 => "Continue",
@@ -106,13 +100,6 @@ pub(super) fn first_header<'a>(groups: &'a HeaderGroups, name: &str) -> Option<&
 
 /// The `header` string of a result: the status line, then every `Name: value` pair sorted by name, joined by
 /// spaces. `groups` already holds the `HTTP_Version`, `status_code` and `explanation` entries BoxLang adds.
-///
-/// # Examples
-///
-/// ```ignore
-/// let groups = vec![("b".into(), vec!["2".into()]), ("a".into(), vec!["1".into()])];
-/// assert_eq!(header_string("HTTP/1.1 200 OK", &groups), "HTTP/1.1 200 OK a: 1 b: 2");
-/// ```
 pub(super) fn header_string(status_line: &str, groups: &HeaderGroups) -> String {
     let mut sorted: Vec<&(String, Vec<String>)> = groups.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -124,12 +111,6 @@ pub(super) fn header_string(status_line: &str, groups: &HeaderGroups) -> String 
 }
 
 /// The `charset=` parameter of a `Content-Type` value: letters, digits and hyphens only, as BoxLang's pattern.
-///
-/// # Examples
-///
-/// ```ignore
-/// assert_eq!(charset_of("text/html; charset=ISO-8859-1"), Some("ISO-8859-1".to_string()));
-/// ```
 pub(super) fn charset_of(content_type: &str) -> Option<String> {
     let start = content_type.find("charset=")? + "charset=".len();
     let charset: String =
@@ -156,13 +137,6 @@ pub(super) fn is_text(content_type: Option<&str>) -> bool {
 
 /// Whether a content type is binary, as `FileSystemUtil.isBinaryMimeType`: it has a subtype, its type is not
 /// `text` or `message`, and its subtype does not start with a text suffix such as `json` or `xml`.
-///
-/// # Examples
-///
-/// ```ignore
-/// assert!(is_binary_mime(Some("image/png")));
-/// assert!(!is_binary_mime(Some("application/json; charset=utf-8")));
-/// ```
 pub(super) fn is_binary_mime(content_type: Option<&str>) -> bool {
     const TEXT_SUFFIXES: [&str; 7] = ["json", "xml", "javascript", "plain", "pkcs", "x-x509", "x-pem"];
     let Some(value) = content_type else { return false };
@@ -260,12 +234,6 @@ pub(super) fn output_filename(output_file: Option<&str>, disposition: Option<&st
 
 /// URL-encodes `text` as BoxLang's `EncryptionUtil.urlEncode`: Java's `URLEncoder` in UTF-8 with `+` turned
 /// into `%20`. Letters, digits and `.-*_` stay as they are.
-///
-/// # Examples
-///
-/// ```ignore
-/// assert_eq!(url_encode("a b&c"), "a%20b%26c");
-/// ```
 pub(super) fn url_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.as_bytes() {

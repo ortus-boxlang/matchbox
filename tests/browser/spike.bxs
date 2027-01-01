@@ -84,35 +84,34 @@ function failingFetch(url) {
     }
 }
 
+function httpSummary(r) {
+    return { statusCode: r.statusCode, fileContent: r.fileContent, headers: r.responseHeader, errorDetail: r.errorDetail }
+}
+
 function httpGet(url) {
-    return jsonDeserialize(http({ url: url }).get())
+    return httpSummary(http(url).send())
 }
 
 function httpPost(url, token, payload) {
-    return jsonDeserialize(http({
-        url: url,
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": "Bearer " & token },
-        body: serializeJSON(payload)
-    }).get())
+    return httpSummary(http(url).post().header("Authorization", "Bearer " & token).jsonBody(serializeJSON(payload)).send())
 }
 
 function httpFail(url) {
+    var r = http(url).send()
+    return r.statusCode & ": " & r.errorDetail
+}
+
+function httpUnsupported(url, option) {
     try {
-        http({ url: url }).get()
+        invoke(http(url), option).send()
         return "unexpected ok"
     } catch (any e) {
         return "caught: " & e.message
     }
 }
 
-function httpUnsupported(url, option) {
-    var spec = { url: url }
-    spec[option] = true
-    try {
-        http(spec).get()
-        return "unexpected ok"
-    } catch (any e) {
-        return "caught: " & e.message
-    }
+function httpStream(url) {
+    var sizes = []
+    var r = http(url).onBinaryChunk((bytes, info) => sizes.append(len(bytes))).send()
+    return { chunks: sizes.len(), chunkCount: r.chunkCount, totalBytes: r.totalBytes, completed: r.streamCompleted }
 }
