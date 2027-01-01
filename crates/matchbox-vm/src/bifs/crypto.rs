@@ -25,6 +25,8 @@ use sha2::{Sha224, Sha256, Sha384, Sha512};
 #[cfg(feature = "bif-crypto")]
 use std::fs;
 #[cfg(feature = "bif-crypto")]
+use std::io::Read;
+#[cfg(feature = "bif-crypto")]
 use std::path::Path;
 
 #[cfg(feature = "bif-crypto")]
@@ -81,7 +83,23 @@ pub fn hash_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
         .unwrap_or(1)
         .max(1);
 
+    let is_file = args.get(4).map(|value| value.as_bool()).unwrap_or(false);
+
     let algorithm = parse_hash_algorithm(&algorithm)?;
+    if is_file {
+        if matches!(algorithm, HashAlgorithm::Quick) {
+            return Err(
+                "The quick algorithm hashes text and cannot be used with isFile = true."
+                    .to_string(),
+            );
+        }
+        let path = vm.to_string(args[0]);
+        let mut input = digest_file(&algorithm, Path::new(&path))?;
+        for _ in 1..iterations {
+            input = digest_bytes(&algorithm, &input);
+        }
+        return Ok(BxValue::new_ptr(vm.string_new(hex_encode(&input))));
+    }
     let source = resolve_hash_source(vm, args[0])?;
 
     let result = match algorithm {
@@ -104,15 +122,7 @@ pub fn hash_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
             };
 
             for _ in 0..iterations {
-                input = match algorithm {
-                    HashAlgorithm::Md5 => md5_digest(&input).to_vec(),
-                    HashAlgorithm::Sha1 => sha1_digest(&input).to_vec(),
-                    HashAlgorithm::Sha224 => sha224_digest(&input).to_vec(),
-                    HashAlgorithm::Sha256 => sha256_digest(&input).to_vec(),
-                    HashAlgorithm::Sha384 => sha384_digest(&input).to_vec(),
-                    HashAlgorithm::Sha512 => sha512_digest(&input).to_vec(),
-                    HashAlgorithm::Quick => unreachable!(),
-                };
+                input = digest_bytes(&algorithm, &input);
             }
 
             hex_encode(&input)
@@ -209,15 +219,9 @@ fn normalize_algorithm_name(name: &str) -> String {
 
 #[cfg(feature = "bif-crypto")]
 fn resolve_hash_source(vm: &mut dyn BxVM, value: BxValue) -> Result<HashSource, String> {
+    // A string is always hashed as text, as on the JVM; hash( isFile = true ) hashes a file.
     if vm.is_string_value(value) {
-        let text = vm.to_string(value);
-        let path = Path::new(&text);
-        if path.exists() && path.is_file() {
-            return fs::read(path)
-                .map(HashSource::Bytes)
-                .map_err(|e| format!("Failed to read file for hashing: {}", e));
-        }
-        return Ok(HashSource::Text(text));
+        return Ok(HashSource::Text(vm.to_string(value)));
     }
 
     if let Ok(bytes) = vm.to_bytes(value) {
@@ -291,6 +295,71 @@ fn normalize_encoding_name(name: &str) -> String {
         .filter(|ch| ch.is_ascii_alphanumeric())
         .flat_map(|ch| ch.to_lowercase())
         .collect()
+}
+
+/// The number of bytes `hash( isFile = true )` reads at a time, so a file of any size is hashed in constant memory.
+#[cfg(feature = "bif-crypto")]
+const FILE_HASH_BUFFER_SIZE: usize = 64 * 1024;
+
+/// Digests `input` once with a hash algorithm other than `Quick`.
+///
+/// `Quick` hashes text and is handled by its caller; passing it here returns the input unchanged.
+#[cfg(feature = "bif-crypto")]
+fn digest_bytes(algorithm: &HashAlgorithm, input: &[u8]) -> Vec<u8> {
+    match algorithm {
+        HashAlgorithm::Md5 => md5_digest(input).to_vec(),
+        HashAlgorithm::Sha1 => sha1_digest(input).to_vec(),
+        HashAlgorithm::Sha224 => sha224_digest(input).to_vec(),
+        HashAlgorithm::Sha256 => sha256_digest(input).to_vec(),
+        HashAlgorithm::Sha384 => sha384_digest(input).to_vec(),
+        HashAlgorithm::Sha512 => sha512_digest(input).to_vec(),
+        HashAlgorithm::Quick => input.to_vec(),
+    }
+}
+
+/// Digests everything `reader` yields, [`FILE_HASH_BUFFER_SIZE`] bytes at a time.
+///
+/// # Errors
+/// Returns the read error as text.
+#[cfg(feature = "bif-crypto")]
+fn digest_reader<D: Digest>(reader: &mut impl Read) -> Result<Vec<u8>, String> {
+    let mut hasher = D::new();
+    let mut buffer = vec![0u8; FILE_HASH_BUFFER_SIZE];
+    loop {
+        let count = reader
+            .read(&mut buffer)
+            .map_err(|e| format!("Failed to read file for hashing: {}", e))?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hasher.finalize().to_vec())
+}
+
+/// Digests the contents of the file at `path` once, reading it in chunks, for `hash( isFile = true )`.
+///
+/// # Errors
+/// Returns an error when `path` is missing or not a regular file, when it cannot be read, or for the `Quick` algorithm.
+#[cfg(feature = "bif-crypto")]
+fn digest_file(algorithm: &HashAlgorithm, path: &Path) -> Result<Vec<u8>, String> {
+    if !path.is_file() {
+        return Err(format!(
+            "The file [{}] to hash does not exist or is not a file.",
+            path.display()
+        ));
+    }
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("Failed to open file for hashing: {}", e))?;
+    match algorithm {
+        HashAlgorithm::Md5 => digest_reader::<Md5>(&mut file),
+        HashAlgorithm::Sha1 => digest_reader::<Sha1>(&mut file),
+        HashAlgorithm::Sha224 => digest_reader::<Sha224>(&mut file),
+        HashAlgorithm::Sha256 => digest_reader::<Sha256>(&mut file),
+        HashAlgorithm::Sha384 => digest_reader::<Sha384>(&mut file),
+        HashAlgorithm::Sha512 => digest_reader::<Sha512>(&mut file),
+        HashAlgorithm::Quick => Err("The quick algorithm cannot hash a file.".to_string()),
+    }
 }
 
 #[cfg(feature = "bif-crypto")]

@@ -173,16 +173,16 @@ pub fn zip_compress(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
 
     if !is_zip_format(&format) {
         if is_raw_bzip_format(&format) {
-            let data =
-                fs::read(source_path).map_err(|e| format!("Failed to read source file: {}", e))?;
-            let compressed = compress_bzip_bytes(data)?;
-            fs::write(dest_path, compressed)
-                .map_err(|e| format!("Failed to create archive: {}", e))?;
+            write_bzip_file(source_path, dest_path)?;
             return Ok(BxValue::new_ptr(vm.string_new(dest_str)));
         }
-        let bytes = build_tar_bytes(source_path, include_base_folder, modified)?;
-        let compressed = compress_tar_bytes(bytes, &format)?;
-        fs::write(dest_path, compressed).map_err(|e| format!("Failed to create archive: {}", e))?;
+        write_tar_archive(
+            source_path,
+            dest_path,
+            include_base_folder,
+            modified,
+            &format,
+        )?;
         return Ok(BxValue::new_ptr(vm.string_new(dest_str)));
     }
 
@@ -201,8 +201,10 @@ pub fn zip_compress(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
         }
         zip.start_file(entry.name.as_str(), options)
             .map_err(|e| format!("Failed to start file in zip: {}", e))?;
-        let data = fs::read(&entry.path).map_err(|e| format!("Failed to read file: {}", e))?;
-        zip.write_all(&data)
+        // Copy the file through in pieces so a large file is never held in memory whole.
+        let mut source_file =
+            fs::File::open(&entry.path).map_err(|e| format!("Failed to read file: {}", e))?;
+        std::io::copy(&mut source_file, &mut zip)
             .map_err(|e| format!("Failed to write to zip: {}", e))?;
     }
 
@@ -345,20 +347,22 @@ fn archive_format_from_path(path: &str) -> String {
     }
 }
 
-/// The tar bytes of the entries of `source` (see [`archive_entries`]).
+/// Writes a tar archive of the entries of `source` (see [`archive_entries`]) into `writer` and returns the writer.
 ///
-/// With `modified` (seconds since the Unix epoch) every entry carries that time, the mode from [`entry_mode`] and owner and group
-/// 0 with no names, so the same files give the same bytes; without it entries keep what the file system says.
+/// Files are streamed from disk, so memory use does not grow with their size. With `modified` (seconds since the Unix epoch)
+/// every entry carries that time, the mode from [`entry_mode`] and owner and group 0 with no names, so the same files give
+/// the same bytes; without it entries keep what the file system says.
 ///
 /// # Errors
-/// Fails when an entry cannot be read or added.
+/// Returns an error when an entry cannot be read or written.
 #[cfg(feature = "bif-zip")]
-fn build_tar_bytes(
+fn write_tar<W: Write>(
+    writer: W,
     source: &Path,
     include_base_folder: bool,
     modified: Option<i64>,
-) -> Result<Vec<u8>, String> {
-    let mut builder = tar::Builder::new(Vec::new());
+) -> Result<W, String> {
+    let mut builder = tar::Builder::new(writer);
     for entry in archive_entries(source, include_base_folder)? {
         match modified {
             None if entry.directory => builder.append_dir(&entry.name, &entry.path),
@@ -374,11 +378,15 @@ fn build_tar_bytes(
                     header.set_size(0);
                     builder.append_data(&mut header, &entry.name, std::io::empty())
                 } else {
-                    let data =
-                        fs::read(&entry.path).map_err(|e| format!("Failed to read file: {}", e))?;
+                    let file = fs::File::open(&entry.path)
+                        .map_err(|e| format!("Failed to read file: {}", e))?;
+                    let size = file
+                        .metadata()
+                        .map_err(|e| format!("Failed to read file: {}", e))?
+                        .len();
                     header.set_entry_type(tar::EntryType::Regular);
-                    header.set_size(data.len() as u64);
-                    builder.append_data(&mut header, &entry.name, data.as_slice())
+                    header.set_size(size);
+                    builder.append_data(&mut header, &entry.name, file)
                 }
             }
         }
@@ -389,43 +397,68 @@ fn build_tar_bytes(
         .map_err(|e| format!("Failed to finalize archive: {}", e))
 }
 
+/// Writes a tar archive of `source` to `destination`, compressed as `format` says (`tar`, gzip or bzip2).
+///
+/// The archive is streamed to the file, never built in memory.
+///
+/// # Errors
+/// Returns an error for an unknown format, or when the archive cannot be written.
 #[cfg(feature = "bif-zip")]
-fn compress_tar_bytes(bytes: Vec<u8>, format: &str) -> Result<Vec<u8>, String> {
-    match format.to_ascii_lowercase().as_str() {
-        "tar" => Ok(bytes),
+fn write_tar_archive(
+    source: &Path,
+    destination: &Path,
+    include_base_folder: bool,
+    modified: Option<i64>,
+    format: &str,
+) -> Result<(), String> {
+    let format = format.to_ascii_lowercase();
+    let create = || {
+        fs::File::create(destination)
+            .map(std::io::BufWriter::new)
+            .map_err(|e| format!("Failed to create archive: {}", e))
+    };
+    let mut output = match format.as_str() {
+        "tar" => write_tar(create()?, source, include_base_folder, modified)?,
         "tgz" | "gz" | "gzip" | "targz" => {
             use flate2::{Compression, write::GzEncoder};
-            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-            encoder
-                .write_all(&bytes)
-                .map_err(|e| format!("Failed to compress archive: {}", e))?;
-            encoder
+            let encoder = GzEncoder::new(create()?, Compression::default());
+            write_tar(encoder, source, include_base_folder, modified)?
                 .finish()
-                .map_err(|e| format!("Failed to finalize archive: {}", e))
+                .map_err(|e| format!("Failed to finalize archive: {}", e))?
         }
         "tbz" | "tbz2" | "tar.bz" | "tar.bz2" | "bzip" | "bzip2" => {
             use bzip2::{Compression, write::BzEncoder};
-            let mut encoder = BzEncoder::new(Vec::new(), Compression::default());
-            encoder
-                .write_all(&bytes)
-                .map_err(|e| format!("Failed to compress archive: {}", e))?;
-            encoder
+            let encoder = BzEncoder::new(create()?, Compression::default());
+            write_tar(encoder, source, include_base_folder, modified)?
                 .finish()
-                .map_err(|e| format!("Failed to finalize archive: {}", e))
+                .map_err(|e| format!("Failed to finalize archive: {}", e))?
         }
-        other => Err(format!("Unsupported archive format: {}", other)),
-    }
+        other => return Err(format!("Unsupported archive format: {}", other)),
+    };
+    output
+        .flush()
+        .map_err(|e| format!("Failed to finalize archive: {}", e))
 }
 
+/// Compresses the single file `source` to `destination` with bzip2, streaming it through the encoder.
+///
+/// # Errors
+/// Returns an error when the source cannot be read or the destination cannot be written.
 #[cfg(feature = "bif-zip")]
-fn compress_bzip_bytes(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+fn write_bzip_file(source: &Path, destination: &Path) -> Result<(), String> {
     use bzip2::{Compression, write::BzEncoder};
-    let mut encoder = BzEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(&bytes)
+    let mut input =
+        fs::File::open(source).map_err(|e| format!("Failed to read source file: {}", e))?;
+    let output = fs::File::create(destination)
+        .map(std::io::BufWriter::new)
+        .map_err(|e| format!("Failed to create archive: {}", e))?;
+    let mut encoder = BzEncoder::new(output, Compression::default());
+    std::io::copy(&mut input, &mut encoder)
         .map_err(|e| format!("Failed to compress archive: {}", e))?;
     encoder
         .finish()
+        .map_err(|e| format!("Failed to finalize archive: {}", e))?
+        .flush()
         .map_err(|e| format!("Failed to finalize archive: {}", e))
 }
 

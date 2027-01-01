@@ -73,3 +73,34 @@ assert result == "58113448b78dec752c533eba7f5eab99" : "testIterations five";
 // hashStringAndBytesEqual
 testString = "Hash me baby!";
 assert hash( testString ) == hash( charsetDecode( testString, "utf-8" ) ) : "hashStringAndBytesEqual";
+
+// hashFileInChunks (BL-2885, BL-2886): isFile hashes a file bigger than the 64 KB read buffer, same as hashing its bytes.
+hashFolder = createTempDirectory();
+largeFile = hashFolder & "/large.bin";
+fileWrite( largeFile, repeatString( "0123456789abcdef", 12289 ) );
+for ( algorithm in [ "MD5", "SHA-1", "SHA-256", "SHA-512" ] ) {
+	assert hash( input = largeFile, algorithm = algorithm, isFile = true ) == hash( fileReadBinary( largeFile ), algorithm ) : "hashFileInChunks " & algorithm;
+}
+assert hash( input = largeFile, algorithm = "SHA-256", numIterations = 3, isFile = true ) == hash( fileReadBinary( largeFile ), "SHA-256", "utf-8", 3 ) : "hashFileInChunks iterations";
+assert hash40( input = largeFile, isFile = true ) == hash( fileReadBinary( largeFile ), "SHA1" ) : "hashFileInChunks hash40";
+
+// hashEmptyFileAndPathText: an empty file, and a path without isFile is hashed as text (as on the JVM).
+emptyFile = hashFolder & "/empty.bin";
+fileWrite( emptyFile, "" );
+assert hash( input = emptyFile, algorithm = "SHA-256", isFile = true ) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" : "hashEmptyFile";
+assert hash( emptyFile, "SHA-256" ) == hash( charsetDecode( emptyFile, "utf-8" ), "SHA-256" ) : "hashPathText";
+
+// hashFileErrors: a missing path, a folder and the quick algorithm throw with isFile.
+for ( badCall in [
+	() => hash( input = hashFolder & "/missing.bin", isFile = true ),
+	() => hash( input = hashFolder, isFile = true ),
+	() => hash( input = largeFile, algorithm = "quick", isFile = true )
+] ) {
+	threw = false;
+	try {
+		badCall();
+	} catch ( any e ) {
+		threw = true;
+	}
+	assert threw : "hashFileErrors";
+}
