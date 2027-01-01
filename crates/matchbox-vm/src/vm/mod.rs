@@ -2023,6 +2023,26 @@ impl BxVM for VM {
     fn set_main_end_hook(&mut self, hook: fn(&mut dyn BxVM)) { self.main_end_hook = Some(hook); }
     fn set_exit_when_main_ends(&mut self, exit: bool) { self.exit_when_main_ends = exit; }
     fn has_pending_exception(&self, message: &str) -> bool { self.native_callback_exception.as_ref().is_some_and(|(pending, _)| pending == message) }
+    fn exception_new(&mut self, exception_type: &str, message: &str, detail: &str) -> BxValue {
+        let exception = self.exception_from_message(exception_type, message.to_string(), None);
+        if let Some(id) = exception.as_gc_id() {
+            let detail = BxValue::new_ptr(self.string_new(detail.to_string()));
+            self.struct_set(id, "detail", detail);
+        }
+        exception
+    }
+    fn take_pending_exception(&mut self, message: &str) -> Option<BxValue> {
+        if !self.has_pending_exception(message) {
+            return None;
+        }
+        let (_, root) = self.native_callback_exception.take()?;
+        self.heap.read_retained_value(&root).ok()
+    }
+    fn raise_exception_value(&mut self, exception: BxValue, message: &str) -> Result<(), String> {
+        let root = self.heap.retain_value(exception)?;
+        self.native_callback_exception = Some((message.to_string(), root));
+        Ok(())
+    }
     fn announce(&mut self, name: &str, data: BxValue) -> Result<(), String> { VM::announce(self, name, data) }
 
     fn global_function_names(&self) -> Vec<String> {

@@ -9,7 +9,7 @@ use crate::types::{BxVM, BxValue};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{
     ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, ServerConfig, SignatureScheme,
@@ -181,19 +181,9 @@ impl TlsOptions {
         let Some(path) = &self.client_cert else {
             return Ok(None);
         };
-        let describe = |reason: String| format!("Could not read the tls clientCert file [{path}]: {reason}");
-        let bytes = std::fs::read(path).map_err(|error| describe(error.to_string()))?;
         let password = self.client_cert_password.as_deref().unwrap_or("");
-        let store = p12_keystore::KeyStore::from_pkcs12(&bytes, password).map_err(|error| describe(error.to_string()))?;
-        let (_, entry) = store
-            .private_key_chain()
-            .ok_or_else(|| describe("the file holds no private key".to_string()))?;
-        let chain = entry
-            .chain()
-            .iter()
-            .map(|certificate| CertificateDer::from(certificate.as_der().to_vec()))
-            .collect();
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(entry.key().to_vec()));
+        let (chain, key) = crate::bifs::pkcs12::read_identity(path, password)
+            .map_err(|reason| format!("Could not read the tls clientCert file [{path}]: {reason}"))?;
         Ok(Some((chain, key)))
     }
 }

@@ -151,6 +151,10 @@ fn builtin_function_names_statement(stmts: &[Statement]) -> Statement {
     Statement::new(StatementKind::Expression(assignment), 1)
 }
 
+/// Native BIFs that call prelude functions, with the functions each needs. Tree shaking keeps those functions
+/// whenever the program uses the BIF, because the native code reaches them by name.
+const NATIVE_PRELUDE_DEPENDENCIES: &[(&str, &[&str])] = &[("http", &["__bxhttpsendasync"])];
+
 /// Tree-shake a pool of prelude/module statements against the user AST.
 ///
 /// Builds a name → statement map from `pool` (last entry wins on collision), then transitively
@@ -210,6 +214,9 @@ fn tree_shake_stmts(
             continue;
         }
         processed.insert(symbol.clone());
+        if let Some((_, needed)) = NATIVE_PRELUDE_DEPENDENCIES.iter().find(|(bif, _)| *bif == symbol) {
+            to_process.extend(needed.iter().map(|name| (*name).to_string()));
+        }
         if let Some(stmt) = pool_map.get(&symbol) {
             result.push(stmt.clone());
             let mut sub = compiler::DependencyTracker::new();

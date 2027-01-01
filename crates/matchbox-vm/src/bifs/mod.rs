@@ -136,6 +136,9 @@ pub(crate) mod transaction;
 mod file_handle;
 mod fs;
 mod http;
+#[cfg(all(any(feature = "bif-socket", feature = "bif-http"), not(target_arch = "wasm32")))]
+mod pkcs12;
+mod mime;
 mod query;
 #[cfg(all(feature = "bif-socket", not(target_arch = "wasm32"), not(target_os = "espidf")))]
 mod socket;
