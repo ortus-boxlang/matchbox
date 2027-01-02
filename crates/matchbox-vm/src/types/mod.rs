@@ -391,6 +391,9 @@ pub trait BxVM {
     fn to_box_string(&self, val: BxValue) -> BoxString;
     /// Orders two values the way the `<` and `>` operators do.
     fn compare_values(&self, a: BxValue, b: BxValue) -> std::cmp::Ordering;
+    /// Whether two values are equal the way `==` decides it. With `case_sensitive`, two strings that
+    /// are neither numbers nor boolean words must also match in case, as in BoxLang's `arrayFind()`.
+    fn values_equal(&self, a: BxValue, b: BxValue, case_sensitive: bool) -> bool;
     fn insert_global(&mut self, name: String, val: BxValue);
     fn append_interception_points(&mut self, _names: Vec<String>) -> Result<(), String> { Err("Interception unavailable".into()) }
     fn interception_points(&self) -> Vec<String> { Vec::new() }

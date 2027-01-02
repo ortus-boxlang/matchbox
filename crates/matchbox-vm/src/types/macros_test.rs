@@ -271,6 +271,9 @@ mod tests {
         fn to_box_string(&self, _: BxValue) -> box_string::BoxString {
             box_string::BoxString::new("")
         }
+        fn values_equal(&self, _: BxValue, _: BxValue, _: bool) -> bool {
+            false
+        }
         fn compare_values(&self, _: BxValue, _: BxValue) -> std::cmp::Ordering {
             std::cmp::Ordering::Equal
         }

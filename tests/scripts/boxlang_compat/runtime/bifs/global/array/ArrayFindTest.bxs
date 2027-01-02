@@ -2,5 +2,7 @@
 data = ["YES","NO","Y","N"];
 assert arrayFind( data, "99" ) == 0 : "testFind missing";
 assert arrayFind( data, "YES" ) == 1 : "testFind YES";
-assert arrayFind( data, "yes" ) == 0 : "testFind case";
+// "yes" and "YES" are the same boolean word, so BoxLang finds it; other text keeps its case
+assert arrayFind( data, "yes" ) == 1 : "testFind boolean word";
+assert arrayFind( data, "n" ) == 0 : "testFind case";
 assert arrayFind( data, "NO" ) == 2 : "testFind NO";

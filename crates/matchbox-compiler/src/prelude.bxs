@@ -95,7 +95,7 @@ function arrayLast(array, defaultValue = null) {
 function arrayFind(array, value) {
     var length = len(array);
     for (var i = 1; i <= length; i++) {
-        if (_arrayValueEquals(array[i], value)) {
+        if (__bxequalswithcase(array[i], value)) {
             return i;
         }
     }
@@ -166,7 +166,7 @@ function arrayDelete(array, value, scope = "one") {
     if (scope == "all") {
         var i = len(array);
         while (i >= 1) {
-            if (_arrayValueEquals(array[i], value)) {
+            if (__bxequalswithcase(array[i], value)) {
                 _arrayRemoveAt(array, i);
                 removed = true;
             }
@@ -271,7 +271,7 @@ function arrayUnique(array) {
 function arrayFindNoCase(array, value) {
     var length = len(array);
     for (var i = 1; i <= length; i++) {
-        if (_arrayValueEqualsNoCase(array[i], value)) {
+        if (array[i] == value) {
             return i;
         }
     }
@@ -286,7 +286,7 @@ function arrayDeleteNoCase(array, value, scope = "one") {
     if (scope == "all") {
         var i = len(array);
         while (i >= 1) {
-            if (_arrayValueEqualsNoCase(array[i], value)) {
+            if (array[i] == value) {
                 _arrayRemoveAt(array, i);
                 removed = true;
             }
@@ -490,7 +490,7 @@ function arrayFindAll(array, value) {
         if (_arrayIsCallback(value)) {
             matches = value(array[i], i);
         } else {
-            matches = _arrayValueEquals(array[i], value);
+            matches = __bxequalswithcase(array[i], value);
         }
         if (matches) {
             arrayAppend(result, i);
@@ -506,7 +506,7 @@ function arrayFindAllNoCase(array, value) {
     var result = [];
     var length = len(array);
     for (var i = 1; i <= length; i++) {
-        if (_arrayValueEqualsNoCase(array[i], value)) {
+        if (array[i] == value) {
             arrayAppend(result, i);
         }
     }
@@ -730,20 +730,6 @@ function _arrayIsCallback(value) {
     return isClosure(value) || isCustomFunction(value);
 }
 
-function _arrayValueEquals(left, right) {
-    if (isString(left) && isString(right)) {
-        return compare(left, right) == 0;
-    }
-    return left == right;
-}
-
-function _arrayValueEqualsNoCase(left, right) {
-    if (isString(left) && isString(right)) {
-        return compare(lcase(left), lcase(right)) == 0;
-    }
-    return left == right;
-}
-
 // --- Struct BIFs ---
 
 /**
@@ -814,7 +800,7 @@ function __bxStructRemove(struct, key) {
 /** `struct.containsValue( value )`. */
 function __bxStructContainsValue(struct, value) {
     for (var key in struct) {
-        if (_arrayValueEquals(struct[key], value)) {
+        if (__bxequalswithcase(struct[key], value)) {
             return true;
         }
     }
@@ -891,7 +877,7 @@ function __bxArrayIndexOf(array, value) {
 /** `array.lastIndexOf( value )`: the position of the last match counted from 0, or -1. */
 function __bxArrayLastIndexOf(array, value) {
     for (var i = arrayLen(array); i >= 1; i--) {
-        if (_arrayValueEquals(array[i], value)) {
+        if (__bxequalswithcase(array[i], value)) {
             return i - 1;
         }
     }

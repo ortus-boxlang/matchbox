@@ -3,6 +3,7 @@ extern crate self as matchbox_vm;
 pub mod bifs;
 pub mod build_info;
 pub mod number;
+pub mod comparison;
 pub mod struct_order;
 pub mod cache;
 pub mod paths;
