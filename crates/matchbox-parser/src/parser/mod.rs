@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::tokenizer::*;
 use anyhow::{bail, Result};
+use crate::source_type::{source_type_of, SourceType};
 
 pub mod template;
 
@@ -83,11 +84,18 @@ pub fn parse_bxm(source: &str, filename: Option<&str>) -> Result<Vec<Statement>>
 }
 
 pub fn parse(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
+    parse_script(source, filename, false)
+}
+
+/// Parses script, as CFML script when `cfml` is true.
+pub(crate) fn parse_script(source: &str, filename: Option<&str>, cfml: bool) -> Result<Vec<Statement>> {
     let lexed = lex(source);
     if let Some((span, message)) = lexed.errors().first() {
         return Err(ParseError::new(filename, *span, message).with_source(source).into());
     }
-    match Parser::new(source, lexed.tokens(), filename).parse_program() {
+    let mut parser = Parser::new(source, lexed.tokens(), filename);
+    parser.cfml = cfml;
+    match parser.parse_program() {
         Ok(stmts) => Ok(stmts),
         Err(err) => {
             // If the underlying error is a ParseError without source text,
@@ -101,6 +109,37 @@ pub fn parse(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
             }
             Err(err)
         }
+    }
+}
+
+/// Parses `source` as the type its file name and text say, see [`source_type_of`].
+///
+/// # Errors
+///
+/// Fails like [`parse_as`].
+pub fn parse_source(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
+    parse_as(source, filename, source_type_of(filename, source))
+}
+
+/// Parses `source` as the given [`SourceType`].
+///
+/// The BoxLang types call [`parse`] and [`parse_bxm`]. The CFML types need the `cfml` feature; without it they fail
+/// with "CFML support is not built in". With it, CFML script uses the script parser and CFML tags are not supported
+/// yet.
+///
+/// # Errors
+///
+/// Fails when the source does not parse, or when its type is CFML and the `cfml` feature is off or lacks the form.
+pub fn parse_as(source: &str, filename: Option<&str>, kind: SourceType) -> Result<Vec<Statement>> {
+    match kind {
+        SourceType::BoxScript => parse(source, filename),
+        SourceType::BoxTemplate => parse_bxm(source, filename),
+        #[cfg(feature = "cfml")]
+        SourceType::CfScript => parse_script(source, filename, true),
+        #[cfg(feature = "cfml")]
+        SourceType::CfTemplate => template::parse_cf_template(source, filename),
+        #[cfg(not(feature = "cfml"))]
+        SourceType::CfScript | SourceType::CfTemplate => anyhow::bail!("CFML support is not built in"),
     }
 }
 
@@ -133,15 +172,25 @@ pub fn parse_with_line_offset(
     filename: Option<&str>,
     line_offset: u32,
 ) -> Result<Vec<Statement>> {
+    parse_script_with_line_offset(source, filename, line_offset, false)
+}
+
+/// [`parse_with_line_offset`] for CFML script when `cfml` is true.
+pub(crate) fn parse_script_with_line_offset(
+    source: &str,
+    filename: Option<&str>,
+    line_offset: u32,
+    cfml: bool,
+) -> Result<Vec<Statement>> {
     if line_offset == 0 {
-        return parse(source, filename);
+        return parse_script(source, filename, cfml);
     }
     let mut padded = String::with_capacity(source.len() + line_offset as usize);
     for _ in 0..line_offset {
         padded.push('\n');
     }
     padded.push_str(source);
-    match parse(&padded, filename) {
+    match parse_script(&padded, filename, cfml) {
         Ok(stmts) => Ok(stmts),
         Err(err) => {
             // Strip the padded source so the caller can reattach the real
@@ -164,11 +213,13 @@ struct Parser<'a> {
     filename: Option<&'a str>,
     issues: Option<Vec<ParseError>>,
     unclosed_blocks: usize,
+    /// Whether the source is CFML script, which differs from BoxLang script in a few small places.
+    cfml: bool,
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a str, tokens: &'a [SyntaxToken], filename: Option<&'a str>) -> Self {
-        Self { source, tokens, pos: 0, filename, issues: None, unclosed_blocks: 0 }
+        Self { source, tokens, pos: 0, filename, issues: None, unclosed_blocks: 0, cfml: false }
     }
 
     fn kind(&self, offset: usize) -> Option<TokenKind> {
@@ -540,6 +591,7 @@ impl<'a> Parser<'a> {
             {
                 self.parse_class(line)
             }
+            Some(TokenKind::Identifier | TokenKind::Abstract | TokenKind::Final) if self.is_cf_component_start() => self.parse_class(line),
             Some(TokenKind::Interface) => self.parse_interface(line),
             Some(TokenKind::Function) | Some(TokenKind::At) | Some(TokenKind::Identifier)
             | Some(TokenKind::Public) | Some(TokenKind::Private)
@@ -565,7 +617,7 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Return) => self.parse_return(line),
             Some(TokenKind::Throw) => self.parse_throw(line),
             Some(TokenKind::Rethrow) => self.parse_rethrow(line),
-            Some(TokenKind::Assert) => self.parse_assert(line),
+            Some(TokenKind::Assert) if !self.cfml => self.parse_assert(line),
             Some(TokenKind::Param) if matches!(self.kind(1), Some(TokenKind::Identifier | TokenKind::Static)) => self.parse_param(line),
             Some(TokenKind::Include) => self.parse_include(line),
             Some(TokenKind::Not) => self.parse_not_stmt(line),
@@ -620,7 +672,7 @@ impl<'a> Parser<'a> {
         let mut attributes = Vec::new();
         while self.peek_is(TokenKind::At) {
             self.pos += 1;
-            let name = self.expect_get(TokenKind::Identifier)?;
+            let name = self.expect_name()?;
             let args = if self.peek_is(TokenKind::LeftParen) {
                 self.pos += 1;
                 let args = self.parse_args()?;
@@ -647,6 +699,9 @@ impl<'a> Parser<'a> {
                 TokenKind::Function => return true,
                 TokenKind::Identifier => {
                     i += 1;
+                    // A dotted type: `testbox.system.TestResult function f()`.
+                    while self.tokens.get(i).is_some_and(|t| t.kind == TokenKind::Dot)
+                        && self.tokens.get(i + 1).is_some_and(|t| t.kind == TokenKind::Identifier) { i += 2; }
                     if i < self.tokens.len() && matches!(
                         self.tokens[i].kind, TokenKind::Function | TokenKind::Identifier
                     ) {
@@ -695,7 +750,8 @@ impl<'a> Parser<'a> {
         let name = self.expect_get(TokenKind::Identifier)?;
         let name = if name.eq_ignore_ascii_case("bx") {
             self.expect(TokenKind::Colon)?;
-            self.expect_get(TokenKind::Identifier)?
+            // The name may be a keyword, as in `bx:param name="x" default="";`.
+            if self.name_at(0) { self.advance_lexeme().unwrap_or_default() } else { self.expect_get(TokenKind::Identifier)? }
         } else { name };
         let mut attributes = Vec::new();
         // An attribute name may be a keyword (`class="Job"`) when a value follows it.
@@ -750,6 +806,21 @@ impl<'a> Parser<'a> {
         Ok(Statement::new(StatementKind::Import { path, alias }, line))
     }
 
+    /// Whether the token `offset` ahead is the word `word`, in any case.
+    fn is_word(&self, offset: usize, word: &str) -> bool {
+        self.tokens.get(self.pos + offset).is_some_and(|t| self.source[t.span.start..t.span.end].eq_ignore_ascii_case(word))
+    }
+
+    /// In CFML, whether a class starts here: `component {`, `component extends="Base" {` or the same after `abstract`
+    /// or `final`. A variable named `component` is not one.
+    fn is_cf_component_start(&self) -> bool {
+        if !self.cfml { return false; }
+        let at = self.tokens.get(self.pos..).unwrap_or_default().iter()
+            .take_while(|t| matches!(t.kind, TokenKind::Abstract | TokenKind::Final)).count();
+        self.is_word(at, "component")
+            && (self.kind(at + 1) == Some(TokenKind::LeftBrace) || self.name_at(at + 1))
+    }
+
     fn parse_class(&mut self, line: u32) -> Result<Statement> {
         let mut attributes = self.parse_attributes()?;
         let mut modifiers = crate::ast::ClassModifiers::default();
@@ -761,7 +832,7 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
         }
-        self.expect(TokenKind::Class)?;
+        if self.cfml && self.is_word(0, "component") { self.pos += 1; } else { self.expect(TokenKind::Class)?; }
         let name = if self.peek_is(TokenKind::Identifier)
             && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon))
             && !self.peek_lexeme().is_some_and(|s| s.eq_ignore_ascii_case("boxBif") || s.eq_ignore_ascii_case("boxMember"))
@@ -930,8 +1001,9 @@ impl<'a> Parser<'a> {
             }
         }
 
-        let return_type = if self.peek_is(TokenKind::Identifier) && self.kind(1) == Some(TokenKind::Function) {
-            Some(self.advance_lexeme().unwrap_or_default())
+        let type_len = if self.peek_is(TokenKind::Identifier) { self.dotted_len(0) } else { 0 };
+        let return_type = if type_len > 0 && self.kind(type_len) == Some(TokenKind::Function) {
+            Some((0..type_len).map(|_| self.advance_lexeme().unwrap_or_default()).collect::<String>())
         } else {
             None
         };
@@ -984,6 +1056,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// How many tokens the dotted name at `offset` ahead takes: 1 for `a`, 3 for `a.b`, 5 for `a.b.c`.
+    fn dotted_len(&self, offset: usize) -> usize {
+        let mut len = 1;
+        while self.kind(offset + len) == Some(TokenKind::Dot) && self.name_at(offset + len + 1) { len += 2; }
+        len
+    }
+
+    /// Consumes an optional parameter type and returns its spelling.
+    ///
+    /// A type is one name or a dotted path such as `testbox.system.TestResult`, and only counts as a type when
+    /// another name follows it (the parameter's own name). Returns `None` without consuming anything otherwise.
+    fn parse_param_type(&mut self) -> Option<String> {
+        if !matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Function)) { return None; }
+        let len = self.dotted_len(0);
+        if !self.name_at(len) { return None; }
+        let mut type_name = String::new();
+        for _ in 0..len { type_name.push_str(&self.advance_lexeme().unwrap_or_default()); }
+        Some(type_name)
+    }
+
     /// Parses parameter declarations, returning an error for malformed names or defaults.
     fn parse_params(&mut self) -> Result<Vec<FunctionParam>> {
         let mut params = Vec::new();
@@ -995,11 +1087,7 @@ impl<'a> Parser<'a> {
             let required = self.peek_is(TokenKind::Required)
                 && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Comma | TokenKind::RightParen));
             if required { self.pos += 1; }
-            let type_name = if matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Function)) && self.name_at(1) {
-                Some(self.advance_lexeme().unwrap_or_default())
-            } else {
-                None
-            };
+            let type_name = self.parse_param_type();
             if self.kind(0).is_some_and(|kind| matches!(kind, TokenKind::True | TokenKind::False | TokenKind::Null)) {
                 return Err(self.error_expected(TokenKind::Identifier).into());
             }
@@ -1014,9 +1102,34 @@ impl<'a> Parser<'a> {
             if self.peek_is(TokenKind::Comma) {
                 self.pos += 1;
                 if self.peek_is(TokenKind::RightParen) { break; }
+            } else if self.cfml && self.name_at(0) {
+                // CFML engines accept a missing comma between parameters.
             } else { break; }
         }
         Ok(params)
+    }
+
+    /// In CFML, consumes a quoted argument name and its `=` or `:`, as in `f( "key" = value )`, and returns the name.
+    ///
+    /// Returns `None` without consuming anything outside CFML, when no separator follows the string, or when the
+    /// string has interpolation.
+    fn quoted_argument_name(&mut self) -> Option<String> {
+        if !self.cfml || self.kind(0) != Some(TokenKind::String) { return None; }
+        if !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon)) { return None; }
+        let start = self.pos;
+        let name = match self.parse_primary().ok()?.kind {
+            ExpressionKind::Literal(Literal::String(parts)) => match parts.as_slice() {
+                [StringPart::Text(text)] => Some(text.clone()),
+                [] => Some(String::new()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match name {
+            Some(_) => self.pos += 1, // = or :
+            None => self.pos = start,
+        }
+        name
     }
 
     /// Parses positional, named and spread arguments up to the closing parenthesis.
@@ -1033,6 +1146,9 @@ impl<'a> Parser<'a> {
                 args.push(Argument { name: None, value: Expression::new(
                     ExpressionKind::Spread(Box::new(value)), 0,
                 ) });
+            } else if let Some(name) = self.quoted_argument_name() {
+                let value = self.parse_expression()?;
+                args.push(Argument { name: Some(name), value });
             } else if self.is_name(0) && matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon)) {
                 let name = self.advance_lexeme().unwrap_or_default();
                 self.pos += 1; // named argument separator
@@ -1084,8 +1200,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// In CFML, how many tokens `local.` takes at `offset` ahead (2), as in `for ( local.item in items )`, or 0.
+    ///
+    /// Every function variable is already in the `local` scope, so the loop variable is the name after it.
+    fn local_prefix_len(&self, offset: usize) -> usize {
+        let is_local = self.tokens.get(self.pos + offset)
+            .is_some_and(|t| self.source[t.span.start..t.span.end].eq_ignore_ascii_case("local"));
+        if self.cfml && is_local && self.kind(offset + 1) == Some(TokenKind::Dot) && self.name_at(offset + 2) { 2 } else { 0 }
+    }
+
     fn is_for_in(&self) -> bool {
         let first = usize::from(self.peek_is(TokenKind::Var));
+        let first = first + self.local_prefix_len(first);
         self.name_at(first) && (self.kind(first + 1) == Some(TokenKind::In)
             || (self.kind(first + 1) == Some(TokenKind::Comma) && self.name_at(first + 2)
                 && self.kind(first + 3) == Some(TokenKind::In)))
@@ -1094,6 +1220,7 @@ impl<'a> Parser<'a> {
     fn parse_for_in(&mut self, line: u32) -> Result<Statement> {
         let saw_var = self.peek_is(TokenKind::Var);
         if saw_var { self.pos += 1; }
+        self.pos += self.local_prefix_len(0);
 
         let item = self.declared_name()?;
         let index = if self.peek_is(TokenKind::Comma) {
@@ -1535,6 +1662,7 @@ impl<'a> Parser<'a> {
                 // `{ key = expr, ... }` can be a struct expression statement. If another
                 // statement follows the value without a comma, it is a semicolonless block.
                 let mut lookahead = Parser::new(self.source, self.tokens, self.filename);
+                lookahead.cfml = self.cfml;
                 lookahead.pos = self.pos + 3;
                 lookahead.parse_expression().is_ok()
                     && !matches!(lookahead.peek_kind(), Some(TokenKind::Comma | TokenKind::RightBrace) | None)
@@ -1794,7 +1922,8 @@ impl<'a> Parser<'a> {
                 .map(|t| &self.source[t.span.start..t.span.end])
                 .unwrap_or("");
             let op = self.binary_operator_lexeme(op_kind, raw);
-            let right = self.parse_binary(op_prec + 1)?;
+            let is_range = matches!(op_kind, TokenKind::DotDot | TokenKind::DotDotLess | TokenKind::GreaterDotDot | TokenKind::GreaterDotDotLess);
+            let right = if is_range && !self.starts_operand() { self.open_range_end(line) } else { self.parse_binary(op_prec + 1)? };
             let next_line = self.peek_line();
 
             // Check for compound assignment after binary expression
@@ -1839,6 +1968,12 @@ impl<'a> Parser<'a> {
         ) {
             let assign_op = self.advance_lexeme().unwrap_or_default();
             let value = self.parse_expression()?;
+            // CFML: `"#scope#.#name#" = value` assigns to the variable the string names, as `setVariable()` does.
+            if self.cfml && assign_op == "=" && matches!(left.kind, ExpressionKind::Literal(Literal::String(_))) {
+                let base = Box::new(Expression::new(ExpressionKind::Identifier("setVariable".into()), line));
+                let args = vec![Argument { name: None, value: left }, Argument { name: None, value }];
+                return Ok(Expression::new(ExpressionKind::FunctionCall { base, args }, line));
+            }
             let target = expr_to_assignment_target(&left)?;
             let final_val = if &assign_op == "=" { value } else {
                 let bin_op = assign_op[..assign_op.len() - 1].to_string();
@@ -1862,9 +1997,28 @@ impl<'a> Parser<'a> {
         Ok(expression.with_span(self.span_since(start)))
     }
 
+    /// Whether the token under the cursor can begin an operand, and so is not the end of an expression.
+    fn starts_operand(&self) -> bool {
+        !matches!(self.peek_kind(), None | Some(TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace
+            | TokenKind::Semicolon | TokenKind::Comma | TokenKind::Colon))
+    }
+
+    /// The placeholder for an open end of a range such as `..10` or `1..`.
+    fn open_range_end(&self, line: u32) -> Expression {
+        Expression::new(ExpressionKind::Literal(Literal::Null), line)
+    }
+
     fn parse_unary_inner(&mut self) -> Result<Expression> {
         let line = self.peek_line();
         match self.peek_kind() {
+            // `..10`, `..<10` and the bare `..`: a range with no start.
+            Some(TokenKind::DotDot | TokenKind::DotDotLess) => {
+                let raw = self.peek_lexeme().unwrap_or("").to_string();
+                let op_kind = self.advance().unwrap_or(TokenKind::Eof);
+                let op = self.binary_operator_lexeme(op_kind, &raw);
+                let right = if self.starts_operand() { self.parse_binary(9)? } else { self.open_range_end(line) };
+                Ok(Expression::new(ExpressionKind::Binary { left: Box::new(self.open_range_end(line)), operator: op, right: Box::new(right) }, line))
+            }
             Some(TokenKind::Bang) | Some(TokenKind::Not) => {
                 self.pos += 1;
                 let expr = self.parse_unary()?;
@@ -2603,6 +2757,139 @@ mod tests {
             }
             other => panic!("Expected VariableDecl, got {:?}", other),
         }
+    }
+
+    /// Returns the `(type, name, required)` of each parameter of the first function in `source`.
+    fn param_shapes(source: &str) -> Vec<(Option<String>, String, bool)> {
+        match &parse(source, None).unwrap()[0].kind {
+            StatementKind::FunctionDecl { params, .. } =>
+                params.iter().map(|p| (p.type_name.clone(), p.name.clone(), p.required)).collect(),
+            other => panic!("Expected FunctionDecl, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_parameter_type_may_be_a_dotted_path() {
+        let shapes = param_shapes("function f( required testbox.system.TestResult r, a.B c, string d, e ) {}");
+        assert_eq!(shapes, vec![
+            (Some("testbox.system.TestResult".into()), "r".into(), true),
+            (Some("a.B".into()), "c".into(), false),
+            (Some("string".into()), "d".into(), false),
+            (None, "e".into(), false),
+        ]);
+    }
+
+    #[test]
+    fn a_parameter_named_like_a_path_head_is_still_a_name() {
+        assert_eq!(param_shapes("function f( required = 1, a = 2 ) {}"), vec![
+            (None, "required".into(), false),
+            (None, "a".into(), false),
+        ]);
+    }
+
+    #[test]
+    fn parse_as_picks_the_parser_for_the_type() {
+        assert!(parse_as("x = 1;", None, SourceType::BoxScript).is_ok());
+        assert!(parse_as("<bx:output>a</bx:output>", None, SourceType::BoxTemplate).is_ok());
+        let cf = parse_as("x = 1;", None, SourceType::CfScript);
+        if cfg!(feature = "cfml") { assert!(cf.is_ok()); }
+        else { assert!(cf.unwrap_err().to_string().contains("not built in")); }
+        assert_eq!(parse_as("<cfoutput>a</cfoutput>", None, SourceType::CfTemplate).is_ok(), cfg!(feature = "cfml"));
+    }
+
+    /// Parses `source` as CFML script.
+    fn parse_cf(source: &str) -> Result<Vec<Statement>> { parse_script(source, None, true) }
+
+    #[test]
+    fn cfml_reads_assert_as_a_function_and_boxlang_as_a_statement() {
+        let cf = parse_cf("assert( true, \"msg\" );").unwrap();
+        assert!(matches!(&cf[0].kind, StatementKind::Expression(_)));
+        assert!(parse("assert( true, \"msg\" );", None).is_err());
+        assert!(matches!(parse("assert x;", None).unwrap()[0].kind, StatementKind::Assert { .. }));
+    }
+
+    #[test]
+    fn cfml_names_an_argument_with_a_string() {
+        let cf = parse_cf("f( \"a-b\" = 1, c = 2, \"d\": 3 );").unwrap();
+        let StatementKind::Expression(call) = &cf[0].kind else { panic!("{:?}", cf[0].kind) };
+        let ExpressionKind::FunctionCall { args, .. } = &call.kind else { panic!("{:?}", call.kind) };
+        let names: Vec<_> = args.iter().map(|a| a.name.clone()).collect();
+        assert_eq!(names, vec![Some("a-b".into()), Some("c".into()), Some("d".into())]);
+        assert!(parse("f( \"a\" = 1 );", None).is_err());
+    }
+
+    #[test]
+    fn cfml_forgives_a_missing_comma_between_parameters() {
+        let source = "function f( string a = 1\n boolean b =true ) {}";
+        assert_eq!(parse_cf(source).unwrap().len(), 1);
+        assert!(parse(source, None).is_err());
+    }
+
+    #[test]
+    fn a_line_comment_ends_at_a_bare_carriage_return() {
+        assert_eq!(parse("// a\rvar x = 1;\r// b\rvar y = 2;", None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn cfml_loops_over_a_local_variable() {
+        let cf = parse_cf("for ( local.item in items ) { x = item; }").unwrap();
+        assert!(matches!(&cf[0].kind, StatementKind::ForLoop { item, .. } if item == "item"));
+        assert!(parse("for ( local.item in items ) { x = item; }", None).is_err());
+    }
+
+    #[test]
+    fn a_range_may_leave_either_end_open() {
+        for source in ["x = 1..10;", "x = ..10;", "x = 1..;", "x = ..;", "x = ..<10;", "x = (0..100).step( 5 );", "f( data = 1.. );", "x = 1>..<1;"] {
+            parse(source, None).unwrap_or_else(|error| panic!("{source}: {error}"));
+        }
+        let ast = parse("x = ..10;", None).unwrap();
+        let StatementKind::Expression(Expression { kind: ExpressionKind::Assignment { value, .. }, .. }) = &ast[0].kind else { panic!() };
+        assert!(matches!(&value.kind, ExpressionKind::Binary { left, operator, .. } if operator == ".." && matches!(left.kind, ExpressionKind::Literal(Literal::Null))), "{:?}", value.kind);
+    }
+
+    #[test]
+    fn an_annotation_may_be_named_like_a_keyword() {
+        let ast = parse("@accessors( true )\nclass { }", None).unwrap();
+        assert!(matches!(&ast[0].kind, StatementKind::ClassDecl { attributes, .. } if attributes[0].name == "accessors"));
+    }
+
+    #[test]
+    fn a_prefixed_script_component_may_be_named_like_a_keyword() {
+        let ast = parse("bx:param name=\"url.a\" default=\"b\" type=\"string\";", None).unwrap();
+        assert!(matches!(&ast[0].kind, StatementKind::Component { name, attributes, .. } if name == "param" && attributes.len() == 3));
+    }
+
+    #[test]
+    fn cfml_assigns_to_the_variable_a_string_names() {
+        let ast = parse_cf("\"#scope#.#name#\" = value;").unwrap();
+        let StatementKind::Expression(Expression { kind: ExpressionKind::FunctionCall { base, args }, .. }) = &ast[0].kind else { panic!("{:?}", ast[0].kind) };
+        assert!(matches!(&base.kind, ExpressionKind::Identifier(name) if name == "setVariable"));
+        assert_eq!(args.len(), 2);
+        assert!(parse("\"a\" = 1;", None).is_err());
+    }
+
+    #[test]
+    fn cfml_script_has_a_component_keyword() {
+        for source in ["component {}", "component extends=\"a.B\" accessors=\"true\" { function f() { return 1; } }",
+                       "abstract component displayname=\"x\" { }", "component singleton { }", "/** doc */\ncomponent hint=\"h\" { property name=\"p\"; }"] {
+            let ast = parse_cf(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert!(matches!(&ast[0].kind, StatementKind::ClassDecl { .. }), "{source}: {:?}", ast[0].kind);
+        }
+        let StatementKind::ClassDecl { extends, accessors, .. } = &parse_cf("component extends=\"a.B\" accessors=\"false\" {}").unwrap()[0].kind else { panic!() };
+        assert_eq!((extends.as_deref(), *accessors), (Some("a.B"), false));
+        // `component` stays a variable name.
+        assert!(matches!(&parse_cf("component = 1;").unwrap()[0].kind, StatementKind::Expression(_)));
+        assert!(matches!(&parse_cf("component.x = 1;").unwrap()[0].kind, StatementKind::Expression(_)));
+    }
+
+    #[test]
+    fn a_return_type_may_be_a_dotted_path() {
+        for source in ["testbox.system.TestResult function f() {}", "public a.B function f() {}", "private any function g() {}"] {
+            let ast = parse(source, None).unwrap();
+            assert!(matches!(&ast[0].kind, StatementKind::FunctionDecl { .. }), "{source}: {:?}", ast[0].kind);
+        }
+        assert!(matches!(&parse("a.B function f() {}", None).unwrap()[0].kind,
+            StatementKind::FunctionDecl { return_type: Some(kind), .. } if kind == "a.B"));
     }
 
     #[test]

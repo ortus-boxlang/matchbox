@@ -2425,6 +2425,7 @@ name = "matchbox_parser"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "matchbox_parser",
  "serde_json",
 ]
 

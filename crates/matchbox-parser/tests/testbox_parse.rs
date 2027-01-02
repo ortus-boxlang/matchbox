@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use matchbox_parser::ast::StatementKind;
 use matchbox_parser::parser;
+use matchbox_parser::source_type::source_type_of;
 
 /// The extensions of the files that are parsed.
 const EXTENSIONS: [&str; 6] = ["cfc", "cfm", "cfs", "bx", "bxs", "bxm"];
@@ -55,19 +57,19 @@ fn source_files(dir: &Path) -> Vec<PathBuf> {
 
 /// Whether the parser accepts the file. A panic counts as a failure, like a parse error.
 ///
-/// A `.cfm` file never counts: there is no CFML template parser yet, and the BoxLang template parser would
-/// accept `<cfoutput>` and the other tags as plain text, which is not parsing them. Accepting a file is also
+/// The file is parsed as the type its name and text say (`source_type_of`). CFML tags have no parser yet, so
+/// `parse_as` refuses them, and a `.cfm` file cannot pass by accident as plain text. Accepting a file is also
 /// necessary and not sufficient: whether its AST is the JVM's is checked by hand against `boxAST`.
 fn parses(path: &Path) -> bool {
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if extension == "cfm" {
-        return false;
-    }
     let Ok(bytes) = fs::read(path) else { return false };
     let source = String::from_utf8_lossy(&bytes).into_owned();
     let name = path.to_string_lossy().into_owned();
     std::panic::catch_unwind(|| {
-        if extension == "bxm" { parser::parse_bxm(&source, Some(&name)).is_ok() } else { parser::parse(&source, Some(&name)).is_ok() }
+        let kind = source_type_of(Some(&name), &source);
+        let Ok(statements) = parser::parse_as(&source, Some(&name), kind) else { return false };
+        // A class file declares a class or an interface. Stray statements mean the declaration was not understood.
+        let is_class_file = matches!(path.extension().and_then(|e| e.to_str()), Some("cfc" | "bx"));
+        !is_class_file || statements.iter().any(|statement| matches!(statement.kind, StatementKind::ClassDecl { .. } | StatementKind::InterfaceDecl { .. }))
     })
     .unwrap_or(false)
 }

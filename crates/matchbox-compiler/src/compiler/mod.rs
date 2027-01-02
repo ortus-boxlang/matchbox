@@ -2180,7 +2180,16 @@ impl Compiler {
 
                 let mut class_has_init = false;
                 if resolved_path.contains('.') || self.plain_class_file(&resolved_path)? {
-                    let class_val = self.load_class_from_path(&resolved_path)?;
+                    // A class that no file provides is an error when the line runs, not when its file compiles: a library
+                    // names optional classes (TestBox's coverage browser) it never builds in a normal run.
+                    let class_val = match self.load_class_from_path(&resolved_path) {
+                        Ok(class_val) => class_val,
+                        Err(error) if self.is_class && error.to_string().starts_with("Source file not found") => {
+                            let class_name = Expression::new(ExpressionKind::Literal(Literal::String(vec![StringPart::Text(resolved_path)])), expr.line);
+                            return self.compile_runtime_constructor(&class_name, args, expr.line);
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if let Constant::Class(ref cls) = class_val {
                         if cls.modifiers.is_abstract {
                             bail!("Cannot instantiate abstract class {}", cls.name);
@@ -3768,7 +3777,7 @@ impl Compiler {
             return Ok(false);
         }
         // Only a class file is a class: `new T()` never runs the script `T.bxs`.
-        Ok(self.find_source_file(class_name).is_ok_and(|file| file.extension().is_some_and(|extension| extension == "bx")))
+        Ok(self.find_source_file(class_name).is_ok_and(|file| file.extension().is_some_and(|extension| extension == "bx" || extension == "cfc")))
     }
 
     fn find_class_constant(&mut self, class_name: &str) -> Result<Option<Shared<BxClass>>> {
@@ -3839,11 +3848,7 @@ impl Compiler {
         let source = fs::read_to_string(&file_path)?;
         let source_path = file_path.to_string_lossy().to_string();
         let source_path_text = source_path.clone();
-        let ast = if file_path.extension().and_then(|s| s.to_str()) == Some("bxm") {
-            parser::parse_bxm(&source, Some(&source_path))?
-        } else {
-            parser::parse(&source, Some(&source_path))?
-        };
+        let ast = parser::parse_source(&source, Some(&source_path))?;
 
         let prev_source_dir = self.source_dir.clone();
         let prev_filename = self.chunk.filename.clone();
@@ -4142,7 +4147,7 @@ impl Compiler {
             found = true;
             for entry in fs::read_dir(directory)? {
                 let path = entry?.path();
-                if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("bx" | "bxs")) || !path.is_file() { continue; }
+                if !matches!(path.extension().and_then(|ext| ext.to_str()), Some("bx" | "bxs" | "cfc")) || !path.is_file() { continue; }
                 if let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) {
                     self.imports.entry(name.to_lowercase()).or_insert_with(|| format!("{package}.{name}"));
                 }
@@ -4176,19 +4181,19 @@ impl Compiler {
         // A dotted path tries `.bxs` first and falls back to `.bx` for BoxLang compatibility. A plain name is a class
         // of the folder, so a class file comes first: where file names ignore case, `T.bxs` would otherwise be the
         // script `t.bxs` that asks for `new T()`.
-        let extensions: [&str; 2] = if plain { ["bx", "bxs"] } else { ["bxs", "bx"] };
+        let mut extensions: Vec<&str> = if plain { vec!["bx", "bxs"] } else { vec!["bxs", "bx"] };
+        // CFML classes, the JVM's `validClassExtensions` of `bx` and `cfc`. A BoxLang file of the same name wins.
+        if cfg!(feature = "cfml") { extensions.push("cfc"); }
         let existing = |base: &Path| extensions.iter().map(|extension| base.with_extension(extension)).find(|file| file.exists());
 
         if let Some(found) = existing(&base_path) {
             return Ok(found);
         }
 
-        // If the path is a simple name (single component) and source_dir is set,
-        // try resolving relative to that directory (e.g. sibling interfaces).
-        if plain {
-            if let Some(found) = self.source_dir.as_ref().and_then(|dir| existing(&dir.join(&base_path))) {
-                return Ok(found);
-            }
+        // Relative to the directory of the file being compiled: a sibling class (`new Helper()`) or one in a folder
+        // below it (`new browser.CodeBrowser()`).
+        if let Some(found) = self.source_dir.as_ref().and_then(|dir| existing(&dir.join(&base_path))) {
+            return Ok(found);
         }
 
         // Mappings (BoxLang order: relative path, then mappings).
@@ -4211,7 +4216,7 @@ impl Compiler {
         }
 
         bail!(
-            "Source file not found: {} (tried .bxs and .bx)",
+            "Source file not found: {} (tried .bxs, .bx and, with CFML support, .cfc)",
             base_path.display()
         )
     }
@@ -4326,7 +4331,7 @@ impl Compiler {
     fn compile_class_file(&mut self, class_path: &str, file_path: &Path) -> Result<(Constant, HashMap<String, String>)> {
         let file_path = file_path.to_path_buf();
         let source = fs::read_to_string(&file_path)?;
-        let mut ast = crate::parser::parse(&source, file_path.to_str())
+        let mut ast = crate::parser::parse_source(&source, file_path.to_str())
             .map_err(|e| anyhow::anyhow!("Parse Error in {}: {}", class_path, e))?;
 
         let filename = file_path.to_str().unwrap_or(class_path);
@@ -4503,7 +4508,7 @@ impl Compiler {
         let file_path = file_path.to_path_buf();
         let canonical = file_path.canonicalize()?;
         let source = fs::read_to_string(&file_path)?;
-        let ast = crate::parser::parse(&source, file_path.to_str())
+        let ast = crate::parser::parse_source(&source, file_path.to_str())
             .map_err(|e| anyhow::anyhow!("Parse Error in {}: {}", iface_path, e))?;
 
         record_loaded_source(&ast);

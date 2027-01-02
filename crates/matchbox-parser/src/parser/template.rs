@@ -3,8 +3,17 @@ use crate::tokenizer::*;
 use anyhow::Result;
 
 pub fn parse_template(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
-    let lexed = lex_template(source);
-    match TemplateParser::new(source, lexed.tokens(), filename).parse() {
+    parse_lexed(source, &lex_template(source), filename, false)
+}
+
+/// Parses a CFML template, whose tags start with `cf`.
+pub fn parse_cf_template(source: &str, filename: Option<&str>) -> Result<Vec<Statement>> {
+    parse_lexed(source, &lex_cf_template(source), filename, true)
+}
+
+/// Parses the tokens of a template, whichever tag prefix they were lexed with.
+fn parse_lexed(source: &str, lexed: &LexedSource<'_>, filename: Option<&str>, cfml: bool) -> Result<Vec<Statement>> {
+    match TemplateParser::new(source, lexed.tokens(), filename, cfml).parse() {
         Ok(stmts) => Ok(stmts),
         Err(err) => {
             // Attach source text so snippet rendering can show the offending
@@ -27,16 +36,19 @@ struct TemplateParser<'a> {
     pos: usize,
     pending: Vec<Statement>,
     filename: Option<&'a str>,
+    /// Whether the template is CFML, whose script islands and expressions are CFML script.
+    cfml: bool,
 }
 
 impl<'a> TemplateParser<'a> {
-    fn new(source: &'a str, tokens: &'a [SyntaxToken], filename: Option<&'a str>) -> Self {
+    fn new(source: &'a str, tokens: &'a [SyntaxToken], filename: Option<&'a str>, cfml: bool) -> Self {
         Self {
             source,
             tokens,
             pos: 0,
             pending: Vec::new(),
             filename,
+            cfml,
         }
     }
 
@@ -57,6 +69,37 @@ impl<'a> TemplateParser<'a> {
             .map(|t| t.span.line)
             .or_else(|| self.tokens.last().map(|t| t.span.line))
             .unwrap_or(1)
+    }
+
+    /// Parses script text as the template's dialect.
+    fn script(&self, text: &str) -> Result<Vec<Statement>> {
+        crate::parser::parse_script(text, self.filename, self.cfml)
+    }
+
+    /// Consumes the rest of the opening tag and returns its raw text and whether it was self-closing.
+    ///
+    /// The text is the source between the tag name and the closing `>` or `/>`, so a tag such as `<cfset x = {a: 1}>`
+    /// gives the script `x = {a: 1}` whole.
+    fn tag_text(&mut self) -> (String, bool) {
+        let start = self.tokens.get(self.pos).map(|token| token.span.start);
+        while !matches!(self.peek_kind(), Some(TokenKind::ComponentClose | TokenKind::ComponentSelfClose) | None) { self.pos += 1; }
+        let self_closing = self.peek_kind() == Some(TokenKind::ComponentSelfClose);
+        let end = self.tokens.get(self.pos).map(|token| token.span.start);
+        self.pos += 1;
+        let text = match (start, end) {
+            (Some(start), Some(end)) if start < end => self.source[start..end].trim().to_string(),
+            _ => String::new(),
+        };
+        (text, self_closing)
+    }
+
+    /// Whether a closing tag named `name` follows the cursor.
+    fn has_closing_tag(&self, name: &str) -> bool {
+        self.tokens[self.pos..].iter().any(|token| {
+            token.kind == TokenKind::ComponentName
+                && self.source[token.span.start..token.span.end].eq_ignore_ascii_case(name)
+                && self.source[..token.span.start].rsplit_once('<').is_some_and(|(_, prefix)| prefix.starts_with('/'))
+        })
     }
 
     fn advance_lexeme(&mut self) -> Option<String> {
@@ -163,6 +206,7 @@ impl<'a> TemplateParser<'a> {
             "throw" => self.parse_throw_tag(),
             "rethrow" => self.parse_simple_tag(StatementKind::Rethrow),
             "function" => self.parse_function_tag(),
+            "component" | "interface" if self.cfml => self.parse_class_tag(name.eq_ignore_ascii_case("interface")),
             "output" => self.parse_output_tag(),
             "script" => {
                 self.skip_to_close();
@@ -175,7 +219,7 @@ impl<'a> TemplateParser<'a> {
     /// The expression after `=` in a tag attribute (`a="#x#"` is the expression `x`).
     fn parse_attribute_value(&mut self) -> Result<Expression> {
         let text = self.advance_lexeme().ok_or_else(|| anyhow::anyhow!("Missing component attribute value"))?;
-        let ast = crate::parser::parse(&format!("{text};"), self.filename)?;
+        let ast = self.script(&format!("{text};"))?;
         let Some(Statement {kind: StatementKind::Expression(mut expression), ..}) = ast.into_iter().next() else { anyhow::bail!("Invalid component attribute value"); };
         if let ExpressionKind::Literal(Literal::String(parts)) = &expression.kind {
             if let [StringPart::Expression(value)] = parts.as_slice() { expression = value.clone(); }
@@ -214,7 +258,7 @@ impl<'a> TemplateParser<'a> {
             let value = if self.peek_kind() == Some(TokenKind::Equal) {
                 self.pos += 1;
                 let text = self.advance_lexeme().ok_or_else(|| anyhow::anyhow!("Missing component attribute value"))?;
-                let ast = crate::parser::parse(&format!("{text};"), self.filename)?;
+                let ast = self.script(&format!("{text};"))?;
                 let Some(Statement {kind: StatementKind::Expression(mut expression), ..}) = ast.into_iter().next() else { anyhow::bail!("Invalid component attribute value"); };
                 if let ExpressionKind::Literal(Literal::String(parts)) = &expression.kind {
                     if let [StringPart::Expression(value)] = parts.as_slice() { expression = value.clone(); }
@@ -228,12 +272,10 @@ impl<'a> TemplateParser<'a> {
             Some(TokenKind::ComponentClose) => {
                 self.pos += 1;
                 let lower = name.to_ascii_lowercase();
-                let has_closing = lower == "content" && self.tokens[self.pos..].iter().any(|token| {
-                    token.kind == TokenKind::ComponentName
-                        && self.source[token.span.start..token.span.end].eq_ignore_ascii_case(name)
-                        && self.source[..token.span.start].rsplit_once('<').is_some_and(|(_, prefix)| prefix.starts_with('/'))
-                });
-                if matches!(lower.as_str(), "header" | "abort" | "location" | "cookie" | "queryparam" | "dbinfo") || (lower == "content" && !has_closing) {
+                let bodyless = matches!(lower.as_str(), "header" | "abort" | "location" | "cookie" | "queryparam" | "dbinfo"
+                    | "param" | "dump" | "setting" | "argument" | "property" | "httpparam")
+                    || ((lower == "content" || self.cfml) && !self.has_closing_tag(name));
+                if bodyless {
                     return Ok(Some(component_statement(name, attributes, None, line)?));
                 }
                 let body = self.parse_template_body(&[name])?;
@@ -268,7 +310,7 @@ impl<'a> TemplateParser<'a> {
             ));
         }
 
-        let stmts = crate::parser::parse(&expr_text, None)?;
+        let stmts = self.script(&expr_text)?;
         let expr = stmts
             .into_iter()
             .next()
@@ -286,96 +328,43 @@ impl<'a> TemplateParser<'a> {
         Ok(expr)
     }
 
+    /// Parses a script island (`<bx:script>` or `<cfscript>`) from the source text between its tags, so comments,
+    /// strings and line numbers are exactly as written.
     fn parse_script_island(&mut self) -> Result<()> {
+        let opening_end = self.tokens.get(self.pos).map_or(self.source.len(), |token| token.span.end);
+        let content_start = self.source[opening_end..].find('>').map_or(opening_end, |offset| opening_end + offset + 1);
         self.skip_expected(TokenKind::ScriptStart);
-        // Line of the first content token, used as the offset so errors inside
-        // the island line up with the template. The opener (`<bx:script>`)
-        // and the content may be on the same or different lines; the token
-        // under the cursor after skipping the opener tells us the truth.
-        let content_start_line = self.peek_line();
-        let script_text = self.collect_text_until(TokenKind::ScriptEnd);
+        while !matches!(self.peek_kind(), Some(TokenKind::ScriptEnd) | None) { self.pos += 1; }
+        let content_end = self.tokens.get(self.pos).map_or(self.source.len(), |token| token.span.start).max(content_start);
         self.skip_expected(TokenKind::ScriptEnd);
-
+        let script_text = &self.source[content_start..content_end];
         if script_text.trim().is_empty() {
             return Ok(());
         }
 
-        // Re-parse the island content treating its first line as
-        // `content_start_line` in the template. parse_with_line_offset handles
-        // the translation; the returned ParseError already has correct lines.
-        let mut stmts = crate::parser::parse_with_line_offset(
-            &script_text,
-            self.filename,
-            content_start_line.saturating_sub(1),
-        )?;
+        // The island's first line is the line of the opening tag's `>`, so errors inside it line up with the template.
+        let line_offset = self.source[..content_start].matches('\n').count() as u32;
+        let mut stmts = crate::parser::parse_script_with_line_offset(script_text, self.filename, line_offset, self.cfml)?;
         stmts.reverse();
         self.pending.extend(stmts);
         Ok(())
     }
 
     fn parse_set_tag(&mut self) -> Result<Option<Statement>> {
-        let mut expr_text = String::new();
-        loop {
-            match self.peek_kind() {
-                Some(TokenKind::ComponentClose) | Some(TokenKind::ComponentSelfClose) => {
-                    self.pos += 1;
-                    break;
-                }
-                Some(TokenKind::Identifier) | Some(TokenKind::Number)
-                | Some(TokenKind::String) | Some(TokenKind::Equal)
-                | Some(TokenKind::Plus) | Some(TokenKind::Minus) | Some(TokenKind::Star)
-                | Some(TokenKind::Slash) | Some(TokenKind::Dot) | Some(TokenKind::Ampersand)
-                | Some(TokenKind::Less) | Some(TokenKind::Greater)
-                | Some(TokenKind::LeftParen) | Some(TokenKind::RightParen) => {
-                    let lex = self.advance_lexeme().unwrap_or_default();
-                    if !expr_text.is_empty() { expr_text.push(' '); }
-                    expr_text.push_str(&lex);
-                }
-                _ => { self.pos += 1; }
-            }
-        }
-        if expr_text.trim().is_empty() { return Ok(None); }
-        if let Ok(stmts) = crate::parser::parse(&expr_text, None) {
-            if let Some(first) = stmts.into_iter().next() {
-                return Ok(Some(first));
-            }
-        }
-        Ok(None)
+        let (text, _) = self.tag_text();
+        if text.is_empty() { return Ok(None); }
+        Ok(self.script(&format!("{text};"))?.into_iter().next())
     }
 
     fn parse_if_tag(&mut self) -> Result<Option<Statement>> {
         let line = self.peek_line();
-        // Collect condition expression
-        let mut cond_text = String::new();
-        loop {
-            match self.peek_kind() {
-                Some(TokenKind::ComponentClose) => { self.pos += 1; break; }
-                Some(TokenKind::ComponentSelfClose) => { self.pos += 1; return Ok(None); }
-                Some(TokenKind::Identifier) | Some(TokenKind::Number) | Some(TokenKind::String)
-                | Some(TokenKind::Equal) | Some(TokenKind::Plus) | Some(TokenKind::Minus)
-                | Some(TokenKind::Star) | Some(TokenKind::Slash) | Some(TokenKind::Dot)
-                | Some(TokenKind::Less) | Some(TokenKind::Greater) | Some(TokenKind::Ampersand)
-                | Some(TokenKind::EqualEqual) | Some(TokenKind::BangEqual)
-                | Some(TokenKind::LessEqual) | Some(TokenKind::GreaterEqual)
-                | Some(TokenKind::AmpAmp) | Some(TokenKind::PipePipe)
-                | Some(TokenKind::LeftParen) | Some(TokenKind::RightParen)
-                | Some(TokenKind::Bang) => {
-                    let lex = self.advance_lexeme().unwrap_or_default();
-                    if !cond_text.is_empty() { cond_text.push(' '); }
-                    cond_text.push_str(&lex);
-                }
-                _ => { self.pos += 1; }
-            }
-        }
-
-        // Parse condition
-        let condition = if !cond_text.trim().is_empty() {
-            if let Ok(stmts) = crate::parser::parse(&cond_text, None) {
-                stmts.into_iter().next().and_then(|s| {
-                    if let StatementKind::Expression(expr) = s.kind { Some(expr) } else { None }
-                })
-            } else { None }
-        } else { None };
+        let (cond_text, self_closing) = self.tag_text();
+        if self_closing { return Ok(None); }
+        let condition = if cond_text.is_empty() { None } else {
+            self.script(&format!("{cond_text};"))?.into_iter().next().and_then(|s| {
+                if let StatementKind::Expression(expr) = s.kind { Some(expr) } else { None }
+            })
+        };
 
         // Parse body until </bx:if>, <bx:elseif>, or <bx:else>
         let then_branch = self.parse_template_body(&["elseif", "else", "if"])?;
@@ -383,7 +372,7 @@ impl<'a> TemplateParser<'a> {
 
         // Check for elseif or else
         if self.peek_kind() == Some(TokenKind::ComponentName) {
-            let next_name = self.peek_lexeme().unwrap_or("");
+            let next_name = self.peek_lexeme().unwrap_or("").to_ascii_lowercase();
             if next_name == "elseif" {
                 self.pos += 1;
                 let elseif_stmt = self.parse_if_tag()?;
@@ -398,7 +387,7 @@ impl<'a> TemplateParser<'a> {
 
         // Skip closing </bx:if> if present
         if self.peek_kind() == Some(TokenKind::ComponentName) {
-            let name = self.peek_lexeme().unwrap_or("");
+            let name = self.peek_lexeme().unwrap_or("").to_ascii_lowercase();
             if name == "if" {
                 self.pos += 1;
                 self.skip_to_close();
@@ -421,7 +410,7 @@ impl<'a> TemplateParser<'a> {
             if let Some(statement) = self.pending.pop() { stmts.push(statement); continue; }
             if self.peek_kind() == Some(TokenKind::ComponentName) {
                 let name = self.peek_lexeme().unwrap_or("");
-                if end_tags.iter().any(|end| end.eq_ignore_ascii_case(name)) && (self.is_closing_tag() || matches!(name, "elseif" | "else" | "catch" | "finally" | "case" | "defaultcase")) { break; }
+                if end_tags.iter().any(|end| end.eq_ignore_ascii_case(name)) && (self.is_closing_tag() || ["elseif", "else", "catch", "finally", "case", "defaultcase", "cfcatch"].iter().any(|tag| tag.eq_ignore_ascii_case(name))) { break; }
                 if self.is_closing_tag() { anyhow::bail!("Unexpected closing component tag: {name}"); }
             }
             if self.peek_kind().is_none() { break; }
@@ -521,28 +510,20 @@ impl<'a> TemplateParser<'a> {
             return Ok(Some(Statement::new(StatementKind::ForLoop { item, index, collection, body }, line)));
         }
 
-        anyhow::bail!("Unsupported <bx:loop> attributes: use from/to, array, list, collection or condition")
+        // `query`, `file` and the other forms have no lowering here, so the loop stays a component.
+        let attributes = attributes.into_iter().map(|(key, value)| (
+            Expression::new(ExpressionKind::Literal(Literal::String(vec![StringPart::Text(key)])), line), value,
+        )).collect();
+        Ok(Some(component_statement("loop", attributes, Some(body), line)?))
     }
 
     fn parse_return_tag(&mut self) -> Result<Option<Statement>> {
-        let mut expr_text = String::new();
-        loop {
-            match self.peek_kind() {
-                Some(TokenKind::ComponentClose) | Some(TokenKind::ComponentSelfClose) => {
-                    self.pos += 1; break;
-                }
-                _ => {
-                    if !expr_text.is_empty() { expr_text.push(' '); }
-                    expr_text.push_str(&self.advance_lexeme().unwrap_or_default());
-                }
-            }
-        }
-        let expr = if expr_text.trim().is_empty() {
-            None
-        } else if let Ok(stmts) = crate::parser::parse(&expr_text, None) {
-            stmts.into_iter().next().and_then(|s| if let StatementKind::Expression(e) = s.kind { Some(e) } else { None })
-        } else { None };
-        Ok(Some(Statement::new(StatementKind::Return(expr), self.peek_line())))
+        let line = self.peek_line();
+        let (text, _) = self.tag_text();
+        let expr = if text.is_empty() { None } else {
+            self.script(&format!("{text};"))?.into_iter().next().and_then(|s| if let StatementKind::Expression(e) = s.kind { Some(e) } else { None })
+        };
+        Ok(Some(Statement::new(StatementKind::Return(expr), line)))
     }
 
     fn parse_break_continue(&mut self, is_break: bool) -> Result<Option<Statement>> {
@@ -561,13 +542,22 @@ impl<'a> TemplateParser<'a> {
         let mut finally_branch = None;
         // Handle catch blocks
         loop {
+            // Whitespace between the catch tags is not output.
+            while self.peek_kind() == Some(TokenKind::ContentText) && self.peek_lexeme().is_some_and(|text| text.trim().is_empty()) {
+                self.pos += 1;
+            }
             if self.peek_kind() == Some(TokenKind::ComponentName) {
-                let name = self.peek_lexeme().unwrap_or("");
+                let name = self.peek_lexeme().unwrap_or("").to_ascii_lowercase();
                 if name == "catch" {
                     self.pos += 1;
-                    self.skip_to_close();
+                    let catch_line = self.peek_line();
+                    let (attributes, _) = self.parse_tag_attributes(catch_line)?;
+                    let types = attributes.iter().find(|(key, _)| key == "type").and_then(|(_, value)| literal_text(value))
+                        .filter(|text| !text.eq_ignore_ascii_case("any")).into_iter().collect();
                     let body = self.parse_template_body(&["catch", "finally", "try"])?;
-                    catches.push(CatchBlock { types: Vec::new(), exception_var: "e".to_string(), body });
+                    self.skip_closing("catch");
+                    let exception_var = if self.cfml { "cfcatch" } else { "e" }.to_string();
+                    catches.push(CatchBlock { types, exception_var, body });
                     continue;
                 }
                 if name == "finally" {
@@ -685,18 +675,83 @@ impl<'a> TemplateParser<'a> {
         Ok(Some(Statement::new(kind, line)))
     }
 
+    /// `<cffunction name="f" returntype="string" access="public" hint="...">` with `<cfargument>` tags and a body.
+    ///
+    /// `name`, `returntype` and `access` set the function. Any other attribute is an annotation, as in
+    /// `function f() hint="..."`. Each `<cfargument>` becomes a parameter.
     fn parse_function_tag(&mut self) -> Result<Option<Statement>> {
         let line = self.peek_line();
-        self.skip_to_close();
-        let body = self.parse_template_body(&["function"])?;
-        self.skip_closing("function");
+        let (attributes, self_closing) = self.parse_tag_attributes(line)?;
+        let mut body = if self_closing { Vec::new() } else {
+            let body = self.parse_template_body(&["function"])?;
+            self.skip_closing("function");
+            body
+        };
+        let mut params = Vec::new();
+        body.retain(|statement| match tag_argument(statement) {
+            Some(param) => { params.push(param); false }
+            None => true,
+        });
+        let mut modifiers = FunctionModifiers::default();
+        let mut name = String::new();
+        let mut return_type = None;
+        for (key, value) in attributes {
+            let text = literal_text(&value).unwrap_or_default();
+            match key.as_str() {
+                "name" => name = text,
+                "returntype" => return_type = Some(text),
+                "access" => modifiers.access = Some(text),
+                _ => modifiers.annotations.push((key, text)),
+            }
+        }
+        modifiers.return_type = return_type.clone();
         Ok(Some(Statement::new(StatementKind::FunctionDecl {
-            name: String::new(),
+            name,
             attributes: vec![],
-            modifiers: FunctionModifiers::default(),
-            return_type: None,
-            params: vec![],
+            modifiers,
+            return_type,
+            params,
             body: FunctionBody::Block(body),
+        }, line)))
+    }
+
+    /// `<cfcomponent extends="Base" accessors="true">` and `<cfinterface>` with `<cfproperty>` tags, functions and
+    /// statements in the body.
+    ///
+    /// `extends`, `implements` and `accessors` set the class and any other attribute is an annotation.
+    fn parse_class_tag(&mut self, interface: bool) -> Result<Option<Statement>> {
+        let line = self.peek_line();
+        let tag = if interface { "interface" } else { "component" };
+        let (attributes, self_closing) = self.parse_tag_attributes(line)?;
+        let body = if self_closing { Vec::new() } else {
+            let body = self.parse_template_body(&[tag])?;
+            self.skip_closing(tag);
+            body
+        };
+        let text = |key: &str| attributes.iter().find(|(name, _)| name == key).and_then(|(_, value)| literal_text(value));
+        if interface {
+            let extends = text("extends").map(|list| list.split(',').map(|name| name.trim().to_string()).collect()).unwrap_or_default();
+            return Ok(Some(Statement::new(StatementKind::InterfaceDecl { name: String::new(), extends, members: body }, line)));
+        }
+        let mut members = Vec::new();
+        for statement in body {
+            match tag_property(&statement) {
+                Some(property) => members.push(ClassMember::Property(property)),
+                None => members.push(ClassMember::Statement(statement)),
+            }
+        }
+        let extra = attributes.iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "extends" | "implements" | "accessors"))
+            .map(|(key, value)| Attribute { name: key.clone(), args: vec![Argument { name: None, value: value.clone() }] })
+            .collect();
+        Ok(Some(Statement::new(StatementKind::ClassDecl {
+            name: String::new(),
+            attributes: extra,
+            modifiers: ClassModifiers::default(),
+            extends: text("extends"),
+            accessors: text("accessors").is_none_or(|value| !value.eq_ignore_ascii_case("false")),
+            implements: text("implements").map(|list| list.split(',').map(|name| name.trim().to_string()).collect()).unwrap_or_default(),
+            members,
         }, line)))
     }
 
@@ -780,6 +835,41 @@ fn log_component(attributes: Vec<(Expression, Expression)>, body: Option<Vec<Sta
     Ok(Statement::new(StatementKind::Expression(call), line))
 }
 
+/// The parameter a `<cfargument>` tag declares, when `statement` is one.
+///
+/// `name`, `type`, `required` and `default` set the parameter. Other attributes, such as `hint`, are not kept.
+fn tag_argument(statement: &Statement) -> Option<FunctionParam> {
+    let StatementKind::Component { name, attributes, .. } = &statement.kind else { return None };
+    if !name.eq_ignore_ascii_case("argument") { return None; }
+    let attribute = |key: &str| attributes.iter()
+        .find(|(name, _)| literal_text(name).is_some_and(|name| name.eq_ignore_ascii_case(key)))
+        .map(|(_, value)| value.clone());
+    let text = |key: &str| attribute(key).and_then(|value| literal_text(&value));
+    Some(FunctionParam {
+        name: text("name").unwrap_or_default(),
+        type_name: text("type"),
+        required: text("required").is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "")),
+        default_value: attribute("default"),
+    })
+}
+
+/// The property a `<cfproperty>` tag declares, when `statement` is one.
+fn tag_property(statement: &Statement) -> Option<PropertyDeclaration> {
+    let StatementKind::Component { name, attributes, .. } = &statement.kind else { return None };
+    if !name.eq_ignore_ascii_case("property") { return None; }
+    let span = statement.span.unwrap_or(Span { start: 0, end: 0, line: statement.line, col: 1 });
+    let annotations: Vec<_> = attributes.iter().map(|(key, value)| PropertyAnnotation {
+        key: literal_text(key).unwrap_or_default(),
+        key_span: span,
+        value: Some(value.clone()),
+        span,
+    }).collect();
+    let name = annotations.iter()
+        .find(|annotation| annotation.key.eq_ignore_ascii_case("name"))
+        .and_then(|annotation| annotation.value.as_ref().and_then(literal_text))?;
+    Some(PropertyDeclaration { name, annotations, span })
+}
+
 /// The text of a plain string literal such as `"i"` in `index="i"`.
 fn literal_text(expression: &Expression) -> Option<String> {
     match &expression.kind {
@@ -841,5 +931,91 @@ mod tests {
     fn parse_if_elseif_else() {
         let ast = parse_template("<bx:if x GT 10>big<bx:elseif x GT 5>med<bx:else>small</bx:if>", None).unwrap();
         assert_eq!(ast.len(), 1);
+    }
+
+    fn cf(source: &str) -> Vec<Statement> {
+        parse_cf_template(source, None).unwrap_or_else(|error| panic!("{source}\n{error}"))
+    }
+
+    #[test]
+    fn a_cf_set_keeps_the_whole_expression() {
+        let ast = cf("<cfset x = { a: [ 1, 2 ], b: \"#y#\" } />");
+        let StatementKind::Expression(Expression { kind: ExpressionKind::Assignment { value, .. }, .. }) = &ast[0].kind else { panic!("{:?}", ast[0].kind) };
+        assert!(matches!(value.kind, ExpressionKind::Literal(Literal::Struct(_))));
+    }
+
+    #[test]
+    fn cf_tags_are_not_case_sensitive() {
+        let ast = cf("<cfIF x GT 5>big<cfELSEIF x GT 1>med<cfELSE>small</cfIF>");
+        assert!(matches!(&ast[0].kind, StatementKind::If { else_branch: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_cf_function_has_a_name_arguments_and_annotations() {
+        let ast = cf("<cffunction name=\"f\" access=\"private\" returntype=\"string\" hint=\"h\"><cfargument name=\"a\" type=\"numeric\" required=\"true\" default=\"1\"><cfargument name=\"b\"><cfreturn a></cffunction>");
+        let StatementKind::FunctionDecl { name, modifiers, return_type, params, body, .. } = &ast[0].kind else { panic!("{:?}", ast[0].kind) };
+        assert_eq!(name, "f");
+        assert_eq!(modifiers.access.as_deref(), Some("private"));
+        assert_eq!(modifiers.annotations, vec![("hint".to_string(), "h".to_string())]);
+        assert_eq!(return_type.as_deref(), Some("string"));
+        assert_eq!(params.len(), 2);
+        assert_eq!((params[0].name.as_str(), params[0].type_name.as_deref(), params[0].required), ("a", Some("numeric"), true));
+        assert!(params[0].default_value.is_some() && !params[1].required);
+        let FunctionBody::Block(body) = body else { panic!() };
+        assert!(matches!(body[0].kind, StatementKind::Return(Some(_))));
+    }
+
+    #[test]
+    fn a_cf_component_has_properties_and_functions() {
+        let ast = cf("<cfcomponent extends=\"a.B\" implements=\"I,J\" accessors=\"true\" hint=\"x\"><cfproperty name=\"p\" type=\"string\"><cffunction name=\"f\"></cffunction></cfcomponent>");
+        let StatementKind::ClassDecl { extends, implements, members, attributes, .. } = &ast[0].kind else { panic!("{:?}", ast[0].kind) };
+        assert_eq!(extends.as_deref(), Some("a.B"));
+        assert_eq!(implements, &vec!["I".to_string(), "J".to_string()]);
+        assert_eq!(attributes[0].name, "hint");
+        assert!(matches!(&members[0], ClassMember::Property(property) if property.name == "p"));
+        assert!(matches!(&members[1], ClassMember::Statement(Statement { kind: StatementKind::FunctionDecl { .. }, .. })));
+    }
+
+    #[test]
+    fn a_cf_catch_names_its_type_and_variable() {
+        let ast = cf("<cftry>a<cfcatch type=\"MyError\">b</cfcatch><cfcatch>c</cfcatch></cftry>");
+        let StatementKind::TryCatch { catches, .. } = &ast[0].kind else { panic!("{:?}", ast[0].kind) };
+        assert_eq!(catches.len(), 2);
+        assert_eq!(catches[0].types, vec!["MyError".to_string()]);
+        assert_eq!(catches[0].exception_var, "cfcatch");
+        assert!(catches[1].types.is_empty());
+    }
+
+    #[test]
+    fn a_cfscript_island_is_cfml_script() {
+        let ast = cf("<cfscript>assert( true, \"m\" );</cfscript>");
+        assert!(matches!(&ast[0].kind, StatementKind::Expression(_)));
+    }
+
+    #[test]
+    fn body_less_cf_tags_need_no_closing_tag() {
+        let ast = cf("<cfparam name=\"x\" default=\"1\"><cfset y = 2><cfdump var=\"#y#\">");
+        assert!(matches!(&ast[0].kind, StatementKind::Component { name, body: None, .. } if name == "param"));
+        assert_eq!(ast.len(), 3);
+    }
+
+    #[test]
+    fn a_quoted_greater_than_does_not_end_a_cf_tag() {
+        let ast = cf("<cfset buffer.append( \"<#a#>#b#</#a#>\" )>after");
+        assert_eq!(ast.len(), 2);
+        assert!(matches!(&ast[0].kind, StatementKind::Expression(_)));
+    }
+
+    #[test]
+    fn a_cf_loop_without_a_lowering_stays_a_component() {
+        let ast = cf("<cfloop query=\"q\" startrow=\"1\">a</cfloop>");
+        assert!(matches!(&ast[0].kind, StatementKind::Component { name, body: Some(_), .. } if name == "loop"));
+    }
+
+    #[test]
+    fn whitespace_between_catch_and_the_closing_try_is_ignored() {
+        let ast = cf("<cftry>\n<cfset a = 1>\n<cfcatch>\nx\n</cfcatch>\n</cftry>after");
+        assert_eq!(ast.len(), 2);
+        assert!(matches!(&ast[0].kind, StatementKind::TryCatch { catches, .. } if catches.len() == 1));
     }
 }
