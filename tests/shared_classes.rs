@@ -169,22 +169,59 @@ fn strip_source_keeps_classes_shared() {
     assert_eq!(out, EXPECTED);
 }
 
-/// A class that constructs itself during compilation reports a cycle, not a stack overflow.
+/// `--strip-source` leaves the documentation of a class out and keeps its annotations.
 ///
 /// # Arguments
 /// None.
 ///
 /// # Returns
-/// Nothing; asserts that compilation fails with a circular class reference naming the file.
+/// Nothing; asserts what `getMetadata()` reports from both kinds of bytecode.
 #[test]
-fn a_class_file_that_needs_itself_is_a_clear_error() {
+fn strip_source_leaves_documentation_out() {
     let dir = project(&[
-        ("lib/Loop.bx", r#"class { function again() { return new lib.Loop(); } }"#),
-        ("main.bxs", "println( new lib.Loop() );"),
+        ("Noted.bx", "/** NOTE-LITERAL-9d1b */\nclass singleton { /** About it. */ function go() { return 1; } }"),
+        ("main.bxs", r#"meta = getMetadata( new Noted() ); println( ( meta.documentation.hint ?: "none" ) & " " & meta.annotations.keyExists( "singleton" ) & " " & meta.functions[ 1 ].name );"#),
     ]);
-    let (ok, _, err) = matchbox(&dir, &["main.bxs"]);
-    assert!(!ok);
-    assert!(err.contains("Circular class reference") && err.contains("Loop.bx"), "{err}");
+    for (flags, stored, expected) in [
+        (&["--build", "main.bxs"][..], 1, "NOTE-LITERAL-9d1b true go\n"),
+        (&["--build", "--strip-source", "main.bxs"][..], 0, "none true go\n"),
+    ] {
+        let (ok, _, err) = matchbox(&dir, flags);
+        assert!(ok, "{err}");
+        assert_eq!(count(&fs::read(dir.join("main.bxb")).unwrap(), b"NOTE-LITERAL-9d1b"), stored);
+        let (ok, out, err) = matchbox(&dir, &["main.bxb"]);
+        assert!(ok, "{err}");
+        assert_eq!(out, expected);
+    }
+}
+
+/// Two classes that create each other are stored once each, and bytecode that holds them runs on its own.
+///
+/// # Arguments
+/// None.
+///
+/// # Returns
+/// Nothing; asserts one shared literal per class and that source and bytecode print the same.
+#[test]
+fn classes_that_create_each_other_are_compiled_once() {
+    let dir = project(&[
+        ("lib/Ping.bx", r#"class { function go( n ) { if ( n == 0 ) return "PING-LITERAL-51c2"; return new lib.Pong().go( n - 1 ); } }"#),
+        ("lib/Pong.bx", r#"class { function go( n ) { if ( n == 0 ) return "PONG-LITERAL-51c2"; return new lib.Ping().go( n - 1 ); } }"#),
+        ("main.bxs", "println( new lib.Ping().go( 5 ) ); println( new lib.Pong().go( 5 ) ); println( variables.keyArray().len() );"),
+    ]);
+    let expected = "PONG-LITERAL-51c2\nPING-LITERAL-51c2\n0\n";
+    let (ok, out, err) = matchbox(&dir, &["main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, expected);
+    let (ok, _, err) = matchbox(&dir, &["--build", "main.bxs"]);
+    assert!(ok, "{err}");
+    let bytes = fs::read(dir.join("main.bxb")).unwrap();
+    assert_eq!(count(&bytes, b"PING-LITERAL-51c2"), 1);
+    assert_eq!(count(&bytes, b"PONG-LITERAL-51c2"), 1);
+    fs::remove_dir_all(dir.join("lib")).unwrap();
+    let (ok, out, err) = matchbox(&dir, &["main.bxb"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, expected);
 }
 
 /// Caching is per compile: a new MatchBox process sees an edited class file.

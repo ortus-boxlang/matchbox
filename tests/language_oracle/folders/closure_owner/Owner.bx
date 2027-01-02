@@ -1,0 +1,13 @@
+class {
+	variables.who = "owner";
+	this.pub = "public";
+	function getWho() { return variables.who; }
+	function closure() { return () => variables.who & "/" & this.pub; }
+	function viaArguments() { return callArguments( () => variables.who & "/" & this.pub ); }
+	function callArguments( maker ) { return arguments.maker(); }
+	function viaStruct() { var s = { pub: "struct", maker: () => variables.who & "/" & this.pub }; return s.maker(); }
+	function viaVariables() { variables.maker = () => variables.who & "/" & this.pub; return variables.maker(); }
+	function viaThis() { this.maker = () => variables.who & "/" & this.pub; return this.maker(); }
+	function named() { var s = { maker: ( a, b ) => variables.who & a & b }; return s.maker( b = 2, a = 1 ); }
+	function nested() { var s = { maker: () => { var t = { deep: () => variables.who }; return t.deep(); } }; return s.maker(); }
+}

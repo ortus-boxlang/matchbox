@@ -1,0 +1,5 @@
+class {
+	variables.owner = "nobody";
+	function init( owner = "nobody" ) { variables.owner = arguments.owner; return this; }
+	function add( name ) { return new Element( variables.owner & ">" & arguments.name ); }
+}

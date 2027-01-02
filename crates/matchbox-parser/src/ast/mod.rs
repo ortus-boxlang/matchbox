@@ -221,7 +221,7 @@ impl Expression {
     }
 
     /// Returns a dotted identifier path, or `None` for a computed expression.
-    pub(crate) fn dotted_name(&self) -> Option<String> {
+    pub fn dotted_name(&self) -> Option<String> {
         match &self.kind {
             ExpressionKind::Identifier(name) => Some(name.clone()),
             ExpressionKind::MemberAccess { base, member } => Some(format!("{}.{member}", base.dotted_name()?)),

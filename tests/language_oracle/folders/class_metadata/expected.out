@@ -1,0 +1,23 @@
+== Class Sample output true
+documentation {author=Someone, hint=First sentence. Second|line of it.||Another paragraph., since=1.0|  more since}
+annotations {extends=Parent, hint=attr, singleton=}
+property {annotations={default=Hi, name=title, type=string}, defaultValue=Hi, documentation={}, name=title, nameAsKey=title, type=string}
+property {annotations={default=null, name=count, type=numeric}, defaultValue=null, documentation={}, name=count, nameAsKey=count, type=numeric}
+property {annotations={default=null, name=plain, type=any}, defaultValue=null, documentation={}, name=plain, nameAsKey=plain, type=any}
+property {annotations={default=null, inject=, name=a, type=any}, defaultValue=null, documentation={}, name=a, nameAsKey=a, type=any}
+property {annotations={default=null, flag=true, inject=id:x, name=b, number=5, required=true, type=any}, defaultValue=null, documentation={}, name=b, nameAsKey=b, type=any}
+property {annotations={default=null, name=c, type=any}, defaultValue=null, documentation={hint=One line.}, name=c, nameAsKey=c, type=any}
+method {access=public, annotations={}, closure=false, documentation={hint=Runs it., param=other Another one., return=The text., throws=Never}, lambda=false, name=run, nameAsKey=run, output=true, parameters=[{annotations={}, default=null, documentation={hint=The name|      goes on.}, name=name, nameAsKey=name, required=true, type=string}; {annotations={}, default=2, documentation={hint=How many, in {@code x}.}, name=count, nameAsKey=count, required=false, type=numeric}; {annotations={}, default=null, documentation={}, name=other, nameAsKey=other, required=false, type=Any}], returnType=String, static=false}
+method {access=public, annotations={}, closure=false, documentation={hint=Far.}, lambda=false, name=far, nameAsKey=far, output=true, parameters=[], returnType=Any, static=false}
+method {access=public, annotations={}, closure=false, documentation={hint=Mine}, lambda=false, name=same, nameAsKey=same, output=true, parameters=[], returnType=Any, static=false}
+method {access=public, annotations={}, closure=false, documentation={}, lambda=false, name=none, nameAsKey=none, output=true, parameters=[], returnType=Any, static=false}
+method {access=public, annotations={hint=from annotation}, closure=false, documentation={}, lambda=false, name=hinted, nameAsKey=hinted, output=true, parameters=[], returnType=Any, static=false}
+== Class Parent output true
+documentation {hint=Parent.}
+annotations {}
+property {annotations={default=1, name=base, type=any}, defaultValue=1, documentation={}, name=base, nameAsKey=base, type=any}
+no more parents: true
+getMetadata: title,count,plain,a,b,c
+== Class Marked output true
+documentation {hint=In a class file the first word is an annotation, never a name.}
+annotations {singleton=, threadSafe=}

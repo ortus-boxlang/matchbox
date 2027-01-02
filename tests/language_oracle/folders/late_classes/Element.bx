@@ -1,0 +1,7 @@
+class {
+	variables.name = "";
+	function init( name = "none" ) { variables.name = arguments.name; return this; }
+	function children() { return new Elements( owner = variables.name ); }
+	function again() { return new Element( variables.name & "!" ); }
+	function describe() { return "element " & variables.name; }
+}

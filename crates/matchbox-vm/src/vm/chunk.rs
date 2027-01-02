@@ -41,7 +41,7 @@ impl ConstantKey {
             Constant::CompiledFunction(f) => Some(ConstantKey::Function(f.name.clone())),
             Constant::Class(c) => Some(ConstantKey::Shared(c.addr())),
             Constant::Interface(i) => Some(ConstantKey::Shared(i.addr())),
-            Constant::MethodSignatures(_) => None,
+            Constant::MethodSignatures(_) | Constant::ClassMetadata(_) => None,
         }
     }
 }
@@ -507,7 +507,7 @@ pub enum IcEntry {
 }
 
 impl Chunk {
-    /// Recursively clears embedded source text from this chunk tree.
+    /// Recursively clears embedded source text from this chunk tree, the documentation of its classes included.
     ///
     /// `filename` and per-opcode `lines` are preserved so errors still report `file:line`, and classes
     /// that several chunks share stay shared.
@@ -532,6 +532,10 @@ fn strip_shared(chunk: &mut Chunk, done: &mut HashMap<usize, Constant>) {
         let key = match constant {
             Constant::CompiledFunction(f) => {
                 strip_shared(&mut f.chunk, done);
+                continue;
+            }
+            Constant::ClassMetadata(metadata) => {
+                metadata.strip_documentation();
                 continue;
             }
             Constant::Class(c) => c.addr(),

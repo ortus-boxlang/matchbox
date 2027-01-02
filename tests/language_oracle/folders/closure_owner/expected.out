@@ -1,0 +1,11 @@
+viaArguments: owner/public
+viaStruct: owner/public
+viaVariables: owner/public
+viaThis: owner/public
+named: owner12
+nested: owner
+in a struct: owner/public
+on another object: owner/public
+method on another object: B
+script closure in a struct: script
+script closure on an object: script

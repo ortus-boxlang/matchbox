@@ -85,7 +85,7 @@ VM Runtime Error: undefined is not a function
 (at todo.bxs line 42)
 ```
 
-For production deployments where binary size matters, use `--strip-source` to remove the embedded source text:
+For production deployments where binary size matters, use `--strip-source` to remove the embedded source text and the documentation blocks of the classes:
 
 ```bash
 matchbox --build --strip-source hello.bxs
@@ -97,7 +97,7 @@ This typically reduces `.bxb` size by 30–40%. Errors still report the exact `f
 
 Every class file a program uses is compiled once per build and stored once in the bytecode, however many `new`, `extends` or `implements` name it and however deeply classes use each other. A program of a few hundred classes compiles in seconds with a few hundred MB of memory, and its bytecode grows with the size of the source, not with how often classes are used.
 
-A class file that creates itself while it is being compiled (`new lib.Node()` inside `lib/Node.bx`) fails with `Circular class reference: ...`; create such an object at run time instead (for example through a factory that is not the class itself).
+Classes may need each other: a class that creates itself, two classes that create each other, and a parent that creates its child are each compiled once too.
 
 ### Bytecode Format Versions
 

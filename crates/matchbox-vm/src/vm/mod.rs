@@ -1599,6 +1599,10 @@ impl BxVM for VM {
         }
     }
 
+    fn instance_metadata(&mut self, value: BxValue) -> Option<BxValue> {
+        matches!(self.heap.get_opt(value.as_gc_id()?)?, GcObject::Instance(_)).then(|| self.build_bx_meta_struct(value).ok())?
+    }
+
     fn function_info(&self, value: BxValue) -> Option<crate::types::FunctionInfo> {
         let GcObject::CompiledFunction(function) = self.heap.get_opt(value.as_gc_id()?)? else { return None };
         let Some(crate::types::Constant::MethodSignatures(signatures)) = function.chunk.constants().last() else { return None };
@@ -2209,8 +2213,7 @@ impl BxVM for VM {
         }
     }
 
-    fn construct_box_class(&mut self, class_name: &str, args: Vec<BxValue>, names: Option<Vec<String>>) -> Result<BxValue, String> {
-        let class = self.resolve_class_reference(class_name).map_err(|error| error.to_string())?;
+    fn construct_box_class(&mut self, class: BxValue, args: Vec<BxValue>, names: Option<Vec<String>>) -> Result<BxValue, String> {
         if self.class_reference_target(class).is_some() {
             return self.call_method_value_named(class, "init", args, names.unwrap_or_default()).map_err(|error| error.to_string());
         }
@@ -2823,7 +2826,7 @@ impl VM {
         receiver: Option<BxValue>,
         names: Option<Vec<String>>,
     ) -> BxValue {
-        let receiver = receiver.or(function.captured_receiver);
+        let receiver = function.receiver_for(receiver);
         let future_id = self.heap.alloc(GcObject::Future(BxFuture {
             value: BxValue::new_null(),
             status: FutureStatus::Pending,
@@ -3795,6 +3798,7 @@ impl VM {
         let name = method_name.to_ascii_lowercase();
         if receiver.is_bool() {
             return match name.as_str() {
+                "tostring" => Some("tostring".to_string()),
                 "booleanformat" | "truefalseformat" => Some("booleanformat".to_string()),
                 "tojson" => Some("serializejson".to_string()),
                 _ => None,
@@ -3802,6 +3806,7 @@ impl VM {
         }
         if receiver.is_number() || receiver.is_int() {
             return match name.as_str() {
+                "tostring" => Some("tostring".to_string()),
                 "len" | "length" => Some("len".to_string()),
                 "abs" => Some("abs".to_string()),
                 "round" => Some("round".to_string()),
@@ -4812,7 +4817,7 @@ impl VM {
         _chunk: Rc<RefCell<crate::vm::chunk::Chunk>>,
         receiver: Option<BxValue>,
     ) -> BxValue {
-        let receiver = receiver.or(func.captured_receiver);
+        let receiver = func.receiver_for(receiver);
         let future_id = self.heap.alloc(GcObject::Future(BxFuture {
             value: BxValue::new_null(),
             status: FutureStatus::Pending,
@@ -10292,6 +10297,7 @@ impl VM {
                             let sub_chunk = function.chunk.execution_chunk();
                             let constant_count = sub_chunk.borrow().constants().len();
                             let stack_base = self.fibers[fiber_idx].stack.len() - function.arity as usize;
+                            let receiver = function.receiver_for(Some(receiver_val));
                             self.fibers[fiber_idx].frames.push(CallFrame {
                                 #[cfg(feature = "jit")]
                                 jit_loop_attempted: false,
@@ -10305,7 +10311,7 @@ impl VM {
                                 local_scope: None,
                                 local_names: scopes::SlotBindings::new(),
                                 stack_base,
-                                receiver: Some(receiver_val),
+                                receiver,
                                 handlers: Vec::new(),
                                 pending_completion: None,
                                 promoted_constants: vec![None; constant_count],
@@ -10550,7 +10556,7 @@ impl VM {
                             local_scope: None,
                             local_names: scopes::SlotBindings::new(),
                             stack_base,
-                            receiver: Some(receiver_val),
+                            receiver: func.receiver_for(Some(receiver_val)),
                             handlers: Vec::new(),
                             pending_completion: None,
                             promoted_constants: vec![None; constant_count],
@@ -10792,7 +10798,7 @@ impl VM {
                 let id = self.gc_alloc(GcObject::String(s))?;
                 Ok(BxValue::new_ptr(id))
             }
-            Constant::MethodSignatures(_) => Err(RuntimeError::InvalidConstant),
+            Constant::MethodSignatures(_) | Constant::ClassMetadata(_) => Err(RuntimeError::InvalidConstant),
             Constant::StringArray(arr) => {
                 let mut values = Vec::with_capacity(arr.len());
                 for s in arr {

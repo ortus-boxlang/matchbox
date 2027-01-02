@@ -1,0 +1,4 @@
+/**
+ * Parent.
+ */
+class { property name="base" default="1"; }

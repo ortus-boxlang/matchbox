@@ -1,0 +1,4 @@
+class extends="Base" {
+	function sibling() { return new Child(); }
+	function describe() { return "child of " & super.describe(); }
+}
