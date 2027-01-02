@@ -1,0 +1,10 @@
+// Classes that need each other, directly, through a third one, through a parent, or themselves.
+a = new Element( "a" );
+println( a.children().add( "b" ).describe() );
+println( a.again().describe() );
+println( new Elements().add( "first" ).describe() );
+println( new Helper().build().describe() );
+println( new Base().child().describe() );
+println( new Child().describe() );
+println( new Base().child().sibling().sibling().describe() );
+println( new Base().describe() );

@@ -85,7 +85,7 @@ VM Runtime Error: undefined is not a function
 (at todo.bxs line 42)
 ```
 
-For production deployments where binary size matters, use `--strip-source` to remove the embedded source text:
+For production deployments where binary size matters, use `--strip-source` to remove the embedded source text and the documentation blocks of the classes:
 
 ```bash
 matchbox --build --strip-source hello.bxs

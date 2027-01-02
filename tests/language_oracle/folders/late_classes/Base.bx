@@ -1,0 +1,6 @@
+class {
+	variables.kind = "unset";
+	function init() { variables.kind = "ready"; return this; }
+	function child() { return new Child(); }
+	function describe() { return "base " & variables.kind; }
+}

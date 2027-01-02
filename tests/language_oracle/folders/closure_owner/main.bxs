@@ -1,0 +1,15 @@
+// A closure keeps the object it was created in, whoever calls it. A method belongs to the object it is called on.
+where = "script";
+owner = new Owner();
+other = new Other();
+for ( name in [ "viaArguments", "viaStruct", "viaVariables", "viaThis", "named", "nested" ] ) println( name & ": " & invoke( owner, name ) );
+s = { run: owner.closure() };
+println( "in a struct: " & s.run() );
+other.moved = owner.closure();
+println( "on another object: " & other.moved() );
+other.method = owner.getWho;
+println( "method on another object: " & other.method() );
+s.script = () => variables.where;
+println( "script closure in a struct: " & s.script() );
+other.script = () => variables.where;
+println( "script closure on an object: " & other.script() );

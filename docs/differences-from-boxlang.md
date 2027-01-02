@@ -167,7 +167,7 @@ data.$bx.registerChangeListener( ( key, newValue, oldValue, target ) => newValue
 - A bare `x = 1` inside a class function is a local variable, as in BoxLang, so it does not fire the class listener. Use `variables.x = 1`.
 - A value with a listener is kept alive for the lifetime of the VM.
 - `$bx.$class` returns an object with `getName()`, `getSimpleName()` and `toString()` instead of a Java class.
-- `$bx.meta` of a class instance has the BoxLang field names (`name`, `fullname`, `simpleName`, `type`, `extends`, `implements`, `functions`, `properties`, `annotations`, `documentation`, `path`, ...). MatchBox does not keep property declarations, annotations, documentation or the source path, so `properties` is an empty array, `annotations` and `documentation` are empty structs, and `path` is an empty string. Function parameters report type `any`.
+- `$bx.meta` of a class instance, which `getMetadata( object )` returns too, has the BoxLang field names and values: `documentation` and `annotations` of the class, its `properties` and its `functions` with their parameters, and the parent class under `extends`. A program built with `--strip-source` has no documentation. Annotation values must be literals; any other expression reads as null. MatchBox does not keep the source path, so `path` is an empty string, and an `accessors` annotation is not listed.
 - Other `$bx` types (functions, queries, ranges, sets, dates) are not implemented yet.
 
 ## Scoping Differences

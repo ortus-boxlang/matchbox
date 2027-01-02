@@ -1,0 +1,1 @@
+class { function build() { return new Elements( "helper" ).add( "built" ); } }

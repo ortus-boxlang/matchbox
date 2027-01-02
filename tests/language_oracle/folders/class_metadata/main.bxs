@@ -1,0 +1,20 @@
+// $bx.meta and getMetadata() of a class: documentation, annotations, properties, methods and the parent class.
+function text( value ) {
+	if ( isNull( value ) ) return "null";
+	if ( isArray( value ) ) return "[" & value.map( ( one ) => text( one ) ).toList( "; " ) & "]";
+	if ( !isStruct( value ) ) return value.toString().replace( char( 10 ), "|", "all" );
+	return "{" & value.keyArray().sort( "textnocase" ).map( ( key ) => key & "=" & text( value[ key ] ) ).toList( ", " ) & "}";
+}
+function show( meta ) {
+	println( "== " & meta.type & " " & meta.simpleName & " output " & meta.output );
+	println( "documentation " & text( meta.documentation ) );
+	println( "annotations " & text( meta.annotations ) );
+	for ( var property in meta.properties ) println( "property " & text( property ) );
+	for ( var method in meta.functions ) println( "method " & text( method ) );
+}
+sample = new Sample();
+show( sample.$bx.meta );
+show( sample.$bx.meta.extends );
+println( "no more parents: " & sample.$bx.meta.extends.extends.isEmpty() );
+println( "getMetadata: " & getMetadata( sample ).properties.map( ( one ) => one.name ).toList() );
+show( getMetadata( new Marked() ) );

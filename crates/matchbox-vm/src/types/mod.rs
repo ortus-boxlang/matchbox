@@ -1,4 +1,5 @@
 pub mod box_string;
+pub mod class_metadata;
 pub mod shared;
 pub mod value;
 
@@ -248,6 +249,8 @@ pub trait BxVM {
     /// What a user defined function, closure or lambda declares: its name, access, parameters and annotations.
     /// `None` for any other value, and for a built-in function.
     fn function_info(&self, _value: BxValue) -> Option<FunctionInfo> { None }
+    /// The metadata struct of a class instance, the same as its `$bx.meta`; `None` for any other value.
+    fn instance_metadata(&mut self, _value: BxValue) -> Option<BxValue> { None }
     fn struct_new_with_options(&mut self, _options: &[String]) -> usize {
         self.struct_new()
     }
@@ -367,7 +370,7 @@ pub trait BxVM {
     /// Sets a variable in the `variables` scope of an object, the way BoxLang injects `scheduler` into a scheduler class.
     fn set_instance_variable_value(&mut self, _receiver: BxValue, _name: &str, _value: BxValue) -> Result<(), String> { Err("Instance variables unavailable".into()) }
     fn construct_native_class(&mut self, class_name: &str, args: &[BxValue]) -> Result<BxValue, String>;
-    fn construct_box_class(&mut self, _class_name: &str, _args: Vec<BxValue>, _names: Option<Vec<String>>) -> Result<BxValue, String> {
+    fn construct_box_class(&mut self, _class: BxValue, _args: Vec<BxValue>, _names: Option<Vec<String>>) -> Result<BxValue, String> {
         Err("BoxLang class construction unavailable".into())
     }
     fn instance_class_name(&self, receiver: BxValue) -> Result<String, String>;
@@ -842,6 +845,8 @@ pub enum Constant {
     StringArray(Vec<String>),
     /// Non-executable metadata in the constructor constant pool (not a method table).
     MethodSignatures(Vec<MethodSignature>),
+    /// What the class declares about itself, in the constructor constant pool, for `getMetadata()`.
+    ClassMetadata(Box<class_metadata::ClassMetadata>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -937,9 +942,18 @@ pub struct BxCompiledFunction {
     pub chunk: crate::vm::chunk::Chunk,
 }
 
-/// Starts a class reference that names the file a class was compiled from, `bxfile:<path>`. The compiler
-/// writes one where a class creates itself, or classes create each other.
-pub const CLASS_FILE_PREFIX: &str = "bxfile:";
+impl BxCompiledFunction {
+    /// The object that `this` and `variables` belong to when `caller` is the value the function is called on.
+    ///
+    /// A closure always keeps the object it was created in (`None` for one created in a script), whoever calls
+    /// it. Any other function belongs to its caller, or to the object it is bound to when it has no caller.
+    pub fn receiver_for(&self, caller: Option<BxValue>) -> Option<BxValue> {
+        match self.kind {
+            FunctionKind::Closure => self.captured_receiver,
+            _ => caller.or(self.captured_receiver),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BxClass {
@@ -960,6 +974,13 @@ impl BxClass {
         self.constructor.chunk.constants().iter().rev().find_map(|c| match c {
             Constant::MethodSignatures(methods) => Some(methods.as_slice()), _ => None,
         }).unwrap_or(&[])
+    }
+
+    /// What the source of the class declares, or `None` for a class that was not compiled from a source class.
+    pub fn metadata(&self) -> Option<&class_metadata::ClassMetadata> {
+        self.constructor.chunk.constants().iter().rev().find_map(|constant| match constant {
+            Constant::ClassMetadata(metadata) => Some(&**metadata), _ => None,
+        })
     }
 
     /// Names the compiled constructor; this identity does not change when a module maps the class.
