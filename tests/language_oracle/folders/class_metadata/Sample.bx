@@ -1,0 +1,38 @@
+/**
+ * First sentence. Second
+ * line of it.
+ *
+ * Another paragraph.
+ * @author Someone
+ * @since 1.0
+ *   more since
+ */
+class extends="Parent" singleton hint="attr" {
+	property string title default="Hi";
+	property numeric count;
+	property plain;
+	/* plain */
+	property name="a" inject;
+	// line
+	property name="b" inject="id:x" required="true" number=5 flag=true;
+	/** One line. */
+	property name="c";
+	/**
+	 * Runs it.
+	 *
+	 * @name The name
+	 *       goes on.
+	 * @count How many, in {@code x}.
+	 * @param other Another one.
+	 * @return The text.
+	 * @throws Never
+	 */
+	public string function run( required string name, numeric count = 2, other ) { return ""; }
+	/** Far. */
+
+	// between
+	function far() {}
+	/** Mine */ function same() {}
+	function none() {}
+	function hinted() hint="from annotation" {}
+}

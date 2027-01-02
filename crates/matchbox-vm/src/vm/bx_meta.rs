@@ -2,11 +2,14 @@
 //!
 //! BoxLang exposes `meta`, `$class`, `getTarget()`, `registerChangeListener( [key], listener )` and
 //! `removeChangeListener( key )` on structs, arrays, classes and scopes. MatchBox mirrors that surface so
-//! the same script runs on both runtimes. Where MatchBox does not keep the data BoxLang does (class
-//! properties, annotations, documentation, source paths) the field is present with an empty value.
+//! the same script runs on both runtimes. What a class declares comes from its
+//! [`ClassMetadata`](crate::types::class_metadata::ClassMetadata); the source path, which MatchBox does not keep,
+//! is present with an empty value.
 use super::{VM, gc::GcObject};
-use crate::types::{BxNativeObject, BxVM, BxValue, Tracer};
+use crate::types::class_metadata::Annotations;
+use crate::types::{BxClass, BxNativeObject, BxVM, BxValue, Constant, FunctionInfo, FunctionKind, Tracer};
 use std::ffi::c_void;
+use std::rc::Rc;
 
 pub(super) const BX_META_KIND: &str = "matchbox.bx_meta";
 
@@ -165,7 +168,11 @@ impl VM {
                 self.struct_set(meta, "ordered", BxValue::new_bool(ordered));
                 Ok(BxValue::new_ptr(meta))
             }
-            Some(GcObject::Instance(_)) => self.build_class_meta(id),
+            Some(GcObject::Instance(instance)) => {
+                let class = Rc::clone(&instance.class);
+                let class = class.borrow();
+                Ok(self.build_class_meta(&class))
+            }
             _ => {
                 // Arrays and anything else: BoxLang's generic metadata, just the class.
                 let meta = self.struct_new();
@@ -187,105 +194,114 @@ impl VM {
         }
     }
 
-    /// Class metadata with BoxLang's field names. Properties, annotations, documentation and the source
-    /// path are not retained by MatchBox, so they are empty.
-    fn build_class_meta(&mut self, id: usize) -> Result<BxValue, String> {
-        let (name, extends, implements, methods) = {
-            let Some(GcObject::Instance(inst)) = self.heap.get_opt(id) else {
-                return Err("$bx.meta needs a class instance".to_string());
-            };
-            let class = inst.class.borrow();
-            (
-                class.name.clone(),
-                class.extends.clone(),
-                class.implements.clone(),
-                class
-                    .methods
-                    .iter()
-                    .map(|(method, function)| {
-                        (
-                            method.clone(),
-                            function.params.clone(),
-                            function.min_arity as usize,
-                            function.modifiers.access.clone(),
-                            function.modifiers.is_static,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let simple = name.rsplit('.').next().unwrap_or(&name).to_string();
-
-        let functions = self.array_new();
-        for (method, params, required, access, is_static) in methods {
-            let function = self.struct_new();
-            let parameters = self.array_new();
-            for (position, param) in params.iter().enumerate() {
-                let parameter = self.struct_new();
-                let param_name = BxValue::new_ptr(self.string_new(param.clone()));
-                self.struct_set(parameter, "name", param_name);
-                self.struct_set(parameter, "required", BxValue::new_bool(position < required));
-                let any = BxValue::new_ptr(self.string_new("any".to_string()));
-                self.struct_set(parameter, "type", any);
-                let annotations = BxValue::new_ptr(self.struct_new());
-                self.struct_set(parameter, "annotations", annotations);
-                let documentation = BxValue::new_ptr(self.struct_new());
-                self.struct_set(parameter, "documentation", documentation);
-                self.array_push(parameters, BxValue::new_ptr(parameter));
-            }
-            let method_name = BxValue::new_ptr(self.string_new(method));
-            self.struct_set(function, "name", method_name);
-            let return_type = BxValue::new_ptr(self.string_new("any".to_string()));
-            self.struct_set(function, "returnType", return_type);
-            let access = BxValue::new_ptr(self.string_new(access.unwrap_or_else(|| "public".to_string()).to_lowercase()));
-            self.struct_set(function, "access", access);
-            self.struct_set(function, "parameters", BxValue::new_ptr(parameters));
-            let annotations = BxValue::new_ptr(self.struct_new());
-            self.struct_set(function, "annotations", annotations);
-            let documentation = BxValue::new_ptr(self.struct_new());
-            self.struct_set(function, "documentation", documentation);
-            self.struct_set(function, "closure", BxValue::new_bool(false));
-            self.struct_set(function, "lambda", BxValue::new_bool(false));
-            self.struct_set(function, "static", BxValue::new_bool(is_static));
-            self.array_push(functions, BxValue::new_ptr(function));
-        }
-
-        let implements_struct = self.struct_new();
-        for interface in implements {
-            let interface_meta = BxValue::new_ptr(self.struct_new());
-            self.struct_set(implements_struct, &interface, interface_meta);
-        }
-        let extends_struct = self.struct_new();
-        if let Some(parent) = extends {
-            let parent_name = BxValue::new_ptr(self.string_new(parent));
-            self.struct_set(extends_struct, "name", parent_name);
-        }
-
+    /// Class metadata with BoxLang's field names, the parents' included under `extends`. MatchBox does not keep
+    /// the source path, so `path` is empty, and it has no inner classes.
+    fn build_class_meta(&mut self, class: &BxClass) -> BxValue {
         let meta = self.struct_new();
-        let name_value = BxValue::new_ptr(self.string_new(name.clone()));
-        self.struct_set(meta, "name", name_value);
-        let simple_value = BxValue::new_ptr(self.string_new(simple));
-        self.struct_set(meta, "simpleName", simple_value);
-        let full_value = BxValue::new_ptr(self.string_new(name));
-        self.struct_set(meta, "fullname", full_value);
-        let type_value = BxValue::new_ptr(self.string_new("Class".to_string()));
-        self.struct_set(meta, "type", type_value);
-        self.struct_set(meta, "output", BxValue::new_bool(false));
-        let documentation = BxValue::new_ptr(self.struct_new());
+        let declared = class.metadata().cloned().unwrap_or_default();
+        let simple = class.name.rsplit('.').next().unwrap_or(&class.name);
+        for (key, value) in [
+            ("name", class.name.as_str()), ("nameAsKey", class.name.as_str()), ("simpleName", simple),
+            ("fullname", class.name.as_str()), ("type", "Class"), ("path", ""), ("enclosingClass", ""),
+        ] {
+            let value = BxValue::new_ptr(self.string_new(value.to_string()));
+            self.struct_set(meta, key, value);
+        }
+        let silent = declared.annotations.iter().any(|(name, value)| name.eq_ignore_ascii_case("output") && match value {
+            Constant::Boolean(flag) => !flag,
+            Constant::String(text) => text.to_string().eq_ignore_ascii_case("false"),
+            _ => false,
+        });
+        self.struct_set(meta, "output", BxValue::new_bool(!silent));
+        let documentation = crate::bifs::documentation_struct(self, &declared.documentation);
         self.struct_set(meta, "documentation", documentation);
-        let annotations = BxValue::new_ptr(self.struct_new());
+        let annotations = self.annotations_struct(&declared.annotations);
         self.struct_set(meta, "annotations", annotations);
-        self.struct_set(meta, "extends", BxValue::new_ptr(extends_struct));
-        self.struct_set(meta, "implements", BxValue::new_ptr(implements_struct));
-        self.struct_set(meta, "functions", BxValue::new_ptr(functions));
-        let properties = self.array_new();
-        self.struct_set(meta, "properties", BxValue::new_ptr(properties));
-        let path = BxValue::new_ptr(self.string_new(String::new()));
-        self.struct_set(meta, "path", path);
-        let enclosing = BxValue::new_ptr(self.string_new(String::new()));
-        self.struct_set(meta, "enclosingClass", enclosing);
         let inner = BxValue::new_ptr(self.struct_new());
         self.struct_set(meta, "innerClasses", inner);
-        Ok(BxValue::new_ptr(meta))
+
+        let implements = self.struct_new();
+        for interface in &class.implements {
+            let interface_meta = BxValue::new_ptr(self.struct_new());
+            self.struct_set(implements, interface, interface_meta);
+        }
+        self.struct_set(meta, "implements", BxValue::new_ptr(implements));
+        let extends = self.parent_class_meta(class);
+        self.struct_set(meta, "extends", extends);
+
+        let functions = self.array_new();
+        for method in &declared.methods {
+            let Some(signature) = class.method_signatures().iter().find(|signature| signature.name.eq_ignore_ascii_case(&method.name)) else {
+                continue;
+            };
+            let modifiers = class.methods.iter().find(|(name, _)| name.eq_ignore_ascii_case(&method.name)).map(|(_, function)| &function.modifiers);
+            let info = FunctionInfo {
+                name: method.name.clone(),
+                kind: FunctionKind::Udf,
+                access: modifiers.and_then(|modifiers| modifiers.access.clone()),
+                is_static: modifiers.is_some_and(|modifiers| modifiers.is_static),
+                signature: signature.clone(),
+            };
+            let function = crate::bifs::function_metadata(self, info, Some(method));
+            self.array_push(functions, function);
+        }
+        self.struct_set(meta, "functions", BxValue::new_ptr(functions));
+
+        let properties = self.array_new();
+        for property in &declared.properties {
+            let entry = self.struct_new();
+            for key in ["name", "nameAsKey"] {
+                let name = BxValue::new_ptr(self.string_new(property.name.clone()));
+                self.struct_set(entry, key, name);
+            }
+            for (key, annotation) in [("type", "type"), ("defaultValue", "default")] {
+                let value = property.annotation(annotation).map_or(BxValue::new_null(), |value| self.annotation_value(value));
+                self.struct_set(entry, key, value);
+            }
+            let documentation = crate::bifs::documentation_struct(self, &property.documentation);
+            self.struct_set(entry, "documentation", documentation);
+            let annotations = self.annotations_struct(&property.annotations);
+            self.struct_set(entry, "annotations", annotations);
+            self.array_push(properties, BxValue::new_ptr(entry));
+        }
+        self.struct_set(meta, "properties", BxValue::new_ptr(properties));
+        BxValue::new_ptr(meta)
+    }
+
+    /// The metadata of the class that `class` extends: an empty struct without a parent, and only the parent's
+    /// name when that class is not loaded.
+    fn parent_class_meta(&mut self, class: &BxClass) -> BxValue {
+        let empty = self.struct_new();
+        let Some(name) = &class.extends else { return BxValue::new_ptr(empty) };
+        let parent = self.get_global(name).and_then(|value| value.as_gc_id()).and_then(|id| match self.heap.get_opt(id) {
+            Some(GcObject::Class(parent)) => Some(Rc::clone(parent)),
+            _ => None,
+        });
+        if let Some(parent) = parent {
+            return self.build_class_meta(&parent.borrow());
+        }
+        let name = BxValue::new_ptr(self.string_new(name.clone()));
+        self.struct_set(empty, "name", name);
+        BxValue::new_ptr(empty)
+    }
+
+    /// Annotations as a struct of name to value.
+    fn annotations_struct(&mut self, annotations: &Annotations) -> BxValue {
+        let result = self.struct_new();
+        for (name, value) in annotations {
+            let value = self.annotation_value(value);
+            self.struct_set(result, name, value);
+        }
+        BxValue::new_ptr(result)
+    }
+
+    /// A literal annotation value as a BoxLang value; null for anything that is not a literal.
+    fn annotation_value(&mut self, value: &Constant) -> BxValue {
+        match value {
+            Constant::String(text) => BxValue::new_ptr(self.string_new(text.to_string())),
+            Constant::Number(number) => BxValue::new_whole(*number),
+            Constant::Boolean(flag) => BxValue::new_bool(*flag),
+            _ => BxValue::new_null(),
+        }
     }
 }

@@ -1,0 +1,1 @@
+class { variables.who = "B"; this.pub = "pubB"; }

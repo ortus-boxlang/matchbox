@@ -1,0 +1,2 @@
+/** In a class file the first word is an annotation, never a name. */
+class singleton threadSafe {}

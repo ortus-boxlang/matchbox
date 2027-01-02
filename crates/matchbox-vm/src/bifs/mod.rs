@@ -22,6 +22,7 @@ macro_rules! params {
 mod application;
 mod ast_visit;
 pub mod session;
+use crate::types::class_metadata::{Documentation, MethodMetadata};
 use crate::types::{NativeBif, BxNativeObject, BxVM, BxValue, Tracer};
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
@@ -2591,7 +2592,10 @@ fn get_metadata_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
         return Err("getMetadata() expects exactly 1 argument".to_string());
     }
     if let Some(info) = vm.function_info(args[0]) {
-        return Ok(function_metadata(vm, info));
+        return Ok(function_metadata(vm, info, None));
+    }
+    if let Some(metadata) = vm.instance_metadata(args[0]) {
+        return Ok(metadata);
     }
     let metadata = vm.struct_new();
     let class_name = if vm.is_array_value(args[0]) {
@@ -2614,7 +2618,9 @@ fn get_metadata_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
 
 /// The struct `getMetadata()` returns for a function: `access`, `annotations`, `closure`, `documentation`, `lambda`,
 /// `name`, `nameAsKey`, `output`, `parameters`, `returnType` and `static`, as BoxLang reports them.
-fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionInfo) -> BxValue {
+///
+/// `source` is what the source says about a method of a class; without it the documentation is empty.
+pub(crate) fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionInfo, source: Option<&MethodMetadata>) -> BxValue {
     let text = |vm: &mut dyn BxVM, value: &str| BxValue::new_ptr(vm.string_new(value.to_string()));
     let annotations = |vm: &mut dyn BxVM, declared: &[(String, String)]| {
         let annotations = vm.struct_new();
@@ -2635,7 +2641,7 @@ fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionInfo) -> BxV
     let declared = annotations(vm, &signature.annotations);
     vm.struct_set(metadata, "annotations", declared);
     vm.struct_set(metadata, "closure", BxValue::new_bool(info.kind == crate::types::FunctionKind::Closure));
-    let documentation = BxValue::new_ptr(vm.struct_new());
+    let documentation = documentation_struct(vm, source.map_or(&[], |source| &source.documentation));
     vm.struct_set(metadata, "documentation", documentation);
     vm.struct_set(metadata, "lambda", BxValue::new_bool(info.kind == crate::types::FunctionKind::Lambda));
     let name = text(vm, &info.name);
@@ -2662,7 +2668,9 @@ fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionInfo) -> BxV
             None => BxValue::new_null(),
         };
         vm.struct_set(parameter, "default", default);
-        let documentation = BxValue::new_ptr(vm.struct_new());
+        let hint = source.and_then(|source| source.parameters.iter().find(|(described, _)| described.eq_ignore_ascii_case(name)));
+        let hint: Documentation = hint.map(|(_, hint)| ("hint".to_string(), hint.clone())).into_iter().collect();
+        let documentation = documentation_struct(vm, &hint);
         vm.struct_set(parameter, "documentation", documentation);
         let parameter_name = text(vm, name);
         vm.struct_set(parameter, "name", parameter_name);
@@ -2689,6 +2697,16 @@ fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionInfo) -> BxV
     vm.struct_set(metadata, "returnType", return_type);
     vm.struct_set(metadata, "static", BxValue::new_bool(info.is_static));
     BxValue::new_ptr(metadata)
+}
+
+/// A documentation block as the struct BoxLang gives: `hint` and one key per tag.
+pub(crate) fn documentation_struct(vm: &mut dyn BxVM, documentation: &[(String, String)]) -> BxValue {
+    let result = vm.struct_new();
+    for (name, text) in documentation {
+        let text = BxValue::new_ptr(vm.string_new(text.clone()));
+        vm.struct_set(result, name, text);
+    }
+    BxValue::new_ptr(result)
 }
 
 fn write_output_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
@@ -4578,17 +4596,22 @@ fn resolve_class(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String>
 
 /// Constructs a class by its runtime name. The compiler supplies parallel value/name arrays.
 fn construct_box_class(vm: &mut dyn BxVM, values: &[BxValue]) -> Result<BxValue, String> {
-    if values.len() != 3 || !vm.is_string_value(values[0]) || !vm.is_array_value(values[1]) || !vm.is_array_value(values[2]) {
-        return Err("Class construction requires a name, arguments and argument names".into());
+    if values.len() != 3 || !vm.is_array_value(values[1]) || !vm.is_array_value(values[2]) {
+        return Err("Class construction requires a class or its name, arguments and argument names".into());
     }
-    let class = vm.to_string(values[0]);
+    let class = if vm.is_string_value(values[0]) {
+        let name = vm.to_string(values[0]);
+        vm.resolve_class_reference(&name)?
+    } else {
+        values[0]
+    };
     let args_id = values[1].as_gc_id().unwrap();
     let names_id = values[2].as_gc_id().unwrap();
     if vm.array_len(args_id) != vm.array_len(names_id) { return Err("Class argument names must match arguments".into()); }
     let args = (0..vm.array_len(args_id)).map(|index| vm.array_get(args_id, index)).collect();
     let names: Vec<_> = (0..vm.array_len(names_id)).map(|index| vm.to_string(vm.array_get(names_id, index))).collect();
     let named = names.iter().any(|name| !name.is_empty());
-    vm.construct_box_class(&class, args, named.then_some(names))
+    vm.construct_box_class(class, args, named.then_some(names))
 }
 
 fn create_object(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
