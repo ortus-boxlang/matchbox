@@ -53,6 +53,7 @@ pub fn register_set_bifs(bifs: &mut super::BifMap) {
     bifs.insert("boxsetcontainsall".to_string(), NativeBif { func: box_set_contains_all, params: params!["set", "values"] });
     bifs.insert("arraycontains".to_string(), NativeBif { func: array_contains, params: params!["array", "value", "substringmatch" = Bool(false)] });
     bifs.insert("arraycontainsnocase".to_string(), NativeBif { func: array_contains_nocase, params: params!["array", "value", "substringmatch" = Bool(false)] });
+    bifs.insert("__bxequalswithcase".to_string(), NativeBif { func: equals_with_case, params: params!["left", "right"] });
     bifs.insert("boxsetisempty".to_string(), NativeBif { func: box_set_is_empty, params: params!["set"] });
     bifs.insert("boxsetequals".to_string(), NativeBif { func: box_set_equals, params: params!["set", "otherset"] });
     bifs.insert("boxsetissubsetof".to_string(), NativeBif { func: box_set_is_subset_of, params: params!["set", "otherset"] });
@@ -119,7 +120,7 @@ fn array_contains(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String
     }
     // Plain arrays compare case-sensitively, like BoxLang's arrayContains.
     Ok(BxValue::new_bool(
-        (0..vm.array_len(array_id)).any(|index| values_equal(vm, vm.array_get(array_id, index), args[1])),
+        (0..vm.array_len(array_id)).any(|index| vm.values_equal(vm.array_get(array_id, index), args[1], true)),
     ))
 }
 
@@ -128,10 +129,22 @@ fn array_contains_nocase(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue,
         return Err("arrayContainsNoCase() expects 2 arguments".to_string());
     }
     let array_id = get_set_id(args, 0, "arrayContainsNoCase")?;
-    let value = vm.to_string(args[1]).to_ascii_lowercase();
-    Ok(BxValue::new_bool((0..vm.array_len(array_id)).any(|index| {
-        vm.to_string(vm.array_get(array_id, index)).to_ascii_lowercase() == value
-    })))
+    Ok(BxValue::new_bool(
+        (0..vm.array_len(array_id)).any(|index| vm.values_equal(vm.array_get(array_id, index), args[1], false)),
+    ))
+}
+
+/// `__bxequalswithcase( left, right )`: the equality the prelude's case-sensitive searches use, see
+/// [`BxVM::values_equal`].
+///
+/// # Errors
+///
+/// Fails when it is not given two arguments.
+fn equals_with_case(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+    let [left, right] = args else {
+        return Err("__bxequalswithcase() expects 2 arguments".to_string());
+    };
+    Ok(BxValue::new_bool(vm.values_equal(*left, *right, true)))
 }
 
 fn set_add_unique(vm: &mut dyn BxVM, set_id: usize, value: BxValue) {

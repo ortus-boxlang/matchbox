@@ -1484,6 +1484,13 @@ impl BxVM for VM {
         VM::compare_values(self, a, b)
     }
 
+    fn values_equal(&self, a: BxValue, b: BxValue, case_sensitive: bool) -> bool {
+        if case_sensitive && self.is_string_value(a) && self.is_string_value(b) {
+            return crate::comparison::text_equals(&self.to_string(a), &self.to_string(b), true);
+        }
+        self.is_equal(a, b)
+    }
+
     fn array_set(&mut self, id: usize, idx: usize, val: BxValue) -> Result<(), String> {
         let val = if self.array_observed(id) {
             let old = self.array_get(id, idx);
@@ -3149,8 +3156,8 @@ impl VM {
             }
         }
 
-        if a.is_bool() && b.is_bool() {
-            return a.as_bool().cmp(&b.as_bool());
+        if let (Some(left), Some(right)) = (self.boolean_value(a), self.boolean_value(b)) {
+            return left.cmp(&right);
         }
 
         if let (Some(a_dt), Some(b_dt)) = (self.datetime_value(a), self.datetime_value(b)) {
@@ -3162,6 +3169,20 @@ impl VM {
             .cmp(&self.to_string_internal(b).to_lowercase())
     }
 
+    /// The boolean `value` stands for when compared: a boolean, or text that is a
+    /// [`boolean_word`](crate::comparison::boolean_word). `None` for anything else, numbers included.
+    fn boolean_value(&self, value: BxValue) -> Option<bool> {
+        if value.is_bool() {
+            return Some(value.as_bool());
+        }
+        match self.heap.get(value.as_gc_id()?) {
+            GcObject::String(text) => crate::comparison::boolean_word(&text.to_string()),
+            _ => None,
+        }
+    }
+
+    /// `==`: equal as numbers, then as booleans, then as text without case. Arrays and structs are
+    /// equal when their elements are the same under [`Self::is_element_equal`], as in BoxLang.
     fn is_equal(&self, a: BxValue, b: BxValue) -> bool {
         if a.is_null() || b.is_null() {
             return a.is_null() && b.is_null();
@@ -3171,6 +3192,10 @@ impl VM {
             return crate::number::near(na, nb);
         }
 
+        if let (Some(left), Some(right)) = (self.boolean_value(a), self.boolean_value(b)) {
+            return left == right;
+        }
+
         if let (Some(id_a), Some(id_b)) = (a.as_gc_id(), b.as_gc_id()) {
             match (self.heap.get(id_a), self.heap.get(id_b)) {
                 (GcObject::String(s1), GcObject::String(s2)) => {
@@ -3178,32 +3203,14 @@ impl VM {
                 }
                 (GcObject::DateTime(a), GcObject::DateTime(b)) => return a == b,
                 (GcObject::Bytes(a), GcObject::Bytes(b)) => return a == b,
-                (GcObject::Array(a), GcObject::Array(b)) => {
-                    return a.len() == b.len()
-                        && a.iter().zip(b).all(|(left, right)| self.is_equal(*left, *right));
-                }
-                (GcObject::Struct(_), GcObject::Struct(_)) => {
-                    let keys_a = self.struct_key_array(id_a);
-                    let keys_b = self.struct_key_array(id_b);
-                    if keys_a.len() != keys_b.len() {
-                        return false;
-                    }
-                    return keys_a.iter().all(|key| {
-                        self.struct_key_exists(id_b, key)
-                            && self.is_equal(
-                                self.struct_get(id_a, key),
-                                self.struct_get(id_b, key),
-                            )
-                    });
+                (GcObject::Array(_), GcObject::Array(_)) | (GcObject::Struct(_), GcObject::Struct(_)) => {
+                    return self.is_element_equal(a, b);
                 }
                 _ => {}
             }
         }
 
-        if a == b {
-            return true;
-        }
-        false
+        a == b
     }
 
     /// `===`: values of the same kind that are equal. Strings ignore case, an
@@ -3233,7 +3240,7 @@ impl VM {
         a == b
     }
 
-    /// Equality of two elements of arrays or structs under `===`. BoxLang
+    /// Equality of two elements of arrays or structs under `==` and `===`. BoxLang
     /// compares them as Java does: strings with case, a number never equal to
     /// a string, struct keys without case or order.
     fn is_element_equal(&self, a: BxValue, b: BxValue) -> bool {

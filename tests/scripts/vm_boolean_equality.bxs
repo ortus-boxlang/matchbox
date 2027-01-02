@@ -1,0 +1,70 @@
+// A boolean and the words true, false, yes and no compare as booleans, as in BoxLang
+function check( actual, expected, label ) {
+	if ( actual != expected || ( "" & actual ) != ( "" & expected ) ) { throw label & ": expected [" & expected & "], got [" & actual & "]"; }
+}
+
+// == / != / eq / neq, with the words in any case and with surrounding space
+for ( word in [ "true", "TRUE", "yes", "Yes", " true " ] ) {
+	check( true == word, true, "true == " & word );
+	check( word == true, true, word & " == true" );
+	check( true != word, false, "true != " & word );
+	check( true eq word, true, "true eq " & word );
+	check( false == word, false, "false == " & word );
+}
+for ( word in [ "false", "False", "no" ] ) {
+	check( false == word, true, "false == " & word );
+	check( false neq word, false, "false neq " & word );
+	check( true == word, false, "true == " & word );
+}
+check( "yes" == "true", true, "two boolean words" );
+check( false == "false", true, "literals" );
+
+// Numbers and other words are not booleans
+for ( other in [ "on", "off", "y", "0", "1", "", "abc", 0, 1 ] ) {
+	check( true == other, false, "true == " & other );
+	check( false == other, false, "false == " & other );
+}
+
+// === keeps types apart
+check( true === "true", false, "true === 'true'" );
+check( "yes" === "true", false, "'yes' === 'true'" );
+
+// Ordering follows the same rule
+check( true < "yes", false, "true < yes" );
+check( true <= "yes", true, "true <= yes" );
+check( false < " true ", true, "false < ' true '" );
+check( "no" < "yes", true, "no < yes" );
+check( "yes" < "no", false, "yes < no" );
+
+// switch
+function pick( value ) {
+	switch ( value ) {
+		case true: return "on";
+		case false: return "off";
+		default: return "default";
+	}
+}
+check( pick( "yes" ), "on", "switch yes" );
+check( pick( "FALSE" ), "off", "switch FALSE" );
+check( pick( "1" ), "default", "switch 1" );
+
+// Searches
+check( arrayFind( [ true, false ], "no" ), 2, "arrayFind word" );
+check( arrayFind( [ "yes" ], true ), 1, "arrayFind boolean" );
+check( arrayFind( [ "YES" ], "true" ), 1, "arrayFind two words" );
+check( arrayFind( [ "ABC" ], "abc" ), 0, "arrayFind keeps case" );
+check( arrayFind( [ "1.0" ], "1" ), 1, "arrayFind numbers" );
+check( arrayFindNoCase( [ "ABC" ], "abc" ), 1, "arrayFindNoCase" );
+check( arrayContains( [ true ], "TRUE" ), true, "arrayContains word" );
+check( arrayContains( [ "ABC" ], "abc" ), false, "arrayContains keeps case" );
+check( arrayContains( [ 1 ], "1.0" ), true, "arrayContains numbers" );
+check( arrayContainsNoCase( [ "YES" ], "true" ), true, "arrayContainsNoCase word" );
+check( listFind( "yes,no", "true" ), 1, "listFind word" );
+check( listFindNoCase( "yes,no", "false" ), 2, "listFindNoCase word" );
+check( listFind( "ABC", "abc" ), 0, "listFind keeps case" );
+
+// Arrays and structs compare their elements as they are, not as booleans or without case
+check( [ true ] == [ "true" ], false, "array of boolean and word" );
+check( { a: true } == { a: "yes" }, false, "struct of boolean and word" );
+check( [ "a" ] == [ "A" ], false, "array element case" );
+check( [ true, "a" ] == [ true, "a" ], true, "equal arrays" );

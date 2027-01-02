@@ -1930,11 +1930,7 @@ fn list_find_internal(
         return Err("listFind() expects at least 2 arguments: (list, value)".to_string());
     }
 
-    let value = if no_case {
-        vm.to_string(args[1]).to_lowercase()
-    } else {
-        vm.to_string(args[1])
-    };
+    let value = vm.to_string(args[1]);
     let items = parse_list_items(
         &vm.to_string(args[0]),
         if args.len() > 2 {
@@ -1955,12 +1951,7 @@ fn list_find_internal(
     );
 
     for (idx, part) in items.iter().enumerate() {
-        let candidate = if no_case {
-            part.to_lowercase()
-        } else {
-            part.clone()
-        };
-        if candidate == value {
+        if crate::comparison::text_equals(part, &value, !no_case) {
             return Ok(BxValue::new_number((idx + 1) as f64));
         }
     }
