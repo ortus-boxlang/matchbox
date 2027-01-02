@@ -30,8 +30,6 @@ struct Local {
 }
 
 thread_local! {
-    /// Class files whose `extends` parent is being loaded right now, to reject inheritance cycles.
-    static PARENT_CHAIN: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     /// ASTs of the class and interface files loaded while compiling (`new`, `import`, `extends`).
     /// Tree-shaking needs them: a prelude function used only inside such a file must be kept.
     static LOADED_SOURCES: std::cell::RefCell<Vec<Vec<Statement>>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -4457,11 +4455,7 @@ impl Compiler {
             note_late(&[LateClass { file, global: global.clone() }]);
             return Ok(UsedClass::Late(global));
         }
-        // The class has its own line of parents: using a class is not inheriting from it.
-        let chain = PARENT_CHAIN.take();
-        let class = self.load_class_from_path(class_path);
-        PARENT_CHAIN.set(chain);
-        Ok(UsedClass::Loaded(class?))
+        Ok(UsedClass::Loaded(self.load_class_from_path(class_path)?))
     }
 
     /// Loads a class file, compiling it once per compile.
@@ -4574,49 +4568,27 @@ impl Compiler {
                     let defined_here = chunk.constants().iter().any(|c| {
                         matches!(c, Constant::Class(other) if other.name.eq_ignore_ascii_case(&parent))
                     });
-                    if !defined_here {
-                        let parent_path = sub_compiler
-                            .imports
-                            .get(&parent)
-                            .map(|path| path.trim_start_matches("bx:").to_string())
-                            .unwrap_or_else(|| original_extends.clone().unwrap_or_else(|| parent.clone()));
-                        if let Ok(parent_file) = sub_compiler.resolve_source_file(&parent_path) {
-                            let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                            let (this_file, parent_file) = (canonical(&file_path), canonical(&parent_file));
-                            let cycle = PARENT_CHAIN.with(|chain| {
-                                let mut chain = chain.borrow_mut();
-                                if chain.is_empty() {
-                                    chain.push(this_file.clone());
-                                }
-                                if chain.contains(&parent_file) {
-                                    true
-                                } else {
-                                    chain.push(parent_file.clone());
-                                    false
-                                }
-                            });
-                            if cycle {
-                                PARENT_CHAIN.with(|chain| chain.borrow_mut().clear());
-                                bail!("Circular inheritance: {} extends {}, which extends it back", file_path.display(), parent_file.display());
-                            }
-                            // A parent that is still being compiled created this class: it is defined later.
-                            let late_parent = is_loading(&parent_file);
-                            if late_parent {
-                                note_late(&[LateClass { file: parent_file.clone(), global: parent.clone() }]);
-                            }
-                            let loaded = if late_parent { Ok(None) } else { sub_compiler.load_class_from_path(&parent_path).map(Some) };
-                            PARENT_CHAIN.with(|chain| {
-                                let mut chain = chain.borrow_mut();
-                                chain.pop();
-                                if chain.len() == 1 {
-                                    chain.clear();
-                                }
-                            });
-                            match loaded {
-                                Ok(None) => {}
-                                Ok(Some(parent_val)) => {
-                                    self.pending_parent_defs
-                                        .append(&mut sub_compiler.pending_parent_defs);
+                    let parent_path = sub_compiler
+                        .imports
+                        .get(&parent)
+                        .map(|path| path.trim_start_matches("bx:").to_string())
+                        .unwrap_or_else(|| original_extends.clone().unwrap_or_else(|| parent.clone()));
+                    if let Ok(parent_file) = sub_compiler.resolve_source_file(&parent_path) {
+                        let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                        let (this_file, parent_file) = (canonical(&file_path), canonical(&parent_file));
+                        let extends_itself = parent_file == this_file && (!defined_here || class.name.eq_ignore_ascii_case(&parent));
+                        // A parent that is still being compiled creates this class, or inherits from it.
+                        let late_parent = !defined_here && is_loading(&parent_file);
+                        if extends_itself || (late_parent && sub_compiler.inherits_from(&parent_file, &this_file)) {
+                            bail!("Circular inheritance: {} extends {}, which extends it back", file_path.display(), parent_file.display());
+                        }
+                        if late_parent {
+                            // It is defined later.
+                            note_late(&[LateClass { file: parent_file, global: parent }]);
+                        } else if !defined_here {
+                            match sub_compiler.load_class_from_path(&parent_path) {
+                                Ok(parent_val) => {
+                                    self.pending_parent_defs.append(&mut sub_compiler.pending_parent_defs);
                                     self.pending_parent_defs.push((parent, parent_val));
                                 }
                                 // a cycle further up the chain is a real error; other failures
@@ -4632,6 +4604,40 @@ impl Compiler {
         }
 
         bail!("No class declaration found in {}", file_path.display());
+    }
+
+    /// Whether the class in `file` has the class in `ancestor` among its parents, read from the source files.
+    ///
+    /// It works for classes that are still being compiled. A file that cannot be read or parsed ends the search;
+    /// compiling that file reports why.
+    fn inherits_from(&self, file: &Path, ancestor: &Path) -> bool {
+        let mut seen = HashSet::new();
+        let mut current = file.to_path_buf();
+        while seen.insert(current.clone()) {
+            let Ok(source) = fs::read_to_string(&current) else { return false };
+            let Ok(ast) = crate::parser::parse(&source, current.to_str()) else { return false };
+            let Some(parent) = ast.iter().find_map(|statement| match &statement.kind {
+                StatementKind::ClassDecl { extends, .. } => extends.clone(),
+                _ => None,
+            }) else {
+                return false;
+            };
+            let imported = ast.iter().find_map(|statement| match &statement.kind {
+                StatementKind::Import { path, alias } => {
+                    let name = alias.as_deref().or_else(|| path.rsplit(['.', ':']).next()).unwrap_or(path);
+                    name.eq_ignore_ascii_case(&parent).then(|| path.trim_start_matches("bx:").to_string())
+                }
+                _ => None,
+            });
+            let mut resolver = self.child_compiler(Chunk::new(current.to_str().unwrap_or_default()));
+            resolver.source_dir = current.parent().map(Path::to_path_buf);
+            let Ok(parent_file) = resolver.resolve_source_file(&imported.unwrap_or(parent)) else { return false };
+            current = fs::canonicalize(&parent_file).unwrap_or(parent_file);
+            if current == ancestor {
+                return true;
+            }
+        }
+        false
     }
 
     /// Resolves an interface name through imports, this chunk's constants or a source file.
