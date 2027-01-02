@@ -128,6 +128,10 @@ impl VM {
     }
 
     pub(super) fn resolve_class_reference(&mut self, name: &str) -> Result<BxValue> {
+        // Before the module form below: a file path may hold an `@`.
+        if let Some(filename) = name.strip_prefix(crate::types::CLASS_FILE_PREFIX) {
+            return self.class_of_file(filename).with_context(|| format!("BoxLang class not found: {filename}"));
+        }
         if let Some(resolved) = self.module_qualified_class(name)? {
             return self.resolve_class_reference(&resolved);
         }

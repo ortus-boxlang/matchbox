@@ -97,7 +97,7 @@ This typically reduces `.bxb` size by 30–40%. Errors still report the exact `f
 
 Every class file a program uses is compiled once per build and stored once in the bytecode, however many `new`, `extends` or `implements` name it and however deeply classes use each other. A program of a few hundred classes compiles in seconds with a few hundred MB of memory, and its bytecode grows with the size of the source, not with how often classes are used.
 
-A class file that creates itself while it is being compiled (`new lib.Node()` inside `lib/Node.bx`) fails with `Circular class reference: ...`; create such an object at run time instead (for example through a factory that is not the class itself).
+A class can create itself, and classes can create each other (`A` creates `B`, `B` creates `A`, or a longer ring), as in BoxLang. Each one is still compiled and stored once, and a native binary carries all of them. A class that extends itself, directly or through its parents, is a `Circular inheritance` error.
 
 ### Bytecode Format Versions
 

@@ -9613,6 +9613,12 @@ impl VM {
         self.construct_class_value(class_val, args)
     }
 
+    /// The class compiled from `filename`, once the program has used it.
+    fn class_of_file(&self, filename: &str) -> Option<BxValue> {
+        let stem = std::path::Path::new(filename).file_stem()?.to_string_lossy().to_lowercase();
+        self.classes_by_file.get(&(filename.to_string(), stem)).copied()
+    }
+
     fn construct_class_value(&mut self, class_val: BxValue, args: Vec<BxValue>) -> Result<BxValue> {
         let id = class_val.as_gc_id().context("Value is not a BoxLang class")?;
         let class = match self.heap.get(id) {

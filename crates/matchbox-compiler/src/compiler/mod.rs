@@ -26,28 +26,56 @@ struct Local {
 }
 
 thread_local! {
-    /// Class files whose `extends` parent is being loaded right now, to reject inheritance cycles.
-    static PARENT_CHAIN: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     /// ASTs of the class and interface files loaded while compiling (`new`, `import`, `extends`).
     /// Tree-shaking needs them: a prelude function used only inside such a file must be kept.
     static LOADED_SOURCES: std::cell::RefCell<Vec<Vec<Statement>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
+
+/// Where the code that uses a class gets it from.
+#[derive(Clone)]
+enum ClassSource {
+    /// The compiled class (or interface), carried in the bytecode that uses it.
+    Compiled(Constant),
+    /// A class file that is still being compiled: the code that uses it is part of that class, or of a class it
+    /// loads. The running program asks for it by its file, whose name this is.
+    Loading(String),
+}
+
+/// A class to set up before the class that uses it: a parent in another file, which the VM finds by its global
+/// name, or (without a name) a class that only has to exist because the other one creates it.
+type Definition = (Option<String>, ClassSource);
 
 /// A class or interface file compiled once in this compile, and what loading it adds to the caller.
 #[derive(Clone)]
 struct CachedFile {
     constant: Constant,
     /// parents in other files that the caller defines before the class (`pending_parent_defs`)
-    parent_defs: Vec<(String, Constant)>,
+    parent_defs: Vec<Definition>,
     /// the file's imports after compiling it (its `js:` bindings are emitted in the caller)
     imports: HashMap<String, String>,
+    /// cache keys of the classes this one asks for by file, because they were still being compiled
+    needs: Vec<String>,
+}
+
+/// A class file that is being compiled right now.
+struct LoadingClass {
+    /// Canonical path, to recognise the file however it is named.
+    path: PathBuf,
+    /// Its [`cache_key`].
+    key: String,
+    /// The file name its compiled code carries, which is how the VM finds the class.
+    filename: String,
+    /// Cache keys of the classes that code compiled so far for this file asks for by file.
+    needs: Vec<String>,
 }
 
 #[derive(Default)]
 struct FileCache {
     files: HashMap<String, CachedFile>,
-    /// class files being compiled right now, to report a class that needs itself
-    loading: Vec<PathBuf>,
+    /// class files being compiled right now, outermost first
+    loading: Vec<LoadingClass>,
+    /// whether a class file or one of its ancestors declares `init` (see `Compiler::file_has_init`)
+    has_init: HashMap<PathBuf, bool>,
 }
 
 thread_local! {
@@ -159,6 +187,9 @@ fn record_loaded_source(ast: &[Statement]) {
     LOADED_SOURCES.with(|l| l.borrow_mut().push(ast.to_vec()));
 }
 
+/// What `__mb_resolve_class` takes to find a class by the file it was compiled from.
+const CLASS_FILE_PREFIX: &str = matchbox_vm::types::CLASS_FILE_PREFIX;
+
 /// The attribute that tells the compiler which file an inlined class was read from (see the `ClassDecl` arm).
 pub const SOURCE_FILE_ATTRIBUTE: &str = "__bxsourcefile";
 
@@ -205,7 +236,7 @@ pub struct Compiler {
     class_paths: Vec<PathBuf>,
     /// Parent classes of classes loaded from other files, to be defined as globals before the
     /// child class is used (the VM resolves `extends` by global name).
-    pending_parent_defs: Vec<(String, Constant)>,
+    pending_parent_defs: Vec<Definition>,
     /// Tracks which class names (lowercased) are known to define an init() method.
     /// Propagated to sub-compilers so that `new` expressions in functions/methods
     /// can still determine whether to emit an `init` invocation.
@@ -2180,25 +2211,21 @@ impl Compiler {
 
                 let mut class_has_init = false;
                 if resolved_path.contains('.') || self.plain_class_file(&resolved_path)? {
-                    let class_val = self.load_class_from_path(&resolved_path)?;
-                    if let Constant::Class(ref cls) = class_val {
+                    let source = self.load_class_from_path(&resolved_path)?;
+                    let file = self.resolve_source_file(&resolved_path)?;
+                    class_has_init = self.file_has_init(&file)?;
+                    // A class that is still being compiled is checked by the VM when the program creates it.
+                    if let ClassSource::Compiled(Constant::Class(ref cls)) = source {
                         if cls.modifiers.is_abstract {
                             bail!("Cannot instantiate abstract class {}", cls.name);
                         }
-                        class_has_init = cls
-                            .methods
-                            .iter()
-                            .any(|(n, _)| n.eq_ignore_ascii_case("init"))
-                            // parents loaded from other files are not in this chunk yet
-                            || self.pending_parent_defs.iter().any(|(_, parent)| {
-                                matches!(parent, Constant::Class(p) if p.methods.iter().any(|(n, _)| n.eq_ignore_ascii_case("init")))
-                            })
+                        class_has_init = class_has_init
                             || cls
                                 .extends
                                 .as_deref()
                                 .is_some_and(|parent| self.class_chain_has_init(parent, 0));
                     }
-                    self.emit_loaded_class(class_val, expr.line);
+                    self.emit_loaded_class(source, expr.line);
                 } else {
                     if let Some(class) = self.find_class_constant(&resolved_path)? {
                         if class.modifiers.is_abstract {
@@ -3739,7 +3766,7 @@ impl Compiler {
             return true;
         }
         let Ok(Some(class)) = self.find_class_constant(class_name) else {
-            return false;
+            return self.loading_file(class_name).is_some_and(|file| self.file_has_init(&file).unwrap_or(false));
         };
         class.methods.iter().any(|(n, _)| n.eq_ignore_ascii_case("init"))
             || class
@@ -3761,6 +3788,10 @@ impl Compiler {
     /// working folder, under a mapping or a class path of the `Application.bx`) and no class of that name is
     /// defined in the program itself.
     fn plain_class_file(&mut self, class_name: &str) -> Result<bool> {
+        // The class being compiled, or one around it: its file is the only place the name can come from.
+        if self.loading_file(class_name).is_some() {
+            return Ok(true);
+        }
         if self.class_has_init_map.contains_key(&class_name.to_lowercase()) {
             return Ok(false);
         }
@@ -3781,11 +3812,10 @@ impl Compiler {
             }
         }
 
-        if class_name.contains('.') {
-            if let Ok(class_val) = self.load_class_from_path(class_name) {
-                if let Constant::Class(class) = class_val {
-                    return Ok(Some(class));
-                }
+        // A class that is still being compiled has nothing to show yet, and looking must not make it needed.
+        if class_name.contains('.') && self.loading_file(class_name).is_none() {
+            if let Ok(ClassSource::Compiled(Constant::Class(class))) = self.load_class_from_path(class_name) {
+                return Ok(Some(class));
             }
         }
 
@@ -4104,16 +4134,34 @@ impl Compiler {
         }
     }
 
-    /// Emits a source class value after installing its resolved parent classes.
-    fn emit_loaded_class(&mut self, class: Constant, line: u32) {
-        for (name, parent) in std::mem::take(&mut self.pending_parent_defs) {
-            let parent = self.chunk.add_constant(parent);
-            self.chunk.emit1(op::CONSTANT, parent, line);
-            let name = self.chunk.add_constant(Constant::String(BoxString::new(name.as_str())));
-            self.chunk.emit1(op::DEFINE_GLOBAL, name, line);
+    /// Emits a source class value after installing its resolved parent classes and the classes it creates by file.
+    fn emit_loaded_class(&mut self, class: ClassSource, line: u32) {
+        let mut definitions = std::mem::take(&mut self.pending_parent_defs);
+        // Classes that only have to exist go first: a parent below may be one that is asked for by file.
+        definitions.sort_by_key(|(name, _)| name.is_some());
+        for (name, definition) in definitions {
+            self.emit_class_source(definition, line);
+            match name {
+                Some(name) => {
+                    let name = self.chunk.add_constant(Constant::String(BoxString::new(name.as_str())));
+                    self.chunk.emit1(op::DEFINE_GLOBAL, name, line);
+                }
+                // Creating the class value is what makes the VM know it.
+                None => self.chunk.emit0(op::POP, line),
+            }
         }
-        let class = self.chunk.add_constant(class);
-        self.chunk.emit1(op::CONSTANT, class, line);
+        self.emit_class_source(class, line);
+    }
+
+    /// Leaves the class value on the stack: the constant itself, or the class the VM knows for a file.
+    fn emit_class_source(&mut self, class: ClassSource, line: u32) {
+        match class {
+            ClassSource::Compiled(constant) => {
+                let class = self.chunk.add_constant(constant);
+                self.chunk.emit1(op::CONSTANT, class, line);
+            }
+            ClassSource::Loading(filename) => self.compile_class_reference(&format!("{CLASS_FILE_PREFIX}{filename}"), line),
+        }
     }
 
     fn compile_class_reference(&mut self, path: &str, line: u32) {
@@ -4275,39 +4323,151 @@ impl Compiler {
         }
     }
 
-    fn load_class_from_path(&mut self, class_path: &str) -> Result<Constant> {
+    /// The file of `class_path` when that class is being compiled right now.
+    fn loading_file(&self, class_path: &str) -> Option<PathBuf> {
+        let file = self.resolve_source_file(class_path).ok()?;
+        let canonical = fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        FILE_CACHE.with(|c| c.borrow().as_ref().is_some_and(|c| c.loading.iter().any(|l| l.path == canonical))).then_some(file)
+    }
+
+    /// Loads the class file of `class_path`, compiling it the first time.
+    ///
+    /// A class can create itself, and classes can create each other, as in BoxLang. Such a class is still being
+    /// compiled when it is asked for, so the code gets [`ClassSource::Loading`] and finds the class while it
+    /// runs. Every class is still compiled once, and a compiled program carries all of them: a class that asks
+    /// for another one by file records it in `needs`, and whoever uses the first class outside that cycle sets
+    /// the second one up too.
+    ///
+    /// # Errors
+    /// Fails when the file is not found or does not compile.
+    fn load_class_from_path(&mut self, class_path: &str) -> Result<ClassSource> {
         let file_path = self.resolve_source_file(class_path)?;
         let key = cache_key("class", &file_path, &self.imports);
         if let Some(hit) = cached_file(&key) {
             self.propagate_js_imports(&hit.imports);
             self.pending_parent_defs.extend(hit.parent_defs);
-            return Ok(hit.constant);
+            self.require_classes(&key, &hit.needs);
+            return Ok(ClassSource::Compiled(hit.constant));
         }
         let canonical = fs::canonicalize(&file_path).unwrap_or_else(|_| file_path.clone());
-        let cycle = FILE_CACHE.with(|c| {
+        let loading = FILE_CACHE.with(|c| {
             let mut c = c.borrow_mut();
-            let Some(c) = c.as_mut() else { return None };
-            if let Some(at) = c.loading.iter().position(|p| *p == canonical) {
-                let mut chain: Vec<String> = c.loading[at..].iter().map(|p| p.display().to_string()).collect();
-                chain.push(canonical.display().to_string());
-                return Some(chain.join(" -> "));
+            let c = c.as_mut()?;
+            if let Some(found) = c.loading.iter().find(|l| l.path == canonical) {
+                let (wanted, filename) = (found.key.clone(), found.filename.clone());
+                if let Some(current) = c.loading.last_mut() {
+                    current.needs.push(wanted);
+                }
+                return Some(filename);
             }
-            c.loading.push(canonical.clone());
+            let filename = file_path.to_str().unwrap_or(class_path).to_string();
+            c.loading.push(LoadingClass { path: canonical.clone(), key: key.clone(), filename, needs: Vec::new() });
             None
         });
-        if let Some(chain) = cycle {
-            bail!("Circular class reference: {chain} (a class file needs itself while it is being compiled; create it at run time instead)");
+        if let Some(filename) = loading {
+            return Ok(ClassSource::Loading(filename));
         }
         let before = self.pending_parent_defs.len();
         let loaded = self.compile_class_file(class_path, &file_path);
-        FILE_CACHE.with(|c| {
-            if let Some(c) = c.borrow_mut().as_mut() {
-                c.loading.retain(|p| *p != canonical);
-            }
+        let mut needs = FILE_CACHE.with(|c| {
+            c.borrow_mut().as_mut().and_then(|c| c.loading.pop()).map(|l| l.needs).unwrap_or_default()
         });
         let (constant, imports) = loaded?;
-        remember_file(key, CachedFile { constant: constant.clone(), parent_defs: self.pending_parent_defs[before..].to_vec(), imports });
-        Ok(constant)
+        needs.sort();
+        needs.dedup();
+        needs.retain(|needed| *needed != key);
+        let parent_defs = self.pending_parent_defs[before..].to_vec();
+        remember_file(key.clone(), CachedFile { constant: constant.clone(), parent_defs, imports, needs: needs.clone() });
+        self.require_classes(&key, &needs);
+        Ok(ClassSource::Compiled(constant))
+    }
+
+    /// Makes sure the classes in `needs`, and the ones they need, exist wherever the class `user` is used.
+    ///
+    /// One that is still being compiled is around the code being compiled now, so it only passes on to the class
+    /// that code belongs to. A finished one is set up next to `user`.
+    fn require_classes(&mut self, user: &str, needs: &[String]) {
+        let mut seen: HashSet<String> = HashSet::from([user.to_string()]);
+        let mut queue: Vec<String> = needs.to_vec();
+        while let Some(key) = queue.pop() {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let waits = FILE_CACHE.with(|c| {
+                let mut c = c.borrow_mut();
+                let Some(c) = c.as_mut() else { return false };
+                if !c.loading.iter().any(|l| l.key == key) {
+                    return false;
+                }
+                if let Some(current) = c.loading.last_mut() {
+                    current.needs.push(key.clone());
+                }
+                true
+            });
+            if waits {
+                continue;
+            }
+            if let Some(file) = cached_file(&key) {
+                self.pending_parent_defs.extend(file.parent_defs);
+                self.pending_parent_defs.push((None, ClassSource::Compiled(file.constant)));
+                queue.extend(file.needs);
+            }
+        }
+    }
+
+    /// Whether the class in `file` or one of its ancestors declares `init`, read from the source files, so it is
+    /// known for a class that is still being compiled.
+    ///
+    /// # Errors
+    /// Fails when the class inherits from itself, directly or through its ancestors.
+    fn file_has_init(&self, file: &Path) -> Result<bool> {
+        let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let start = canonical(file);
+        if let Some(known) = FILE_CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.has_init.get(&start).copied())) {
+            return Ok(known);
+        }
+        let mut seen = vec![start.clone()];
+        let mut current = file.to_path_buf();
+        let mut has_init = false;
+        loop {
+            let Ok(source) = fs::read_to_string(&current) else { break };
+            // a file that does not parse is reported when it is compiled
+            let Ok(ast) = crate::parser::parse(&source, current.to_str()) else { break };
+            let mut imports = self.imports.clone();
+            let mut parent = None;
+            for stmt in &ast {
+                match &stmt.kind {
+                    StatementKind::Import { path, alias } => {
+                        let name = alias.clone().unwrap_or_else(|| path.rsplit(['.', ':']).next().unwrap_or(path).to_string());
+                        imports.insert(name.to_lowercase(), path.clone());
+                    }
+                    StatementKind::ClassDecl { extends, members, .. } => {
+                        parent = extends.clone();
+                        has_init |= members.iter().any(|member| {
+                            matches!(member, ClassMember::Statement(Statement { kind: StatementKind::FunctionDecl { name, .. }, .. })
+                                if name.eq_ignore_ascii_case("init"))
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            let Some(parent) = parent else { break };
+            let parent = imports.get(&parent.to_lowercase()).map_or(parent.clone(), |path| path.trim_start_matches("bx:").to_string());
+            let probe = self.child_compiler(Chunk::new(current.to_str().unwrap_or_default()));
+            let Ok(parent_file) = probe.resolve_source_file(&parent) else { break };
+            let parent_path = canonical(&parent_file);
+            if seen.contains(&parent_path) {
+                bail!("Circular inheritance: {} extends {}, which extends it back", current.display(), parent_file.display());
+            }
+            seen.push(parent_path);
+            current = parent_file;
+        }
+        FILE_CACHE.with(|c| {
+            if let Some(c) = c.borrow_mut().as_mut() {
+                c.has_init.insert(start, has_init);
+            }
+        });
+        Ok(has_init)
     }
 
     /// Compiles a class file; returns its class and its imports after compiling.
@@ -4321,8 +4481,7 @@ impl Compiler {
     /// The class constant and the import bindings collected while compiling that file.
     ///
     /// # Errors
-    /// Fails when the file cannot be read or parsed, contains no class, or needs a class that is
-    /// still being compiled (a circular class reference).
+    /// Fails when the file cannot be read or parsed, contains no class, or inherits from itself.
     fn compile_class_file(&mut self, class_path: &str, file_path: &Path) -> Result<(Constant, HashMap<String, String>)> {
         let file_path = file_path.to_path_buf();
         let source = fs::read_to_string(&file_path)?;
@@ -4377,6 +4536,8 @@ impl Compiler {
                     _ => None,
                 });
                 if let Some(parent) = class.extends.clone() {
+                    // rejects a class that extends itself, directly or through its ancestors
+                    self.file_has_init(&file_path)?;
                     let defined_here = chunk.constants().iter().any(|c| {
                         matches!(c, Constant::Class(other) if other.name.eq_ignore_ascii_case(&parent))
                     });
@@ -4386,43 +4547,11 @@ impl Compiler {
                             .get(&parent)
                             .map(|path| path.trim_start_matches("bx:").to_string())
                             .unwrap_or_else(|| original_extends.clone().unwrap_or_else(|| parent.clone()));
-                        if let Ok(parent_file) = sub_compiler.resolve_source_file(&parent_path) {
-                            let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                            let (this_file, parent_file) = (canonical(&file_path), canonical(&parent_file));
-                            let cycle = PARENT_CHAIN.with(|chain| {
-                                let mut chain = chain.borrow_mut();
-                                if chain.is_empty() {
-                                    chain.push(this_file.clone());
-                                }
-                                if chain.contains(&parent_file) {
-                                    true
-                                } else {
-                                    chain.push(parent_file.clone());
-                                    false
-                                }
-                            });
-                            if cycle {
-                                PARENT_CHAIN.with(|chain| chain.borrow_mut().clear());
-                                bail!("Circular inheritance: {} extends {}, which extends it back", file_path.display(), parent_file.display());
-                            }
-                            let loaded = sub_compiler.load_class_from_path(&parent_path);
-                            PARENT_CHAIN.with(|chain| {
-                                let mut chain = chain.borrow_mut();
-                                chain.pop();
-                                if chain.len() == 1 {
-                                    chain.clear();
-                                }
-                            });
-                            match loaded {
-                                Ok(parent_val) => {
-                                    self.pending_parent_defs
-                                        .append(&mut sub_compiler.pending_parent_defs);
-                                    self.pending_parent_defs.push((parent, parent_val));
-                                }
-                                // a cycle further up the chain is a real error; other failures
-                                // (a parent that is not a file, a module class) are left to run time
-                                Err(error) if error.to_string().starts_with("Circular inheritance") => return Err(error),
-                                Err(_) => {}
+                        if sub_compiler.resolve_source_file(&parent_path).is_ok() {
+                            // a parent that does not load (a module class, say) is left to run time
+                            if let Ok(definition) = sub_compiler.load_class_from_path(&parent_path) {
+                                self.pending_parent_defs.append(&mut sub_compiler.pending_parent_defs);
+                                self.pending_parent_defs.push((Some(parent), definition));
                             }
                         }
                     }
@@ -4480,7 +4609,7 @@ impl Compiler {
             };
         }
         let (constant, imports) = self.compile_interface_file(iface_path, &file_path)?;
-        remember_file(key, CachedFile { constant: constant.clone(), parent_defs: Vec::new(), imports });
+        remember_file(key, CachedFile { constant: constant.clone(), parent_defs: Vec::new(), imports, needs: Vec::new() });
         match constant {
             Constant::Interface(iface) => Ok(iface),
             _ => bail!("No interface declaration found in {}", file_path.display()),

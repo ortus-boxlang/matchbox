@@ -937,6 +937,10 @@ pub struct BxCompiledFunction {
     pub chunk: crate::vm::chunk::Chunk,
 }
 
+/// Starts a class reference that names the file a class was compiled from, `bxfile:<path>`. The compiler
+/// writes one where a class creates itself, or classes create each other.
+pub const CLASS_FILE_PREFIX: &str = "bxfile:";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BxClass {
     pub name: String,

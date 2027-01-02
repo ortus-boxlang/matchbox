@@ -169,22 +169,102 @@ fn strip_source_keeps_classes_shared() {
     assert_eq!(out, EXPECTED);
 }
 
-/// A class that constructs itself during compilation reports a cycle, not a stack overflow.
-///
-/// # Arguments
-/// None.
+/// Classes that create themselves and each other, the way BoxLang allows it: `Message` itself (by full name,
+/// bare name and from a static function), `A` and `B`, a ring of three, and a parent that creates its child.
 ///
 /// # Returns
-/// Nothing; asserts that compilation fails with a circular class reference naming the file.
+/// A scratch project directory containing those classes and its entry script, which creates each class first
+/// from outside its cycle in an order the compiler did not load it in.
+fn cycles() -> PathBuf {
+    project(&[
+        ("lib/Message.bx", r#"class {
+            function init( text = "a" ) { variables.text = arguments.text; return this; }
+            function text() { return variables.text; }
+            function copy() { return new lib.Message( variables.text & "!" ); }
+            function bare() { return new Message( text = "bare" ); }
+            static { tag = "MESSAGE-CLASS-LITERAL-5b1e"; }
+            static function make() { return new Message( static.tag ); }
+            function viaStatic() { return lib.Message::make().text() & " " & Message::make().text(); }
+        }"#),
+        ("lib/A.bx", r#"class {
+            function b() { return new lib.B(); }
+            function name() { return "A-CLASS-LITERAL-0d42"; }
+            static function me() { return "static A"; }
+        }"#),
+        ("lib/B.bx", r#"class {
+            function a() { return new A(); }
+            function name() { return "B-CLASS-LITERAL-6c19"; }
+            static function other() { return lib.A::me(); }
+        }"#),
+        ("lib/K1.bx", r#"class { function next() { return new K2(); } function name() { return "K1"; } }"#),
+        ("lib/K2.bx", r#"class { function next() { return new K3(); } function name() { return "K2"; } }"#),
+        ("lib/K3.bx", r#"class { function next() { return new K1(); } function name() { return "K3"; } }"#),
+        ("lib/Animal.bx", r#"class {
+            function init( name = "animal" ) { variables.name = arguments.name; return this; }
+            function name() { return variables.name; }
+            function puppy() { return new Dog( "puppy" ); }
+        }"#),
+        ("lib/Dog.bx", r#"class extends="Animal" { function mother() { return new Animal( "mother" ); } }"#),
+        ("main.bxs", r#"
+            if ( false ) { new lib.A(); new lib.K1(); new lib.Animal(); }
+            m = new lib.Message( "x" );
+            println( m.copy().text() & " " & m.bare().text() );
+            println( m.viaStatic() );
+            println( new lib.B().a().b().name() );
+            println( new lib.A().b().a().name() );
+            println( lib.B::other() );
+            println( new lib.K3().next().next().next().next().name() );
+            println( new lib.Dog( "rex" ).mother().puppy().name() );
+            println( new lib.Animal().puppy().mother().name() );
+            function late() { return new lib.K2().next().next().name(); }
+            println( late() );
+        "#),
+    ])
+}
+
+/// What [`cycles`] prints in BoxLang.
+const CYCLES_EXPECTED: &str = "x! bare\nMESSAGE-CLASS-LITERAL-5b1e MESSAGE-CLASS-LITERAL-5b1e\nB-CLASS-LITERAL-6c19\nA-CLASS-LITERAL-0d42\nstatic A\nK1\npuppy\nmother\nK1\n";
+
+/// A class can create itself, and classes can create each other.
 #[test]
-fn a_class_file_that_needs_itself_is_a_clear_error() {
-    let dir = project(&[
-        ("lib/Loop.bx", r#"class { function again() { return new lib.Loop(); } }"#),
-        ("main.bxs", "println( new lib.Loop() );"),
-    ]);
-    let (ok, _, err) = matchbox(&dir, &["main.bxs"]);
-    assert!(!ok);
-    assert!(err.contains("Circular class reference") && err.contains("Loop.bx"), "{err}");
+fn classes_that_create_themselves_and_each_other_run() {
+    let dir = cycles();
+    let (ok, out, err) = matchbox(&dir, &["main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, CYCLES_EXPECTED);
+}
+
+/// A native binary carries the classes of a cycle, each once, and needs no source file.
+#[test]
+fn a_native_binary_carries_classes_that_create_each_other() {
+    let dir = cycles();
+    let exe = dir.join("app");
+    let (ok, _, err) = matchbox(&dir, &["--target", "native", "--output", exe.to_str().unwrap(), "main.bxs"]);
+    assert!(ok, "{err}");
+    assert!(!err.contains("did not compile"), "{err}");
+    fs::remove_dir_all(dir.join("lib")).unwrap();
+    let bytes = fs::read(&exe).unwrap();
+    for literal in ["MESSAGE-CLASS-LITERAL-5b1e", "A-CLASS-LITERAL-0d42", "B-CLASS-LITERAL-6c19"] {
+        assert_eq!(count(&bytes, literal.as_bytes()), 1, "{literal} is stored once");
+    }
+    let output = Command::new(&exe).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), CYCLES_EXPECTED);
+}
+
+/// A class cannot be its own parent, directly or through another class.
+#[test]
+fn a_class_that_extends_itself_is_a_clear_error() {
+    for (files, entry) in [
+        (vec![("lib/Loop.bx", r#"class extends="Loop" {}"#)], "println( new lib.Loop() );"),
+        (vec![("lib/Loop.bx", r#"class extends="lib.Other" {}"#), ("lib/Other.bx", r#"class extends="lib.Loop" {}"#)], "println( new lib.Loop() );"),
+    ] {
+        let mut files = files;
+        files.push(("main.bxs", entry));
+        let (ok, _, err) = matchbox(&project(&files), &["main.bxs"]);
+        assert!(!ok);
+        assert!(err.contains("Circular inheritance") && err.contains("Loop.bx"), "{err}");
+    }
 }
 
 /// Caching is per compile: a new MatchBox process sees an edited class file.
