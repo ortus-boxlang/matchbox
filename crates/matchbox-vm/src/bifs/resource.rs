@@ -175,7 +175,7 @@ pub fn resource_list(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Str
         #[cfg(not(target_arch = "wasm32"))]
         {
             let query = entries_to_query(&entries);
-            let id = vm.native_object_new(std::rc::Rc::new(std::cell::RefCell::new(crate::datasource::BxQuery::from_result(query))));
+            let id = vm.native_object_new(std::rc::Rc::new(std::cell::RefCell::new(crate::query::BxQuery::from_result(query))));
             return Ok(BxValue::new_ptr(id));
         }
         #[cfg(target_arch = "wasm32")]
@@ -200,7 +200,7 @@ fn modified(entry: &Entry) -> SystemTime {
 
 /// The query of a listing, in the columns of `directoryList( listInfo = "query" )`.
 #[cfg(not(target_arch = "wasm32"))]
-fn entries_to_query(entries: &[Entry]) -> crate::datasource::traits::QueryResult {
+fn entries_to_query(entries: &[Entry]) -> crate::query::QueryResult {
     use super::listing::{listing_query, ListingRow};
     let rows = entries
         .iter()

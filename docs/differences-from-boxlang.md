@@ -71,7 +71,7 @@ The JVM BoxLang runtime ships with a very large standard library of BIFs coverin
 | `arrayToList()` | ✅ | ✅ |
 | `abs()`, `min()`, `max()` | ✅ | ✅ |
 | `asyncRun()`, `sleep()` | ✅ | ✅ |
-| `http()` | ✅ Native; different API | ✅ |
+| `http()` | ✅ Same fluent API; see [HTTP Client API](#http-client-api) | ✅ |
 | Date / time functions | ❌ | ✅ |
 | JSON encode / decode | ❌ | ✅ |
 | File I/O BIFs | ❌ | ✅ |
@@ -100,7 +100,19 @@ The JVM BoxLang runtime ships with a very large standard library of BIFs coverin
 
 ## HTTP Client API
 
-Native MatchBox uses `http(requestStruct).get()` and returns JSON text containing the HTTP status and response body or download path. This is not JVM BoxLang's fluent HTTP client API. Request deadlines use seconds; `noProxy` and `ipv4Only` are native MatchBox extensions. WASM HTTP future completion is not implemented. See [HTTP Requests](http.md) for supported options, defaults, and examples.
+`http()` has BoxLang's fluent API: the same arguments, every chained method of `BoxHttpRequest`, `send()` and `sendAsync()`, the same result struct, retries, streaming, callbacks, NTLM and the `onHTTPRequest`, `onHTTPRawResponse`, `onHTTPResponse` and `onHTTPError` events. See [HTTP Requests](http.md). Where MatchBox differs:
+
+- **Java objects.** Callbacks and interceptor data get MatchBox objects where BoxLang passes Java ones. `httpClient` answers the statistics methods of `BoxHttpClient` and `newRequest()`. `httpRequest` answers `uri()`, `method()`, `headers()`, `version()` and `timeout()` of `java.net.http.HttpRequest`. `response` and `rawResponse` answer `statusCode()`, `headers()`, `version()`, `uri()`, `request()` and `body()` of `java.net.http.HttpResponse`. Other Java methods do not exist.
+- **Exceptions.** `onError`, `ifFailed()` and `getException()` get a MatchBox exception whose `type` is the Java class BoxLang would throw (`java.net.http.HttpTimeoutException`, `java.net.ConnectException`, `javax.net.ssl.SSLHandshakeException`, `java.io.IOException`). Its message comes from the Rust TLS and HTTP stack, so the text after the class name in `errorDetail` differs from Java's.
+- **`context()`** is not supported: it takes a Java `IBoxContext`, and MatchBox runs every callback in the calling code's context. It fails with a message.
+- **Header names** in `responseHeader` and `header` are lowercase. The HTTP stack MatchBox uses does not keep the spelling a server sends over HTTP/1.1; struct keys are case-insensitive, so reads work the same.
+- **HTTP/2 over plain HTTP.** Java tries an `h2c` upgrade on `http://` URLs with `HTTP/2`; MatchBox negotiates HTTP/2 over TLS only and uses HTTP/1.1 on `http://`, so `HTTP_Version` can be `HTTP/1.1` where BoxLang reports `HTTP/2`.
+- **Two bodies.** Sending two bodies fails with `Cannot use a body httpparam with an existing http body`, without the Java body publisher BoxLang appends to the message.
+- **Saved file names.** A file name taken from `Content-Disposition` or the URL keeps only its last path segment, so a response cannot write outside `outputDirectory()`. BoxLang uses the header's name as it is.
+- **`certInfo()` refuses credentials** (`withBasicAuth()`, `withNTLMAuth()` or a user in the URL), because the server is not verified.
+- **MatchBox-only options**: `noProxy()`, `ipv4Only()`, `certInfo()` and `trustCertificate( sha256 )`. BoxLang has no equivalent.
+- **The struct form is gone**: `http( { url: ... } )` was MatchBox-only and now fails with a message that points to the chained calls.
+- **In the browser**, `http()` runs on `fetch` and fails clearly for what `fetch` cannot do, such as `redirect = false`, proxies, client certificates, HTTP/1.1, NTLM and file uploads. `Set-Cookie` is never visible there and `HTTP_Version` is empty. See [HTTP Requests](http.md#in-the-browser).
 
 ---
 
@@ -125,7 +137,7 @@ These BoxLang language features exist in the JVM runtime but are not yet availab
 | :--- | :--- | :--- |
 | `include` / `import` multi-file | ⚠️ Partial | `import` works for classes; `include` not fully supported |
 | Switch / match statements | ❌ | Use `if/else if` chains |
-| `cfhttp` / HTTP component syntax | ❌ | Use the native [`http()` BIF](http.md) instead |
+| `cfhttp` / HTTP component syntax | ❌ | Use the [`http()` BIF](http.md) instead |
 | Template / tag syntax (`.bxm`) | ⚠️ Partial | `bx:set`, `bx:output`, `bx:if`, `bx:loop`, `bx:switch`, `bx:try`, `bx:function` and `bx:include` work, and `matchbox-server` hosts `.bxm` apps. `bx:savecontent` and custom `<bx:_name />` components are not available yet |
 | Query of Queries | ❌ | No database layer |
 | Component (`cfc`) files | ❌ | Use `.bxs` class files |

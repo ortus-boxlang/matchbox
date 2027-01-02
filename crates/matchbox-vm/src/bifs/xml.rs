@@ -308,7 +308,11 @@ fn xml_new(vm: &mut dyn BxVM, _args: &[BxValue]) -> Result<BxValue, String> {
     Ok(BxValue::new_ptr(document))
 }
 
-fn xml_parse_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
+/// Implements `xmlParse( xml, [caseSensitive], [validator] )`: the document parsed from `xml`.
+///
+/// # Errors
+/// Fails when the text is not well formed XML.
+pub(crate) fn xml_parse_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {
     let source = args
         .first()
         .copied()

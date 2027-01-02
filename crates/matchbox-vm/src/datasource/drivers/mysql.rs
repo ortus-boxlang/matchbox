@@ -1,7 +1,9 @@
 //! The MySQL and MariaDB driver. Both speak the same protocol, so one client serves both and only
 //! the name and the accepted `protocol` settings differ, as in the `bx-mysql` and `bx-mariadb` modules.
 
-use crate::datasource::traits::{Canceller, DatasourceConfig, DbConnection, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue};
+use crate::datasource::traits::{Canceller, DatasourceConfig, DbConnection, DbDriver, QueryParam};
+
+use crate::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
 use mysql::consts::ColumnType;
 use mysql::prelude::Queryable;
 use mysql::{OptsBuilder, Pool, PoolConstraints, PoolOpts, PooledConn, Value};

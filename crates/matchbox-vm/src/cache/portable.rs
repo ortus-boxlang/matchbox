@@ -66,7 +66,7 @@ pub enum PortableCell {
 /// Rows are stored column by column, as the VM's query object keeps them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PortableQuery {
-    /// Column names with the tag of their type, as `datasource::BxQuery::to_portable` writes it.
+    /// Column names with the tag of their type, as [`crate::query::BxQuery::to_portable`] writes it.
     pub columns: Vec<(String, String)>,
     /// The cells, `data[column][row]`.
     pub data: Vec<Vec<PortableCell>>,

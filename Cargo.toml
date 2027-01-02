@@ -80,6 +80,9 @@ tempfile = "3.10"
 # Test certificates for the socket conformance scripts are generated at test time, none are committed.
 rcgen = "0.13"
 p12-keystore = "0.2"
+# Compressed responses and NTLM challenges for the http() tests.
+flate2 = "1.0"
+base64 = "0.22"
 
 [profile.release]
 opt-level = "z"     # Optimize for size

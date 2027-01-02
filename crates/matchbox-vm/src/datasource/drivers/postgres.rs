@@ -2,9 +2,9 @@ use postgres::types::{ToSql, Type};
 use r2d2::{Pool, PooledConnection};
 use r2d2_postgres::{PostgresConnectionManager, postgres::NoTls};
 
-use crate::datasource::traits::{
-    Canceller, DatasourceConfig, DbConnection, DbDriver, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue,
-};
+use crate::datasource::traits::{Canceller, DatasourceConfig, DbConnection, DbDriver, QueryParam};
+
+use crate::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
 
 pub struct PostgresDriver {
     pool: Pool<PostgresConnectionManager<NoTls>>,

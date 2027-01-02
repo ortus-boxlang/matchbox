@@ -2011,16 +2011,20 @@ function __bxScheduleFetcher(attributes) {
         url = reReplace(url, "^([a-zA-Z][a-zA-Z0-9+.-]*://[^/:?##]+)(:[0-9]+)?", "$1:" & port);
     }
     return function() {
-        var options = { url: url };
+        var request = http(url);
         if (len(username)) {
-            options.headers = { Authorization: "Basic " & toBase64(username & ":" & password) };
+            request.withBasicAuth(username, password);
         }
-        var response = deserializeJSON(http(options).get());
+        var response = request.send();
+        // A failed request returns a result; the task must still fail, so its onFailure handlers run.
+        if (request.hasError()) {
+            throw(object = request.getException());
+        }
         if (publish && len(path) && len(file)) {
             var target = path & "/" & file;
             if (overwrite || !fileExists(target)) {
                 directoryCreate(path, true, true);
-                fileWrite(target, response.body ?: "");
+                fileWrite(target, response.fileContent);
             }
         }
         return response;
@@ -2113,12 +2117,12 @@ function __bxScheduleApply(task, attributes) {
         task.onFailure(function(t, error) { t.disable(); });
     } else if (lCase(onException) == "invokehandler" && len(eventHandler)) {
         task.onFailure(function(t, error) {
-            try { http({ url: eventHandler }).get(); } catch (any e) { }
+            try { http(eventHandler).send(); } catch (any e) { }
         });
     }
     if (len(onComplete)) {
         task.after(function(t, result) {
-            try { http({ url: onComplete }).get(); } catch (any e) { }
+            try { http(onComplete).send(); } catch (any e) { }
         });
     }
     task.setMetaKey("retryCount", __bxScheduleAttr(attributes, "retryCount", 3));
@@ -2493,4 +2497,12 @@ function __bxSocketAccepting(socket) {
 function __bxSocketClosed(socket) {
     socket.__log("information", socket.toString() & " closed");
     __bxSocketCall(socket, socket.__handlers().close, socket);
+}
+
+/**
+ * `request.sendAsync()`: runs `send()` on its own fiber and returns its future. The `http()` request object calls
+ * it by name, so tree shaking keeps it whenever a program uses `http()`.
+ */
+function __bxHttpSendAsync(request) {
+    return asyncRun(() => request.send());
 }

@@ -13,6 +13,10 @@ const BUILTIN_POINTS: &[&str] = &[
     "preFunctionInvoke",
     "postFunctionInvoke",
     "onFunctionException",
+    "onHTTPRequest",
+    "onHTTPRawResponse",
+    "onHTTPResponse",
+    "onHTTPError",
 ];
 
 /// The name of the VM global that holds the interception points of `pool`.

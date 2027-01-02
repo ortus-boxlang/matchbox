@@ -148,7 +148,7 @@ fn db_info(vm: &mut dyn BxVM, id: usize) -> Result<(), String> {
     };
     let request = InfoRequest { kind, table, pattern: text(vm, "pattern"), filter, dbname: text(vm, "dbname") };
     let result = driver.database_info(&request).map_err(|message| raise(vm, "database", message))?;
-    let query = crate::datasource::BxQuery::from_result(result);
+    let query = crate::query::BxQuery::from_result(result);
     let value = BxValue::new_ptr(vm.native_object_new(std::rc::Rc::new(std::cell::RefCell::new(query))));
     if let Some(name) = text(vm, "name") {
         super::cache_component::set_variable(vm, &name, value)?;

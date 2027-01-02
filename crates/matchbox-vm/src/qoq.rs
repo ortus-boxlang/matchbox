@@ -1,4 +1,4 @@
-use crate::datasource::traits::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
+use crate::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;

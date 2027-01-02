@@ -8,8 +8,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::traits::{QueryColumn, QueryParam, QueryResult, SqlValue};
-use super::{BxQuery, sql_to_bx};
+use super::traits::{QueryParam};
+
+use crate::query::{QueryColumn, QueryResult, SqlValue};
+use crate::query::{BxQuery, sql_to_bx};
 use crate::types::{BxNativeObject, BxVM, BxValue};
 
 /// What a finished statement reports. The `result` details of `queryExecute` and

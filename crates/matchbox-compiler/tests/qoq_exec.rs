@@ -6,7 +6,7 @@ use matchbox_compiler::qoq::{
     QuerySource, SourceColumnUsage, execute, execute_with_source_resolver, parse,
     source_column_dependency_plan,
 };
-use matchbox_vm::datasource::traits::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
+use matchbox_vm::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
 
 fn table(columns: &[&str], rows: Vec<Vec<SqlValue>>) -> QueryResult {
     QueryResult {

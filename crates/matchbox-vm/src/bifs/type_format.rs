@@ -171,16 +171,8 @@ fn is_query_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> 
     if !val.is_ptr() {
         return Ok(BxValue::new_bool(false));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Some(id) = val.as_gc_id() {
-            if vm.native_object_query_row_count(id).is_some() {
-                return Ok(BxValue::new_bool(true));
-            }
-        }
-    }
-    let _ = vm;
-    Ok(BxValue::new_bool(false))
+    let is_query = val.as_gc_id().is_some_and(|id| vm.native_object_query_row_count(id).is_some());
+    Ok(BxValue::new_bool(is_query))
 }
 
 fn is_range_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, String> {

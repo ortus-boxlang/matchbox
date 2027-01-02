@@ -40,6 +40,8 @@ sha2 = "0.10"
 sha1 = { version = "0.10", optional = true }
 md-5 = "0.10"
 hmac = { version = "0.12", optional = true }
+md4 = { version = "0.10", optional = true }
+url = { version = "2.5", optional = true }
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize", "pkcs8", "alloc"], optional = true }
 digest = { version = "0.10", optional = true }
 aes = { version = "0.8", optional = true }
@@ -58,7 +60,7 @@ notify = "8.0.0"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 matchbox-plugin-sdk = { version = "0.1", path = "../matchbox-plugin-sdk" }
 jni = { version = "0.21.1", features = ["invocation"], optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "http2"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 socket2 = { version = "0.6", features = ["all"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
@@ -93,7 +95,7 @@ js = ["timezones", "wasm-bindgen", "wasm-bindgen-futures", "js-sys", "web-sys", 
 js-host-abi = []
 jit = ["cranelift-jit", "cranelift-frontend", "cranelift-codegen", "cranelift-module", "cranelift-native"]
 bif-io = ["walkdir", "fs_extra", "filetime", "encoding_rs", "globset"]
-bif-http = ["reqwest", "rustls"]
+bif-http = ["reqwest", "rustls", "flate2", "encoding_rs", "hmac", "md4", "p12-keystore", "webpki-roots", "url"]
 bif-socket = ["bif-io", "rustls", "socket2", "rustls-native-certs", "webpki-roots", "p12-keystore"]
 bif-zip = ["zip", "tar", "flate2", "bzip2"]
 bif-crypto = ["sha1", "hmac", "digest", "aes", "cipher", "des", "blowfish", "ed25519-dalek"]

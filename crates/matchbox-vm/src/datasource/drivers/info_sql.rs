@@ -5,7 +5,9 @@
 //! script reads the same names on every database. SQLite has its own module, [`super::sqlite_info`], because it has
 //! no `information_schema`.
 
-use crate::datasource::traits::{DbDriver, InfoKind, InfoRequest, QueryColumn, QueryColumnType, QueryParam, QueryResult, SqlValue};
+use crate::datasource::traits::{DbDriver, InfoKind, InfoRequest, QueryParam};
+
+use crate::query::{QueryColumn, QueryColumnType, QueryResult, SqlValue};
 
 /// The SQL dialects this module speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
