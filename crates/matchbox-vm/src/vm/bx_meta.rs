@@ -6,8 +6,8 @@
 //! [`ClassMetadata`](crate::types::class_metadata::ClassMetadata); the source path, which MatchBox does not keep,
 //! is present with an empty value.
 use super::{VM, gc::GcObject};
-use crate::types::class_metadata::Annotations;
-use crate::types::{BxClass, BxNativeObject, BxVM, BxValue, Constant, FunctionInfo, FunctionKind, Tracer};
+use crate::types::class_metadata::is_silent;
+use crate::types::{BxClass, BxNativeObject, BxVM, BxValue, FunctionInfo, FunctionKind, Tracer};
 use std::ffi::c_void;
 use std::rc::Rc;
 
@@ -207,15 +207,10 @@ impl VM {
             let value = BxValue::new_ptr(self.string_new(value.to_string()));
             self.struct_set(meta, key, value);
         }
-        let silent = declared.annotations.iter().any(|(name, value)| name.eq_ignore_ascii_case("output") && match value {
-            Constant::Boolean(flag) => !flag,
-            Constant::String(text) => text.to_string().eq_ignore_ascii_case("false"),
-            _ => false,
-        });
-        self.struct_set(meta, "output", BxValue::new_bool(!silent));
+        self.struct_set(meta, "output", BxValue::new_bool(!is_silent(&declared.annotations)));
         let documentation = crate::bifs::documentation_struct(self, &declared.documentation);
         self.struct_set(meta, "documentation", documentation);
-        let annotations = self.annotations_struct(&declared.annotations);
+        let annotations = crate::bifs::annotations_struct(self, &declared.annotations);
         self.struct_set(meta, "annotations", annotations);
         let inner = BxValue::new_ptr(self.struct_new());
         self.struct_set(meta, "innerClasses", inner);
@@ -255,12 +250,12 @@ impl VM {
                 self.struct_set(entry, key, name);
             }
             for (key, annotation) in [("type", "type"), ("defaultValue", "default")] {
-                let value = property.annotation(annotation).map_or(BxValue::new_null(), |value| self.annotation_value(value));
+                let value = property.annotation(annotation).map_or(BxValue::new_null(), |value| crate::bifs::annotation_value(self, value));
                 self.struct_set(entry, key, value);
             }
             let documentation = crate::bifs::documentation_struct(self, &property.documentation);
             self.struct_set(entry, "documentation", documentation);
-            let annotations = self.annotations_struct(&property.annotations);
+            let annotations = crate::bifs::annotations_struct(self, &property.annotations);
             self.struct_set(entry, "annotations", annotations);
             self.array_push(properties, BxValue::new_ptr(entry));
         }
@@ -283,25 +278,5 @@ impl VM {
         let name = BxValue::new_ptr(self.string_new(name.clone()));
         self.struct_set(empty, "name", name);
         BxValue::new_ptr(empty)
-    }
-
-    /// Annotations as a struct of name to value.
-    fn annotations_struct(&mut self, annotations: &Annotations) -> BxValue {
-        let result = self.struct_new();
-        for (name, value) in annotations {
-            let value = self.annotation_value(value);
-            self.struct_set(result, name, value);
-        }
-        BxValue::new_ptr(result)
-    }
-
-    /// A literal annotation value as a BoxLang value; null for anything that is not a literal.
-    fn annotation_value(&mut self, value: &Constant) -> BxValue {
-        match value {
-            Constant::String(text) => BxValue::new_ptr(self.string_new(text.to_string())),
-            Constant::Number(number) => BxValue::new_whole(*number),
-            Constant::Boolean(flag) => BxValue::new_bool(*flag),
-            _ => BxValue::new_null(),
-        }
     }
 }

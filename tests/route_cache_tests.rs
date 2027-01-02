@@ -290,7 +290,9 @@ fn private_entry_cache_variants_shape_transitions_clone_and_serde_are_mode_aware
     assert!(Arc::ptr_eq(&chunk.program, &snapshot.program));
     let bytes = bincode::serialize(&*chunk).unwrap();
     let decoded: Chunk = bincode::deserialize(&bytes).unwrap();
-    assert_eq!(decoded, chunk.clone_without_runtime_caches());
+    let mut stored = chunk.clone_without_runtime_caches();
+    stored.set_source(String::new()); // A stored program never has its source.
+    assert_eq!(decoded, stored);
     assert_eq!(decoded.cache_get(site), None);
     for (shape, index) in [(10, 2), (20, 3), (30, 4), (40, 5)] {
         chunk.cache_add_shape(site + 1, shape, index);

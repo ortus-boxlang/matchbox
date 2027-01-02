@@ -51,16 +51,24 @@ struct Settings {
     resources: bool,
 }
 
-/// Compile modules to embed in an app build.
-pub fn prepare(modules: &[ModuleInfo], target: &str) -> Result<Vec<Module>> {
-    prepare_modules(modules, target, Settings { allow_remote: true, publish: false, resources: true })
+/// Compiles modules to embed in an app build or to run now. The documentation of their classes is left out unless
+/// `keep_documentation`.
+///
+/// # Errors
+/// Fails when a module does not compile or has no library for `target`.
+pub fn prepare(modules: &[ModuleInfo], target: &str, keep_documentation: bool) -> Result<Vec<Module>> {
+    let mut compiled = prepare_modules(modules, target, Settings { allow_remote: true, publish: false, resources: true })?;
+    if !keep_documentation {
+        compiled.iter_mut().for_each(Module::strip_documentation);
+    }
+    Ok(compiled)
 }
 
 /// What `matchbox --build-module` is asked to leave out of a bundle.
 #[derive(Clone, Copy, Default)]
 pub struct BundleOptions {
-    /// Keep the source text in the bundle (it is stripped by default).
-    pub keep_source: bool,
+    /// Keep the documentation blocks of the classes.
+    pub keep_documentation: bool,
     /// Leave out the module's `resources/` folder.
     pub no_resources: bool,
 }
@@ -68,8 +76,8 @@ pub struct BundleOptions {
 /// Compile a module and its nested modules into one bundle for `target`.
 ///
 /// `modules` is the module tree from discovery. A `.bxb` bundle inside a module's `modules/` folder is
-/// merged in as a nested module of it. Source text and build-machine paths are stripped unless
-/// `options.keep_source`.
+/// merged in as a nested module of it. The documentation of the classes is left out unless
+/// `options.keep_documentation`.
 ///
 /// # Errors
 /// Returns an error when a module needs native source compilation, has no prebuilt library for `target`,
@@ -95,12 +103,8 @@ pub fn build_bundle(modules: &[ModuleInfo], target: &str, options: BundleOptions
     let mut compiled = matchbox_vm::module_bundle::order_modules(compiled)?;
     // The root module comes first, then its nested modules, parents before children.
     compiled.reverse();
-    if !options.keep_source {
-        for module in &mut compiled {
-            module.descriptor.strip_source();
-            module.bifs.strip_source();
-            module.classes.iter_mut().for_each(|class| class.chunk.strip_source());
-        }
+    if !options.keep_documentation {
+        compiled.iter_mut().for_each(Module::strip_documentation);
     }
     Ok(ModuleBundle::new(compiled))
 }

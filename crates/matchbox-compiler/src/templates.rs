@@ -268,8 +268,7 @@ fn compile_one(path: &Path, key: &str, runtime_module_classes: bool) -> Result<(
     compiler.root_dir = compiler.source_dir.clone();
     // A class file is compiled only to check it and to find what it uses; it is not packed.
     let compiled = if declares_class(&ast) { compiler.compile(&ast, &source) } else { compiler.compile_template(&ast, &source) };
-    let mut chunk = compiled.map_err(|e| anyhow::anyhow!("{e}"))?;
-    chunk.strip_source();
+    let chunk = compiled.map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok((chunk, ast))
 }
 

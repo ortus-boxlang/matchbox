@@ -5,13 +5,37 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Constant;
-
 /// The parts of a `/** ... */` block: `hint` for the text before the first tag, then one entry per `@tag`.
 pub type Documentation = Vec<(String, String)>;
 
-/// Declared annotations in source order, with literal values. One without a value is an empty string.
-pub type Annotations = Vec<(String, Constant)>;
+/// The value of an annotation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AnnotationValue {
+    /// A string or a bare word. Empty for an annotation without a value.
+    Text(String),
+    /// A number.
+    Number(f64),
+    /// `true` or `false`.
+    Boolean(bool),
+    /// `null`.
+    Null,
+    /// An array, or the several values of `@name( 1, 2 )`.
+    Array(Vec<AnnotationValue>),
+    /// A struct, its members in source order.
+    Struct(Vec<(String, AnnotationValue)>),
+}
+
+/// Declared annotations in source order. When a name repeats, the last value counts.
+pub type Annotations = Vec<(String, AnnotationValue)>;
+
+/// Whether `annotations` say `output=false`.
+pub fn is_silent(annotations: &Annotations) -> bool {
+    annotations.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case("output")).is_some_and(|(_, value)| match value {
+        AnnotationValue::Boolean(flag) => !flag,
+        AnnotationValue::Text(text) => text.eq_ignore_ascii_case("false"),
+        _ => false,
+    })
+}
 
 /// What the source of a class says about the class, its properties and its methods.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -53,8 +77,8 @@ pub struct PropertyMetadata {
 
 impl PropertyMetadata {
     /// The literal value of an annotation, or `None` when the property does not have it.
-    pub fn annotation(&self, name: &str) -> Option<&Constant> {
-        self.annotations.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+    pub fn annotation(&self, name: &str) -> Option<&AnnotationValue> {
+        self.annotations.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
     }
 }
 
@@ -65,6 +89,7 @@ pub struct MethodMetadata {
     pub name: String,
     /// The method's documentation block, without the tags that describe a parameter.
     pub documentation: Documentation,
-    /// The description of each parameter that has one, by parameter name.
-    pub parameters: Vec<(String, String)>,
+    /// The documentation of each parameter, in the order of the signature. Empty when the program was built without
+    /// documentation.
+    pub parameters: Vec<Documentation>,
 }

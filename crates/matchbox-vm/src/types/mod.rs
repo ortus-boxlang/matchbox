@@ -858,8 +858,10 @@ pub struct MethodSignature {
     pub public_instance: bool,
     /// The return type as written, `None` when the function declares none. `result` is its lower case form, or `any`.
     pub declared_result: Option<String>,
-    /// The annotations written after the parameter list (`hint`, `output` and so on), in source order, values as text.
-    pub annotations: Vec<(String, String)>,
+    /// The annotations before the function and after its parameter list, in source order.
+    pub annotations: class_metadata::Annotations,
+    /// The annotations of each parameter. Same length and order as `parameters`.
+    pub parameter_annotations: Vec<class_metadata::Annotations>,
     /// The default of each parameter, as text, for a literal default; `None` for no default or any other expression.
     /// Same length and order as `parameters`.
     pub defaults: Vec<Option<String>>,

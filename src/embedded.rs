@@ -216,6 +216,7 @@ fn compile_source_file_with_kind(
     )
     .with_context(|| format!("Failed to compile {}", path.display()))?;
     chunk.reconstruct_functions();
+    chunk.strip_documentation();
     matchbox_vm::types::shared::encode(&chunk).with_context(|| format!("Failed to serialize {}", path.display()))
 }
 

@@ -1,0 +1,51 @@
+@Shelf( "top" )
+@Sizes( 1, 2 )
+@Options( { depth : 2, "tags" : [ "a", true ] } )
+@cache-for( -5 )
+@app.name( word )
+@Nothing( null )
+@Same( 1 )
+class app.area="tools" log-level=3 implements="Marked" accessors=true same=2 list=[ 1, "x" ] bare=word late="#now()#" {
+
+	@Inject( "logger" )
+	@Limits( 1, 2 )
+	property string log hint="Where messages go" tags=[ "b" ];
+
+	@Same( 1 )
+	property name="size" type="numeric" same=2 a.b="1" c.d cache-for=5;
+
+	/**
+	 * Documentation is not an annotation.
+	 */
+	@Summary( "Adds a task" )
+	@Hidden
+	public string function add(
+		required string title hint="What to do",
+		numeric level=2 min=1 max=5 advanced,
+		words tags:[ "x" ] extends="list"
+	) every="5 minutes" quiet same=word late="#now()#" {
+		return title;
+	}
+
+	@Hidden static function shared() {}
+
+	/**
+	 * Annotations and tags named after an argument are the argument's.
+	 *
+	 * @title What to do
+	 * @title.since 1.2
+	 */
+	@Summary( "Changes a task" )
+	@title.description( "What to do" )
+	@Title.options( [ 1, 2 ] )
+	@title.range( { min : 1 } )
+	@title.flag
+	@title.a.b( 1 )
+	@title.hint( "before" )
+	@other.hint( "stays" )
+	@level( "the function's" )
+	public function change( required string title hint="inline" cache-for=1 a.c=2, numeric level=1 ) level.max=5 cache-for=3 x.y=4 {}
+
+	@Open( [ word ] ) private function inner( a x.y="1" cache-for="2" ) access="nobody" {}
+
+}

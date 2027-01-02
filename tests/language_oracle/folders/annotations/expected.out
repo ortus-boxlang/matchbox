@@ -1,0 +1,16 @@
+class {accessors=true, app.area=tools, app.name=word, bare=word, cache-for=-5, implements=Marked, late=<Runtime Expression>, list=[1, x], log-level=3, nothing=null, options={depth=2, tags=[a, true]}, same=2, shelf=top, sizes=[1, 2]}
+property log {default=null, hint=Where messages go, inject=logger, limits=[1, 2], name=log, tags=[b], type=string}
+property size {a.b=1, c.d=, cache-for=5, default=null, name=size, same=1, type=numeric}
+add {every=5 minutes, hidden=, late=<Runtime Expression>, quiet=, same=word, summary=Adds a task}
+  title {hint=What to do} {}
+  level {advanced=, max=5, min=1} {}
+  words {extends=list, tags=[x]} {}
+shared {hidden=}
+change {cache-for=3, level=the function's, other.hint=stays, summary=Changes a task, x.y=4}
+  title {a.b=1, a.c=2, cache-for=1, description=What to do, flag=, hint=before, options=[1, 2], range={min=1}} {hint=What to do, since=1.2}
+  level {max=5} {}
+inner {access=nobody, open=<Runtime Expression>}
+  a {cache-for=2, x.y=1} {}
+loose {hint=L, loose=1} {hint=A}
+literal {hint=F} {hint=A}
+arrow {hint=A}

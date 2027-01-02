@@ -95,8 +95,8 @@ pub fn compile_with_treeshaking(
     let final_prelude_stmts: Vec<Statement> = final_prelude_stmts
         .into_iter()
         .map(|mut stmt| {
-            if let StatementKind::FunctionDecl { attributes, .. } = &mut stmt.kind {
-                attributes.push(crate::ast::Attribute { name: BUILTIN_ATTRIBUTE.into(), args: Vec::new() });
+            if let StatementKind::FunctionDecl { modifiers, .. } = &mut stmt.kind {
+                modifiers.annotations.push(crate::ast::Attribute { name: BUILTIN_ATTRIBUTE.into(), args: Vec::new() });
             }
             stmt
         })
@@ -175,11 +175,11 @@ fn tree_shake_stmts(
 
     for stmt in pool {
         if let StatementKind::FunctionDecl {
-            name, attributes, ..
+            name, modifiers, ..
         } = &stmt.kind
         {
             pool_map.insert(name.to_lowercase(), stmt.clone());
-            for attr in attributes {
+            for attr in &modifiers.annotations {
                 if attr.name.to_lowercase() == "matchbox-keep" {
                     forced.push(name.to_lowercase());
                 }
@@ -190,10 +190,10 @@ fn tree_shake_stmts(
     // Also honour @matchbox-keep on user-defined functions.
     for stmt in user_ast {
         if let StatementKind::FunctionDecl {
-            name, attributes, ..
+            name, modifiers, ..
         } = &stmt.kind
         {
-            for attr in attributes {
+            for attr in &modifiers.annotations {
                 if attr.name.to_lowercase() == "matchbox-keep" {
                     forced.push(name.to_lowercase());
                 }

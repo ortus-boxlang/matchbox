@@ -164,7 +164,7 @@ impl<'a> Export<'a> {
         )
     }
     fn params(&self, params: &[FunctionParam]) -> Value {
-        json!(params.iter().map(|param| self.node("BoxArgumentDeclaration", None, json!({"name":param.name,"type":param.type_name,"required":param.required,"value":self.optional(&param.default_value),"annotations":[],"documentation":[]}))).collect::<Vec<_>>())
+        json!(params.iter().map(|param| self.node("BoxArgumentDeclaration", None, json!({"name":param.name,"type":param.type_name,"required":param.required,"value":self.optional(&param.default_value),"annotations":self.attributes(&param.annotations),"documentation":[]}))).collect::<Vec<_>>())
     }
     fn body(&self, body: &FunctionBody) -> Value {
         match body {
@@ -205,7 +205,6 @@ impl<'a> Export<'a> {
             }
             StatementKind::FunctionDecl {
                 name,
-                attributes,
                 modifiers,
                 return_type,
                 params,
@@ -217,7 +216,7 @@ impl<'a> Export<'a> {
                     ("type", return_type.as_ref().map(|name| self.return_type(name)).unwrap_or(Value::Null)),
                     ("accessModifier", modifiers.access.as_ref().map(|name| self.enum_value("BoxFunctionDeclaration", &capitalize(name))).unwrap_or(Value::Null)),
                     ("modifiers", [("Static", modifiers.is_static), ("Abstract", modifiers.is_abstract), ("Final", modifiers.is_final)].iter().filter(|(_, enabled)| *enabled).map(|(name, _)| self.enum_value("BoxFunctionDeclaration", name)).collect()),
-                    ("annotations", self.attributes(attributes)), ("documentation", json!([])),
+                    ("annotations", self.attributes(&modifiers.annotations)), ("documentation", json!([])),
                 ]),
             ),
             StatementKind::ClassDecl {
@@ -235,15 +234,15 @@ impl<'a> Export<'a> {
                     ("annotations", self.attributes(attributes)), ("modifiers", json!({"abstract":modifiers.is_abstract,"final":modifiers.is_final})),
                     ("body", members.iter().filter_map(|member| if let ClassMember::Statement(stmt) = member { Some(self.statement(stmt)) } else { None }).collect()),
                     ("properties", members.iter().filter_map(|member| if let ClassMember::Property(property) = member { Some(self.node("BoxProperty", Some(property.span), Value::from_iter([
-                        ("name", json!(property.name)), ("annotations", property.annotations.iter().map(|annotation| self.node("BoxAnnotation", Some(annotation.span), Value::from_iter([
+                        ("name", json!(property.name)), ("leadingAnnotations", self.attributes(&property.leading_annotations)), ("annotations", property.annotations.iter().map(|annotation| self.node("BoxAnnotation", Some(annotation.span), Value::from_iter([
                             ("key", self.node("BoxFQN", Some(annotation.key_span), json!({"value":annotation.key}))), ("value", self.optional(&annotation.value)),
                         ]))).collect()), ("documentation", json!([])),
                     ]))) } else { None }).collect()),
                 ]),
             ),
-            StatementKind::InterfaceDecl { name, extends, members } => (
+            StatementKind::InterfaceDecl { name, annotations, extends, members } => (
                 "BoxInterface",
-                Value::from_iter([("name", json!(name)), ("extends", json!(extends)), ("body", self.statements(members))]),
+                Value::from_iter([("name", json!(name)), ("annotations", self.attributes(annotations)), ("extends", json!(extends)), ("body", self.statements(members))]),
             ),
             StatementKind::Import { path, alias } => (
                 "BoxImport",
@@ -575,6 +574,7 @@ impl<'a> Export<'a> {
             }
             Literal::Function {
                 params,
+                annotations,
                 body,
                 is_lambda,
             } => (
@@ -583,7 +583,7 @@ impl<'a> Export<'a> {
                 } else {
                     "BoxClosure"
                 },
-                Value::from_iter([("args", self.params(params)), ("body", self.body(body))]),
+                Value::from_iter([("args", self.params(params)), ("annotations", self.attributes(annotations)), ("body", self.body(body))]),
             ),
         };
         self.node(kind, span, fields)

@@ -6,7 +6,7 @@ use crate::ast::{
 use crate::parser;
 use anyhow::{Context, Result, bail};
 use matchbox_vm::Chunk;
-use matchbox_vm::types::class_metadata::Annotations;
+use matchbox_vm::types::class_metadata::{AnnotationValue, Annotations};
 use matchbox_vm::types::{
     BxClass, BxCompiledFunction, BxInterface, ClassModifiers as VmClassModifiers, Constant,
     FunctionKind, FunctionModifiers as VmFunctionModifiers, Shared, box_string::BoxString,
@@ -256,7 +256,7 @@ fn remember_file(key: String, file: CachedFile) {
 
 /// The annotations on a class line as metadata: the ones the parser took out (`extends`, `implements`) first.
 fn class_annotations(attributes: &[Attribute], extends: Option<&str>, implements: &[String]) -> Annotations {
-    let text = |text: &str| Constant::String(BoxString::new(text));
+    let text = |text: &str| AnnotationValue::Text(text.to_string());
     let mut annotations = Annotations::new();
     if let Some(parent) = extends {
         annotations.push(("extends".to_string(), text(parent)));
@@ -264,10 +264,7 @@ fn class_annotations(attributes: &[Attribute], extends: Option<&str>, implements
     if !implements.is_empty() {
         annotations.push(("implements".to_string(), text(&implements.join(","))));
     }
-    for attribute in attributes.iter().filter(|attribute| attribute.name != SOURCE_FILE_ATTRIBUTE) {
-        let value = class_metadata::annotation_value(attribute.args.first().map(|argument| &argument.value));
-        annotations.push((attribute.name.clone(), value));
-    }
+    annotations.extend(class_metadata::declared_annotations(attributes));
     annotations
 }
 
@@ -470,7 +467,7 @@ impl Compiler {
     /// # Errors
     /// Fails when the function body does not compile.
     fn compile_function_decl(&mut self, stmt: &Statement, is_last: bool) -> Result<()> {
-        let StatementKind::FunctionDecl { name, modifiers, params, body, attributes, .. } = &stmt.kind else {
+        let StatementKind::FunctionDecl { name, modifiers, params, body, .. } = &stmt.kind else {
             return Ok(());
         };
         if let FunctionBody::Abstract = body {
@@ -480,7 +477,7 @@ impl Compiler {
         let kind = if self.is_function { FunctionKind::Nested } else { FunctionKind::Udf };
         let mut func = self.compile_function(name, params, body, modifiers.clone(), kind)?;
         // The library tags its own functions (see `matchbox_compiler::BUILTIN_ATTRIBUTE`).
-        func.builtin = !self.is_function && attributes.iter().any(|attribute| attribute.name == crate::BUILTIN_ATTRIBUTE);
+        func.builtin = !self.is_function && modifiers.annotations.iter().any(|attribute| attribute.name == crate::BUILTIN_ATTRIBUTE);
         let func_idx = self.chunk.add_constant(Constant::CompiledFunction(func));
         if self.is_repl && is_last {
             self.chunk.emit1(op::CONSTANT, func_idx, stmt.line as u32);
@@ -724,7 +721,6 @@ impl Compiler {
                             StatementKind::StaticInitializer(body) => static_body.extend_from_slice(body),
                             StatementKind::FunctionDecl {
                                 name: func_name,
-                                attributes,
                                 modifiers,
                                 return_type,
                                 params,
@@ -734,7 +730,7 @@ impl Compiler {
                                 if bodyless != modifiers.is_abstract || (bodyless && !class_modifiers.is_abstract) {
                                     bail!("Abstract method {func_name} must have no body and be declared abstract on an abstract class");
                                 }
-                                signatures.push(Self::method_signature(func_name, return_type.as_deref(), params, modifiers, bodyless));
+                                signatures.push(Self::method_signature(func_name, return_type.as_deref(), params, modifiers, bodyless, FunctionKind::Udf));
                                 if bodyless { continue; } // A contract is not a callable method.
 
                                 if let Some(parent_name) = extends.as_ref() {
@@ -778,7 +774,7 @@ impl Compiler {
                                     modifiers.clone(),
                                     FunctionKind::Udf,
                                 )?;
-                                func.modifiers.interception_point = attributes.iter().any(|attribute| attribute.name.eq_ignore_ascii_case("interceptionPoint"));
+                                func.modifiers.interception_point = modifiers.annotations.iter().any(|attribute| attribute.name.eq_ignore_ascii_case("interceptionPoint"));
                                 methods.insert(func_name.to_lowercase(), func);
                             }
                             _ => {
@@ -818,7 +814,7 @@ impl Compiler {
                                 captured_scopes: Vec::new(),
                                 chunk: getter_chunk,
                             };
-                            signatures.push(Self::method_signature(&getter_name, None, &[], &Default::default(), false));
+                            signatures.push(Self::method_signature(&getter_name, None, &[], &Default::default(), false, FunctionKind::Udf));
                             methods.insert(getter_name.to_lowercase(), func);
                         }
 
@@ -954,7 +950,7 @@ impl Compiler {
                     .emit1(op::DEFINE_GLOBAL, name_idx as u32, stmt.line as u32);
                 Ok(())
             }
-            StatementKind::InterfaceDecl { name, extends, members } => {
+            StatementKind::InterfaceDecl { name, extends, members, .. } => {
                 let mut methods = HashMap::new();
                 let mut ancestors = Vec::new();
                 for parent_name in extends {
@@ -967,7 +963,6 @@ impl Compiler {
                 for member in members {
                     if let StatementKind::FunctionDecl {
                         name: func_name,
-                        attributes: _,
                         modifiers,
                         return_type,
                         params,
@@ -984,7 +979,7 @@ impl Compiler {
                             method_compiler.current_line = member.line;
                             let mut flags = modifiers.clone();
                             flags.is_abstract = matches!(body, FunctionBody::Abstract);
-                            let signature = Self::method_signature(func_name, return_type.as_deref(), params, &flags, flags.is_abstract);
+                            let signature = Self::method_signature(func_name, return_type.as_deref(), params, &flags, flags.is_abstract, FunctionKind::Udf);
                             let mut func = method_compiler.compile_function(func_name, params, body, flags, FunctionKind::Udf)?;
                             func.chunk.add_constant(Constant::MethodSignatures(vec![signature]));
                             Some(func)
@@ -1124,6 +1119,7 @@ impl Compiler {
                         value: Expression::new(
                             ExpressionKind::Literal(Literal::Function {
                                 params: Vec::new(),
+                                annotations: Vec::new(),
                                 body: FunctionBody::Block(body.clone()),
                                 is_lambda: false,
                             }),
@@ -2546,6 +2542,7 @@ impl Compiler {
                 }
                 Literal::Function {
                     params,
+                    annotations,
                     body,
                     is_lambda,
                 } => {
@@ -2554,7 +2551,7 @@ impl Compiler {
                         &anon_name,
                         &params,
                         &body,
-                        AstFunctionModifiers::default(),
+                        AstFunctionModifiers { annotations: annotations.clone(), ..Default::default() },
                         if *is_lambda {
                             FunctionKind::Lambda
                         } else {
@@ -3461,13 +3458,20 @@ impl Compiler {
         }
     }
 
-    fn method_signature(name: &str, result: Option<&str>, params: &[crate::ast::FunctionParam], flags: &AstFunctionModifiers, is_abstract: bool) -> matchbox_vm::types::MethodSignature {
+    fn method_signature(name: &str, result: Option<&str>, params: &[crate::ast::FunctionParam], flags: &AstFunctionModifiers, is_abstract: bool, kind: FunctionKind) -> matchbox_vm::types::MethodSignature {
+        // BoxLang gives `@parameter.name` to the parameter for a declared function only, not for a function literal.
+        let (annotations, parameter_annotations) = if matches!(kind, FunctionKind::Closure | FunctionKind::Lambda) {
+            (class_metadata::declared_annotations(&flags.annotations).collect(), class_metadata::parameter_annotations(params))
+        } else {
+            class_metadata::function_annotations(&flags.annotations, params)
+        };
         matchbox_vm::types::MethodSignature {
             name: name.to_ascii_lowercase(), result: result.unwrap_or("any").to_ascii_lowercase(),
             parameters: params.iter().map(|p| (p.name.clone(), p.type_name.as_deref().unwrap_or("any").to_owned(), p.required)).collect(),
             public_instance: !flags.is_static && !flags.access.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("private")), is_abstract,
             declared_result: flags.return_type.clone(),
-            annotations: flags.annotations.clone(),
+            annotations,
+            parameter_annotations,
             defaults: params.iter().map(|p| p.default_value.as_ref().and_then(|value| match &value.kind {
                 ExpressionKind::Literal(Literal::String(parts)) if parts.iter().all(|part| matches!(part, StringPart::Text(_))) => {
                     Some(parts.iter().map(|part| if let StringPart::Text(text) = part { text.as_str() } else { "" }).collect())
@@ -3664,7 +3668,7 @@ impl Compiler {
         // Keep declaration metadata on the callable itself, including closures/lambdas
         // that do not belong to a class. Do not evaluate parameter defaults to inspect it.
         if !matches!(kind, FunctionKind::ComponentBody | FunctionKind::StaticInitializer) {
-            sub_compiler.chunk.add_constant(Constant::MethodSignatures(vec![Self::method_signature(name, None, params, &modifiers, modifiers.is_abstract)]));
+            sub_compiler.chunk.add_constant(Constant::MethodSignatures(vec![Self::method_signature(name, None, params, &modifiers, modifiers.is_abstract, kind)]));
         }
         Ok(BxCompiledFunction {
             name: name.to_string(),

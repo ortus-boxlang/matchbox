@@ -1,0 +1,7 @@
+@Shelf( "top" )
+interface level=2 quiet {
+
+	@Summary( "Adds a task" )
+	string function add( required string title hint="What to do", numeric level=2 min=1, words tags:[ "x" ] ) every="5 minutes";
+
+}

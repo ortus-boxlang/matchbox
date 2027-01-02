@@ -28,7 +28,7 @@ use wasm_bindgen_futures::JsFuture;
 #[cfg(target_arch = "wasm32")]
 use web_sys::window;
 
-const MAGIC_FOOTER: &[u8; 8] = b"BOXLANG\x02"; // \x02: classes and interfaces are stored once (types::shared)
+const MAGIC_FOOTER: &[u8; 8] = b"BOXLANG\x03"; // \x03: no source text, typed annotations; \x02: classes and interfaces are stored once (types::shared)
 const WASI_HTTP_EMBED_MAGIC: &[u8; 8] = b"MBWH\0\0\0\x01";
 const WASI_HTTP_EMBED_CAPACITY: usize = 4 * 1024 * 1024;
 const WASI_HTTP_EMBED_DATA_CAPACITY: usize = WASI_HTTP_EMBED_CAPACITY - 12;
@@ -920,12 +920,12 @@ pub fn run() -> Result<()> {
 
     let no_shaking = cli.no_shaking;
     let no_std_lib = cli.no_std_lib;
-    let strip_source = cli.strip_source;
+    let keep_documentation = cli.keep_documentation;
     let is_serve = cli.serve;
     let webroot = cli.webroot.clone().unwrap_or_else(|| ".".to_string());
 
     if let Some(dir) = &cli.build_module {
-        return build_module(dir, cli.target.as_deref(), cli.output.as_deref(), cli.keep_source, cli.no_resources);
+        return build_module(dir, cli.target.as_deref(), cli.output.as_deref(), cli.keep_documentation, cli.no_resources);
     }
     if let Some(home) = &cli.modules_home {
         if !matches!(cli.target.as_deref(), Some("native")) && !cli.build {
@@ -1009,7 +1009,7 @@ pub fn run() -> Result<()> {
         // The program is generated; this path only names it in messages and is never read.
         let program = PathBuf::from(format!("{name}.module.bxs"));
         return process_file_with_args(
-            &program, is_build, target, keep_symbols, no_shaking, no_std_lib, strip_source, output.as_deref(),
+            &program, is_build, target, keep_symbols, no_shaking, no_std_lib, keep_documentation, output.as_deref(),
             &extra_module_paths, is_flash, chip, is_fast_deploy, is_watch, is_full_flash, esp32_web, script_args,
             ClassEntry::Module(name),
         );
@@ -1026,7 +1026,7 @@ pub fn run() -> Result<()> {
                     keep_symbols,
                     no_shaking,
                     no_std_lib,
-                    strip_source,
+                    keep_documentation,
                     output.as_deref(),
                     &extra_module_paths,
                     is_flash,
@@ -1045,7 +1045,7 @@ pub fn run() -> Result<()> {
                     keep_symbols,
                     no_shaking,
                     no_std_lib,
-                    strip_source,
+                    keep_documentation,
                     output.as_deref(),
                     &extra_module_paths,
                     is_flash,
@@ -1088,7 +1088,8 @@ struct CliOptions {
     fast_deploy: bool,
     no_shaking: bool,
     no_std_lib: bool,
-    strip_source: bool,
+    /// `--keep-documentation`: keep the documentation blocks of the classes in the compiled output.
+    keep_documentation: bool,
     serve: bool,
     target: Option<String>,
     /// `--platform NAME`: the operating system and processor of a `--target native` build.
@@ -1112,8 +1113,6 @@ struct CliOptions {
     build_module: Option<String>,
     /// `--modules-home PATH`: the folder a native app loads `.bxb` module bundles from at startup.
     modules_home: Option<String>,
-    /// `--keep-source`: keep source text in a module bundle.
-    keep_source: bool,
     /// `--no-resources`: leave a module's `resources/` folder out of its bundle.
     no_resources: bool,
     file: Option<String>,
@@ -1194,8 +1193,7 @@ fn parse_cli(args: &[String]) -> std::result::Result<CliOptions, String> {
             "--fast-deploy" => cli.fast_deploy = true,
             "--no-shaking" => cli.no_shaking = true,
             "--no-std-lib" => cli.no_std_lib = true,
-            "--strip-source" => cli.strip_source = true,
-            "--keep-source" => cli.keep_source = true,
+            "--keep-documentation" => cli.keep_documentation = true,
             "--no-resources" => cli.no_resources = true,
             "--serve" => cli.serve = true,
             "--list-platforms" => cli.list_platforms = true,
@@ -1302,13 +1300,10 @@ fn usage_text() -> String {
     let _ = writeln!(out, "  --resources <dir>   Add a folder of resource files (repeatable; resources/ next to the program is always used)");
     let _ = writeln!(out, "                      Read with resourceRead( path ); packed into native binaries");
     let _ = writeln!(out, "  --build-module <dir> Compile the module in <dir> and its nested modules to one .bxb bundle (--output <file>)");
-    let _ = writeln!(out, "                      Source text is stripped; --keep-source keeps it, --no-resources leaves out resources/");
+    let _ = writeln!(out, "                      --keep-documentation applies; --no-resources leaves out resources/");
     let _ = writeln!(out, "  --modules-home <path> With --target native: the folder the app loads .bxb module bundles from at startup");
     let _ = writeln!(out, "                      A relative path is taken from the user config folder; MATCHBOX_MODULES_HOME replaces it");
-    let _ = writeln!(out, "  --strip-source      Strip embedded source text from compiled output");
-    let _ = writeln!(out, 
-        "                      Errors still report file:line; native binaries fall back to disk for snippets"
-    );
+    let _ = writeln!(out, "  --keep-documentation  Keep the documentation blocks of classes in compiled output, for getMetadata()");
     let _ = writeln!(out, "  --serve             Start the built-in web server");
     let _ = writeln!(out, "  --port <number>     Web server port (default: 8080)");
     let _ = writeln!(out, "  --host <address>    Web server host (default: 127.0.0.1)");
@@ -2028,7 +2023,7 @@ pub fn process_file(
     keep_symbols: Vec<String>,
     no_shaking: bool,
     no_std_lib: bool,
-    strip_source: bool,
+    keep_documentation: bool,
     output: Option<&Path>,
     extra_module_paths: &[PathBuf],
     is_flash: bool,
@@ -2045,7 +2040,7 @@ pub fn process_file(
         keep_symbols,
         no_shaking,
         no_std_lib,
-        strip_source,
+        keep_documentation,
         output,
         extra_module_paths,
         is_flash,
@@ -2158,7 +2153,7 @@ fn process_file_with_args(
     keep_symbols: Vec<String>,
     no_shaking: bool,
     no_std_lib: bool,
-    strip_source: bool,
+    keep_documentation: bool,
     output: Option<&Path>,
     extra_module_paths: &[PathBuf],
     is_flash: bool,
@@ -2257,8 +2252,8 @@ fn process_file_with_args(
 
         chunk.reconstruct_functions();
 
-        if strip_source {
-            chunk.strip_source();
+        if (is_build || orig_target.is_some()) && !keep_documentation {
+            chunk.strip_documentation();
         }
 
         if is_build {
@@ -2268,7 +2263,7 @@ fn process_file_with_args(
             let bytes = if !uses_modules { matchbox_vm::types::shared::encode(&chunk)? } else {
                 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
                 { matchbox_vm::bundle::Application {
-                    chunk: chunk.clone(), modules: module_programs::prepare(&modules_info, matchbox_vm::bundle::TARGET)?,
+                    chunk: chunk.clone(), modules: module_programs::prepare(&modules_info, matchbox_vm::bundle::TARGET, keep_documentation)?,
                     resources: Default::default(), mappings: runtime_mappings(), modules_home: modules_home(),
                     scheduler: Some(scheduler_boot_chunk()?), templates: packed_templates,
                 }.append_to(&[])? }
@@ -2315,6 +2310,7 @@ fn process_file_with_args(
                     orig_chip,
                     esp32_web,
                     packed_templates,
+                    keep_documentation,
                 );
             }
 
@@ -2343,7 +2339,7 @@ fn process_file_with_args(
                         esp32_config.as_ref(),
                     )?;
                 }
-                _ => produce_native_binary(&chunk, source_path, output, &modules_info, packed_templates)?,
+                _ => produce_native_binary(&chunk, source_path, output, &modules_info, packed_templates, keep_documentation)?,
             }
         } else {
             // Register datasources from matchbox.toml only when actually running.
@@ -2375,7 +2371,7 @@ fn process_directory(
     keep_symbols: Vec<String>,
     no_shaking: bool,
     no_std_lib: bool,
-    strip_source: bool,
+    keep_documentation: bool,
     output: Option<&Path>,
     extra_module_paths: &[PathBuf],
     is_flash: bool,
@@ -2403,7 +2399,7 @@ fn process_directory(
         keep_symbols,
         no_shaking,
         no_std_lib,
-        strip_source,
+        keep_documentation,
         output,
         extra_module_paths,
         is_flash,
@@ -2559,7 +2555,7 @@ fn run_chunk_with_args(
         } else {
             #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
             {
-                let prepared = module_programs::prepare(modules, matchbox_vm::bundle::TARGET)?;
+                let prepared = module_programs::prepare(modules, matchbox_vm::bundle::TARGET, true)?;
                 if modules.iter().zip(&prepared).any(|(source, compiled)| source.has_native && compiled.artifact.is_none()) {
                     bail!("Source-only native modules require --target native; publish a prebuilt artifact for runtime loading");
                 }
@@ -2667,19 +2663,19 @@ fn load_wasm_custom_section() -> Result<Chunk> {
 /// `matchbox --build-module DIR`: compile the module in `dir` and the modules nested in it to one `.bxb` bundle.
 ///
 /// The bundle holds compiled code, the module's `resources/` folder and (for a Rust-backed module) the native
-/// library of `target`, so an app built with `--modules-home` loads it without a compiler. Source text is
-/// stripped unless `keep_source`.
+/// library of `target`, so an app built with `--modules-home` loads it without a compiler. The
+/// documentation of its classes is left out unless `keep_documentation`.
 ///
 /// # Errors
 /// Returns an error when `dir` is not a module, a module does not compile or has no library for `target`, or the
 /// bundle cannot be written.
 #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
-fn build_module(dir: &str, target: Option<&str>, output: Option<&str>, keep_source: bool, no_resources: bool) -> Result<()> {
+fn build_module(dir: &str, target: Option<&str>, output: Option<&str>, keep_documentation: bool, no_resources: bool) -> Result<()> {
     let root = Path::new(dir);
     let tree = modules::discover_module_tree(root)?;
     let name = tree.last().map(|m| m.name.clone()).context("No module found in the given folder")?;
     let target = module_programs::output_target(target);
-    let bundle = module_programs::build_bundle(&tree, target, module_programs::BundleOptions { keep_source, no_resources })?;
+    let bundle = module_programs::build_bundle(&tree, target, module_programs::BundleOptions { keep_documentation, no_resources })?;
     let root_info = tree.iter().find(|m| m.name == name).context("Module missing from its own tree")?;
     let left_out = module_programs::left_out_files(&root_info.path)?;
     if !left_out.is_empty() && !no_resources {
@@ -2706,6 +2702,7 @@ fn produce_native_binary(
     output: Option<&Path>,
     modules: &[modules::ModuleInfo],
     templates: matchbox_vm::templates::Templates,
+    keep_documentation: bool,
 ) -> Result<()> {
     #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
     let (runner_bytes, platform) = {
@@ -2725,7 +2722,7 @@ fn produce_native_binary(
             _ => matchbox_vm::bundle::TARGET,
         };
         // Every native binary carries the scheduler's code: persisted tasks can appear after it was built.
-        let modules = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, target)? };
+        let modules = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, target, keep_documentation)? };
         binary_bytes = matchbox_vm::bundle::Application {
             chunk: chunk.clone(), modules, resources, mappings: runtime_mappings(), modules_home: modules_home(),
             scheduler: Some(scheduler_boot_chunk()?),
@@ -2860,6 +2857,7 @@ fn produce_fusion_artifact(
     chip: Option<&str>,
     esp32_web: bool,
     templates: matchbox_vm::templates::Templates,
+    keep_documentation: bool,
 ) -> Result<()> {
     println!(
         "Native Fusion detected! Target: {}. Building hybrid artifact...",
@@ -3201,7 +3199,7 @@ use std::collections::HashMap;
         // scheduler's code and the templates), and `include` serves the packed templates.
         #[cfg(all(not(target_family = "wasm"), not(target_os = "espidf")))]
         {
-            let prepared = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, matchbox_vm::bundle::TARGET)? };
+            let prepared = if modules.is_empty() { Vec::new() } else { module_programs::prepare(modules, matchbox_vm::bundle::TARGET, keep_documentation)? };
             let application = matchbox_vm::bundle::Application {
                 chunk: chunk.clone(), modules: prepared,
                 resources: matchbox_vm::resources::collect().map_err(|e| anyhow::anyhow!(e))?,
@@ -4294,7 +4292,7 @@ fn watch_mode(
                                 None
                             };
                             let esp32_config = read_esp32_box_config(&cwd)?;
-                            let chunk = matchbox_compiler::compile_with_treeshaking(
+                            let mut chunk = matchbox_compiler::compile_with_treeshaking(
                                 source_path.to_str().unwrap_or("unknown"),
                                 &ast,
                                 &source_text,
@@ -4305,6 +4303,7 @@ fn watch_mode(
                                 &[],        // extra_preludes
                             )
                             .map_err(|e| anyhow::anyhow!("Compiler Error: {}", e))?;
+                            chunk.strip_documentation();
                             produce_esp32_binary(
                                 &chunk,
                                 source_path,

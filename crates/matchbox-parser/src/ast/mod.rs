@@ -26,11 +26,16 @@ pub struct FunctionParam {
     pub type_name: Option<String>,
     pub required: bool,
     pub default_value: Option<Expression>,
+    /// Annotations written after the parameter, such as `required string title hint="..."`, in source order.
+    pub annotations: Vec<Attribute>,
 }
 
+/// One annotation: `@name( value )` before a declaration, or `name=value` or `name` after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attribute {
+    /// The name as written.
     pub name: String,
+    /// The values, none for an annotation without one. Only the `@name( ... )` form can have several.
     pub args: Vec<Argument>,
 }
 
@@ -40,9 +45,9 @@ pub struct FunctionModifiers {
     pub is_static: bool,
     pub is_abstract: bool,
     pub is_final: bool,
-    /// Annotations written after the parameter list, such as `hint="..."` or `output=false`, in source order with
-    /// the value as text. They are what `getMetadata()` reports for the function.
-    pub annotations: Vec<(String, String)>,
+    /// The annotations of the function in source order: `@name( value )` before it, then `name=value` after its
+    /// parameter list.
+    pub annotations: Vec<Attribute>,
     /// The return type as written (`string function f()`), when there is one.
     pub return_type: Option<String>,
 }
@@ -74,12 +79,12 @@ pub enum StatementKind {
     },
     InterfaceDecl {
         name: String,
+        annotations: Vec<Attribute>,
         extends: Vec<String>,
         members: Vec<Statement>,
     },
     FunctionDecl {
         name: String,
-        attributes: Vec<Attribute>,
         modifiers: FunctionModifiers,
         return_type: Option<String>,
         params: Vec<FunctionParam>,
@@ -190,6 +195,9 @@ pub enum ClassMember {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PropertyDeclaration {
     pub name: String,
+    /// The `@name( value )` annotations before the property.
+    pub leading_annotations: Vec<Attribute>,
+    /// The annotations after the word `property`, its type and name included.
     pub annotations: Vec<PropertyAnnotation>,
     pub span: Span,
 }
@@ -322,6 +330,8 @@ pub enum Literal {
     OrderedStruct(Vec<(Expression, Expression)>),
     Function {
         params: Vec<FunctionParam>,
+        /// Annotations between the parameter list and the body: `function( a ) hint="..." {}`.
+        annotations: Vec<Attribute>,
         body: FunctionBody,
         is_lambda: bool,
     },
