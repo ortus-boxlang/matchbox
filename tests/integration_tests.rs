@@ -15,7 +15,7 @@ fn process_file(
     keep_symbols: Vec<String>,
     no_shaking: bool,
     no_std_lib: bool,
-    strip_source: bool,
+    keep_documentation: bool,
     output: Option<&Path>,
     extra_module_paths: &[std::path::PathBuf],
     is_flash: bool,
@@ -31,7 +31,7 @@ fn process_file(
         keep_symbols,
         no_shaking,
         no_std_lib,
-        strip_source,
+        keep_documentation,
         output,
         extra_module_paths,
         is_flash,
@@ -52,7 +52,7 @@ macro_rules! script_test {
                 .join("scripts")
                 .join($file);
 
-            // source_path, is_build, orig_target, keep_symbols, no_shaking, no_std_lib, strip_source, output, extra_module_paths, is_flash, orig_chip, is_fast_deploy, is_watch, is_full_flash
+            // source_path, is_build, orig_target, keep_symbols, no_shaking, no_std_lib, keep_documentation, output, extra_module_paths, is_flash, orig_chip, is_fast_deploy, is_watch, is_full_flash
             if let Err(e) = process_file(
                 &path,
                 false,

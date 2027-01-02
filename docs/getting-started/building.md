@@ -72,26 +72,22 @@ A `.bxb` built with modules (`--module`, `--modules-home`) also carries the modu
 compiled, the views of its modules included, so a dynamic `include` finds them from any folder (see
 [Templates](../building-and-deploying/native-builds.md#templates)).
 
-### Stripping Source for Smaller Binaries
+### What a Compiled Program Contains
 
-By default, `.bxb` files embed the full source text of your script to enable rich error snippets like:
+A compiled program (a `.bxb` file, a module bundle, a native binary or a web build) never contains your source text. Errors still report the exact `filename:line`, and show the lines around it when the `.bxs` file is still on disk where it was compiled.
 
-```
-VM Runtime Error: undefined is not a function
-
-  |  42
-  |  result = todos[id].text
-
-(at todo.bxs line 42)
-```
-
-For production deployments where binary size matters, use `--strip-source` to remove the embedded source text and the documentation blocks of the classes:
+The `/** ... */` documentation blocks of your classes are left out as well. Keep them with `--keep-documentation` when the program reads them with `getMetadata()`:
 
 ```bash
-matchbox --build --strip-source hello.bxs
+matchbox --build --keep-documentation hello.bxs
 ```
 
-This typically reduces `.bxb` size by 30–40%. Errors still report the exact `filename:line`, and native binaries automatically fall back to reading the original `.bxs` file from disk if it is present alongside the binary.
+Annotations always stay, so prefer them for anything the program itself reads:
+
+```javascript
+@summary( "Adds a task" )
+function run( required string title hint="What to do" ) { ... }
+```
 
 ### Classes Are Stored Once
 
@@ -101,7 +97,7 @@ A class can create itself, and classes can create each other (`A` creates `B`, `
 
 ### Bytecode Format Versions
 
-When a MatchBox release changes the bytecode format (as the release that stores classes once did), rebuild your `.bxb` files and native binaries with that release. Native binaries carry a format marker (`BOXLANG\x02`; a program with modules `MBMODS\0\x10`, a module bundle `MBMODB\0\x02`) and a runner refuses one it does not know; `.bxb` files have no marker, so an old one fails to load.
+When a MatchBox release changes the bytecode format (as the release that stores classes once did), rebuild your `.bxb` files and native binaries with that release. Native binaries carry a format marker (`BOXLANG\x03`; a program with modules `MBMODS\0\x11`, a module bundle `MBMODB\0\x04`) and a runner refuses one it does not know; `.bxb` files have no marker, so an old one fails to load.
 
 ---
 
@@ -159,9 +155,8 @@ OPTIONS:
     --target <TARGET>    Compile and bundle for a specific deployment target
                          Possible values: native, wasm, js
     --output <PATH>      Override the output file path for compiled artifacts
-    --strip-source       Strip embedded source text from compiled output
-                         Errors still report filename:line; native binaries
-                         fall back to reading the source file from disk
+    --keep-documentation Keep the documentation blocks of classes in compiled
+                         output, for getMetadata()
     --keep <SYMBOLS>     Comma-separated list of BIFs to preserve from tree-shaking
     --no-shaking         Disable tree-shaking; include full prelude
     --no-std-lib         Exclude the standard library entirely

@@ -75,7 +75,7 @@ fn test_js_bundle_contains_matchbox_namespace() {
         vec![],             // keep_symbols
         false,              // no_shaking
         false,              // no_std_lib
-        false,              // strip_source
+        false,              // keep_documentation
         Some(&output_path), // output
         &[],                // extra_module_paths
         false,              // is_flash

@@ -60,6 +60,8 @@ pub struct ChunkProgram {
     #[serde(with = "super::packed_words")]
     pub lines: Vec<u32>,
     pub filename: String,
+    /// The source text, for error messages while the program runs from source. Compiled programs never contain it.
+    #[serde(skip)]
     pub source: String,
 }
 
@@ -507,27 +509,17 @@ pub enum IcEntry {
 }
 
 impl Chunk {
-    /// Recursively clears embedded source text from this chunk tree, the documentation of its classes included.
-    ///
-    /// `filename` and per-opcode `lines` are preserved so errors still report `file:line`, and classes
-    /// that several chunks share stay shared.
-    pub fn strip_source(&mut self) {
+    /// Removes the documentation of every class in this chunk tree. Classes that several chunks share stay shared.
+    pub fn strip_documentation(&mut self) {
         strip_shared(self, &mut HashMap::new());
     }
 }
 
-/// Clears embedded source text from a chunk tree while preserving shared class constants.
+/// Removes the documentation of the classes in a chunk tree and keeps shared classes shared.
 ///
-/// `done` maps a shared class or interface to its stripped copy, so every user of it keeps sharing one.
-///
-/// # Arguments
-/// * `chunk` - The chunk whose source text is cleared, recursively including sub-chunks.
-/// * `done` - Map from a shared value's address to its already stripped copy.
-///
-/// # Returns
-/// Nothing; `chunk` is modified in place and `done` is extended with any newly stripped classes.
+/// `done` maps the address of a shared class or interface to its stripped copy, so every user of it keeps sharing
+/// one.
 fn strip_shared(chunk: &mut Chunk, done: &mut HashMap<usize, Constant>) {
-    chunk.source = String::new();
     for constant in chunk.constants.iter_mut() {
         let key = match constant {
             Constant::CompiledFunction(f) => {

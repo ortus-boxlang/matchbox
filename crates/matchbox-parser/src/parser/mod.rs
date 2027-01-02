@@ -540,7 +540,11 @@ impl<'a> Parser<'a> {
             {
                 self.parse_class(line)
             }
-            Some(TokenKind::Interface) => self.parse_interface(line),
+            Some(TokenKind::Interface | TokenKind::At)
+                if self.tokens.get(self.declaration_start()).is_some_and(|token| token.kind == TokenKind::Interface) =>
+            {
+                self.parse_interface(line)
+            }
             Some(TokenKind::Function) | Some(TokenKind::At) | Some(TokenKind::Identifier)
             | Some(TokenKind::Public) | Some(TokenKind::Private)
             | Some(TokenKind::Remote) | Some(TokenKind::Package)
@@ -593,10 +597,15 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The index of the token after the `@name( value )` annotations at the cursor, or of the token at the cursor
+    /// when there are none.
     fn declaration_start(&self) -> usize {
         let mut i = self.pos;
         while self.tokens.get(i).is_some_and(|t| t.kind == TokenKind::At) {
             i += 2; // @ and annotation name
+            while self.tokens.get(i).is_some_and(|t| matches!(t.kind, TokenKind::Dot | TokenKind::Minus)) {
+                i += 2; // the next part of `@a.b` or `@a-b`
+            }
             if self.tokens.get(i).is_some_and(|t| t.kind == TokenKind::LeftParen) {
                 let mut depth = 0;
                 while let Some(token) = self.tokens.get(i) {
@@ -616,23 +625,88 @@ impl<'a> Parser<'a> {
         i
     }
 
-    fn parse_attributes(&mut self) -> Result<Vec<Attribute>> {
-        let mut attributes = Vec::new();
+    /// Parses the `@name( value )` annotations before a declaration. A value is a literal or a bare word.
+    ///
+    /// # Errors
+    /// Fails on a malformed name, on empty parentheses and on a value that only running code could know.
+    fn parse_leading_annotations(&mut self) -> Result<Vec<Attribute>> {
+        let mut annotations = Vec::new();
         while self.peek_is(TokenKind::At) {
             self.pos += 1;
-            let name = self.expect_get(TokenKind::Identifier)?;
-            let args = if self.peek_is(TokenKind::LeftParen) {
+            let name = self.parse_annotation_name()?;
+            let mut args = Vec::new();
+            if self.peek_is(TokenKind::LeftParen) {
                 self.pos += 1;
-                let args = self.parse_args()?;
+                loop {
+                    let value = self.parse_expression()?;
+                    if !matches!(value.kind, ExpressionKind::Literal(_) | ExpressionKind::Identifier(_)) {
+                        return Err(self.error_current("annotation values must be literals").into());
+                    }
+                    args.push(Argument { name: None, value });
+                    if !self.peek_is(TokenKind::Comma) { break; }
+                    self.pos += 1;
+                }
                 self.expect(TokenKind::RightParen)?;
-                args
-            } else {
-                vec![]
-            };
-            attributes.push(Attribute { name, args });
+            }
+            annotations.push(Attribute { name, args });
             while self.peek_is(TokenKind::Semicolon) { self.pos += 1; }
         }
-        Ok(attributes)
+        Ok(annotations)
+    }
+
+    /// Parses an annotation name: words joined by dots and dashes, such as `cache-for` or `title.hint`.
+    ///
+    /// # Errors
+    /// Fails when a word is missing.
+    fn parse_annotation_name(&mut self) -> Result<String> {
+        let mut name = self.declared_name()?;
+        while matches!(self.peek_kind(), Some(TokenKind::Dot | TokenKind::Minus)) {
+            name.push_str(&self.advance_lexeme().unwrap_or_default());
+            name.push_str(&self.declared_name()?);
+        }
+        Ok(name)
+    }
+
+    /// Whether an annotation written after a declaration starts at the cursor: `name=value`, `name:value` or a bare
+    /// `name` that only other annotations separate from one of `ends`.
+    fn trailing_annotation_ahead(&self, ends: &[TokenKind]) -> bool {
+        if self.name_at(0) && matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon)) { return true; }
+        let mut offset = 0;
+        loop {
+            match self.kind(offset) {
+                Some(TokenKind::Dot | TokenKind::Minus) if offset > 0 && self.name_at(offset + 1) => offset += 2,
+                Some(TokenKind::Identifier) => offset += 1,
+                Some(TokenKind::Equal | TokenKind::Colon) => return true,
+                Some(kind) if ends.contains(&kind) => return offset > 0,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Parses the annotations after a parameter list or a parameter, up to one of `ends`.
+    ///
+    /// # Errors
+    /// Fails when a value is not a valid expression.
+    fn parse_trailing_annotations(&mut self, ends: &[TokenKind]) -> Result<Vec<Attribute>> {
+        let mut annotations = Vec::new();
+        while self.trailing_annotation_ahead(ends) {
+            annotations.push(self.parse_trailing_annotation()?);
+        }
+        Ok(annotations)
+    }
+
+    /// Parses one `name=value`, `name:value` or bare `name`.
+    ///
+    /// # Errors
+    /// Fails when the value is not a valid expression.
+    fn parse_trailing_annotation(&mut self) -> Result<Attribute> {
+        let name = self.parse_annotation_name()?;
+        let mut args = Vec::new();
+        if matches!(self.peek_kind(), Some(TokenKind::Equal | TokenKind::Colon)) {
+            self.pos += 1;
+            args.push(Argument { name: None, value: self.parse_expression()? });
+        }
+        Ok(Attribute { name, args })
     }
 
     fn is_function_decl(&self) -> bool {
@@ -751,7 +825,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_class(&mut self, line: u32) -> Result<Statement> {
-        let mut attributes = self.parse_attributes()?;
+        let mut attributes = self.parse_leading_annotations()?;
         let mut modifiers = crate::ast::ClassModifiers::default();
         while matches!(self.peek_kind(), Some(TokenKind::Abstract) | Some(TokenKind::Final)) {
             match self.peek_kind() {
@@ -763,7 +837,7 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokenKind::Class)?;
         let name = if self.peek_is(TokenKind::Identifier)
-            && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon))
+            && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon | TokenKind::Dot | TokenKind::Minus))
             && !self.peek_lexeme().is_some_and(|s| s.eq_ignore_ascii_case("boxBif") || s.eq_ignore_ascii_case("boxMember"))
         {
             self.advance_lexeme().unwrap_or_default()
@@ -775,16 +849,9 @@ impl<'a> Parser<'a> {
         let mut accessors = true;
         let mut implements = Vec::new();
 
-        while matches!(self.peek_kind(),
-            Some(TokenKind::Extends) | Some(TokenKind::Accessors) | Some(TokenKind::Implements)
-            | Some(TokenKind::Identifier)
-        ) {
-            let attr_name = self.advance_lexeme().unwrap_or_default();
-            let value = if matches!(self.peek_kind(), Some(TokenKind::Equal | TokenKind::Colon)) {
-                self.pos += 1;
-                Some(self.parse_expression()?)
-            } else { None };
-            let text = value.as_ref().and_then(|v| match &v.kind {
+        while self.is_name(0) {
+            let attribute = self.parse_trailing_annotation()?;
+            let text = attribute.args.first().and_then(|Argument { value: v, .. }| match &v.kind {
                 ExpressionKind::Literal(Literal::String(parts)) => parts.iter().map(|part| {
                     match part { StringPart::Text(text) => Some(text.as_str()), _ => None }
                 }).collect::<Option<String>>(),
@@ -793,11 +860,14 @@ impl<'a> Parser<'a> {
                 ExpressionKind::Identifier(_) | ExpressionKind::MemberAccess { .. } => v.dotted_name(),
                 _ => None,
             });
-            match attr_name.to_ascii_lowercase().as_str() {
+            match attribute.name.to_ascii_lowercase().as_str() {
                 "extends" => extends = Some(text.ok_or_else(|| self.error_current("extends requires a string"))?),
-                "accessors" => accessors = text.as_deref().unwrap_or("true").eq_ignore_ascii_case("true"),
+                "accessors" => {
+                    accessors = text.as_deref().unwrap_or("true").eq_ignore_ascii_case("true");
+                    attributes.push(attribute);
+                }
                 "implements" => implements = text.ok_or_else(|| self.error_current("implements requires a string"))?.split(',').map(|s| s.trim().to_string()).collect(),
-                _ => attributes.push(Attribute { name: attr_name, args: value.into_iter().map(|value| Argument { name: None, value }).collect() }),
+                _ => attributes.push(attribute),
             }
         }
 
@@ -812,7 +882,7 @@ impl<'a> Parser<'a> {
                 self.parse_block().map(|body| ClassMember::Statement(
                     Statement::new(StatementKind::StaticInitializer(body), line).with_span(self.span_since(start))
                 ))
-            } else if self.peek_is(TokenKind::Property) {
+            } else if self.tokens.get(self.declaration_start()).is_some_and(|token| token.kind == TokenKind::Property) {
                 self.parse_property().map(ClassMember::Property)
             } else {
                 self.parse_statement().map(ClassMember::Statement)
@@ -831,18 +901,18 @@ impl<'a> Parser<'a> {
         Ok(statement)
     }
 
+    /// Parses one property of a class with the annotations before and after the word `property`.
+    ///
+    /// # Errors
+    /// Fails on a malformed annotation and when the property has no literal name.
     fn parse_property(&mut self) -> Result<PropertyDeclaration> {
+        let leading_annotations = self.parse_leading_annotations()?;
         let start = self.pos;
         self.expect(TokenKind::Property)?;
         let mut annotations = Vec::new();
         while matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Default | TokenKind::Required)) {
             let annotation_start = self.pos;
-            let mut key = self.advance_lexeme().unwrap();
-            while self.peek_is(TokenKind::Dot) {
-                self.pos += 1;
-                key.push('.');
-                key.push_str(&self.expect_get(TokenKind::Identifier)?);
-            }
+            let key = self.parse_annotation_name()?;
             let key_span = self.span_since(annotation_start);
             let value = if self.peek_is(TokenKind::Equal) {
                 self.pos += 1;
@@ -861,21 +931,33 @@ impl<'a> Parser<'a> {
             annotations.iter().rev().find(|annotation| annotation.value.is_none()).map(|annotation| annotation.key.clone())
         }.filter(|name| !name.is_empty()).ok_or_else(|| self.error_current("property requires a nonempty literal name"))?;
         if self.peek_is(TokenKind::Semicolon) { self.pos += 1; }
-        Ok(PropertyDeclaration { name, annotations, span: self.span_since(start) })
+        Ok(PropertyDeclaration { name, leading_annotations, annotations, span: self.span_since(start) })
     }
 
+    /// Parses an interface with its annotations.
+    ///
+    /// # Errors
+    /// Fails on a malformed annotation, parent name or member.
     fn parse_interface(&mut self, line: u32) -> Result<Statement> {
-        self.pos += 1; // interface
-        let name = if self.peek_is(TokenKind::Identifier) {
+        let mut annotations = self.parse_leading_annotations()?;
+        self.expect(TokenKind::Interface)?;
+        let name = if self.peek_is(TokenKind::Identifier)
+            && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Colon | TokenKind::Dot | TokenKind::Minus))
+        {
             self.advance_lexeme().unwrap_or_default()
         } else {
             String::new()
         };
         let mut extends = Vec::new();
-        if self.peek_is(TokenKind::Extends) {
-            self.pos += 1;
-            self.expect(TokenKind::Equal)?;
-            let parent = self.parse_expression()?;
+        while self.is_name(0) {
+            let annotation = self.parse_trailing_annotation()?;
+            if !annotation.name.eq_ignore_ascii_case("extends") {
+                annotations.push(annotation);
+                continue;
+            }
+            let Some(Argument { value: parent, .. }) = annotation.args.into_iter().next() else {
+                return Err(self.error_current("interface extends requires interface names").into());
+            };
             let names = match &parent.kind {
                 ExpressionKind::Literal(Literal::String(parts)) => parts.iter().map(|part| match part {
                     StringPart::Text(text) => Some(text.as_str()), _ => None,
@@ -889,7 +971,7 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokenKind::LeftBrace)?;
         let members = self.parse_block_with(Self::parse_interface_member)?;
-        Ok(Statement::new(StatementKind::InterfaceDecl { name, extends, members }, line))
+        Ok(Statement::new(StatementKind::InterfaceDecl { name, annotations, extends, members }, line))
     }
 
     /// An explicit interface default is a concrete method, not an abstract signature.
@@ -906,8 +988,8 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_function_decl(&mut self, line: u32) -> Result<Statement> {
-        let attributes = self.parse_attributes()?;
-        let mut modifiers = crate::ast::FunctionModifiers::default();
+        let annotations = self.parse_leading_annotations()?;
+        let mut modifiers = crate::ast::FunctionModifiers { annotations, ..Default::default() };
         loop {
             match self.peek_kind() {
                 Some(TokenKind::Public) | Some(TokenKind::Private)
@@ -942,13 +1024,7 @@ impl<'a> Parser<'a> {
         let params = self.parse_params()?;
         self.expect(TokenKind::RightParen)?;
         modifiers.return_type = return_type.clone();
-        // `function f() hint="..." output=false { ... }`: annotations between the parameters and the body.
-        while self.peek_is(TokenKind::Identifier) && self.kind(1) == Some(TokenKind::Equal) {
-            let annotation = self.advance_lexeme().unwrap_or_default();
-            self.pos += 1; // =
-            let value = self.parse_expression()?;
-            modifiers.annotations.push((annotation, Self::annotation_text(&value)));
-        }
+        modifiers.annotations.extend(self.parse_trailing_annotations(&[TokenKind::LeftBrace, TokenKind::Semicolon])?);
 
         let body_start = self.pos;
         let body = if self.peek_is(TokenKind::LeftBrace) {
@@ -963,25 +1039,11 @@ impl<'a> Parser<'a> {
 
         let body_span = if matches!(body, FunctionBody::Block(_)) { Some(self.span_since(body_start)) } else { None };
         let mut statement = Statement::new(
-            StatementKind::FunctionDecl { name, attributes, modifiers, return_type, params, body },
+            StatementKind::FunctionDecl { name, modifiers, return_type, params, body },
             line,
         );
         statement.body_span = body_span;
         Ok(statement)
-    }
-
-    /// The text of an annotation value: a string without its quotes, a number or a boolean as it prints.
-    /// Any other expression is kept as `null`, since an annotation is a literal.
-    fn annotation_text(value: &Expression) -> String {
-        match &value.kind {
-            ExpressionKind::Literal(Literal::String(parts)) => parts.iter().map(|part| match part {
-                StringPart::Text(text) => text.clone(),
-                _ => String::new(),
-            }).collect(),
-            ExpressionKind::Literal(Literal::Number(number)) => if number.fract() == 0.0 { format!("{}", *number as i64) } else { number.to_string() },
-            ExpressionKind::Literal(Literal::Boolean(flag)) => flag.to_string(),
-            _ => "null".to_string(),
-        }
     }
 
     /// Parses parameter declarations, returning an error for malformed names or defaults.
@@ -995,7 +1057,11 @@ impl<'a> Parser<'a> {
             let required = self.peek_is(TokenKind::Required)
                 && !matches!(self.kind(1), Some(TokenKind::Equal | TokenKind::Comma | TokenKind::RightParen));
             if required { self.pos += 1; }
-            let type_name = if matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Function)) && self.name_at(1) {
+            // `f( a hint:"x" )` and `f( a b.c="x" )` have no type: the second word starts an annotation.
+            let type_name = if matches!(self.peek_kind(), Some(TokenKind::Identifier | TokenKind::Function))
+                && self.name_at(1)
+                && !matches!(self.kind(2), Some(TokenKind::Colon | TokenKind::Dot | TokenKind::Minus))
+            {
                 Some(self.advance_lexeme().unwrap_or_default())
             } else {
                 None
@@ -1010,7 +1076,8 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            params.push(FunctionParam { name, type_name, required, default_value });
+            let annotations = self.parse_trailing_annotations(&[TokenKind::Comma, TokenKind::RightParen])?;
+            params.push(FunctionParam { name, type_name, required, default_value, annotations });
             if self.peek_is(TokenKind::Comma) {
                 self.pos += 1;
                 if self.peek_is(TokenKind::RightParen) { break; }
@@ -2011,7 +2078,8 @@ impl<'a> Parser<'a> {
             FunctionBody::Block(vec![project, ret(call(access, vec![]))])
         };
         Ok(expr(ExpressionKind::Literal(Literal::Function {
-            params: vec![FunctionParam { name: receiver.into(), type_name: None, required: true, default_value: None }],
+            params: vec![FunctionParam { name: receiver.into(), type_name: None, required: true, default_value: None, annotations: Vec::new() }],
+            annotations: Vec::new(),
             body, is_lambda: false,
         })))
     }
@@ -2164,8 +2232,9 @@ impl<'a> Parser<'a> {
                     return Ok(Expression::new(
                         ExpressionKind::Literal(Literal::Function {
                             params: vec![FunctionParam {
-                                name, type_name: None, required: false, default_value: None,
+                                name, type_name: None, required: false, default_value: None, annotations: Vec::new(),
                             }],
+                            annotations: Vec::new(),
                             body,
                             is_lambda,
                         }),
@@ -2194,7 +2263,7 @@ impl<'a> Parser<'a> {
                         let _ = self.advance_lexeme();
                         let body = self.parse_lambda_body()?;
                         return Ok(Expression::new(
-                            ExpressionKind::Literal(Literal::Function { params: vec![], body, is_lambda }),
+                            ExpressionKind::Literal(Literal::Function { params: vec![], annotations: Vec::new(), body, is_lambda }),
                             line,
                         ));
                     }
@@ -2208,7 +2277,7 @@ impl<'a> Parser<'a> {
                     let _ = self.advance_lexeme(); // => or ->
                     let body = self.parse_lambda_body()?;
                     return Ok(Expression::new(
-                        ExpressionKind::Literal(Literal::Function { params, body, is_lambda }),
+                        ExpressionKind::Literal(Literal::Function { params, annotations: Vec::new(), body, is_lambda }),
                         line,
                     ));
                 }
@@ -2222,7 +2291,7 @@ impl<'a> Parser<'a> {
                     let body = self.parse_lambda_body()?;
                     let params = match &expr.kind {
                         ExpressionKind::Identifier(name) => vec![FunctionParam {
-                            name: name.clone(), type_name: None, required: false, default_value: None,
+                            name: name.clone(), type_name: None, required: false, default_value: None, annotations: Vec::new(),
                         }],
                         _ => {
                             return Err(self
@@ -2231,7 +2300,7 @@ impl<'a> Parser<'a> {
                         }
                     };
                     return Ok(Expression::new(
-                        ExpressionKind::Literal(Literal::Function { params, body, is_lambda }),
+                        ExpressionKind::Literal(Literal::Function { params, annotations: Vec::new(), body, is_lambda }),
                         line,
                     ));
                 }
@@ -2242,11 +2311,13 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::LeftParen)?;
                 let params = self.parse_params()?;
                 self.expect(TokenKind::RightParen)?;
+                let annotations = self.parse_trailing_annotations(&[TokenKind::LeftBrace])?;
                 self.expect(TokenKind::LeftBrace)?;
                 let body_stmts = self.parse_block()?;
                 Ok(Expression::new(
                     ExpressionKind::Literal(Literal::Function {
                         params,
+                        annotations,
                         body: FunctionBody::Block(body_stmts),
                         is_lambda: false,
                     }),
@@ -2588,6 +2659,29 @@ fn expr_to_assignment_target(expr: &Expression) -> Result<AssignmentTarget> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As in BoxLang, `@name( ... )` takes literals and bare words, and the parentheses are never empty.
+    #[test]
+    fn leading_annotations_take_only_literals_and_words() {
+        for valid in ["@A", "@A( -1 )", "@A( word, [ 1 ], { b : true } )", "@a.b( null )", "@a-b"] {
+            assert!(parse(&format!("{valid} function f() {{}}"), None).is_ok(), "{valid}");
+        }
+        for invalid in ["@A()", "@A( now() )", "@A( x = 1 )", "@A( a.b )", "@A \"x\"", "@a:b( 1 )"] {
+            assert!(parse(&format!("{invalid} function f() {{}}"), None).is_err(), "{invalid}");
+        }
+    }
+
+    /// The return type of the next declaration is not an annotation of a function without a body.
+    #[test]
+    fn a_function_without_a_body_ends_before_the_next_declaration() {
+        let ast = parse("interface { function a()\n string function b()\n function c() quiet; }", None).unwrap();
+        let StatementKind::InterfaceDecl { members, .. } = &ast[0].kind else { panic!("{ast:?}") };
+        let annotations: Vec<usize> = members.iter().map(|member| match &member.kind {
+            StatementKind::FunctionDecl { modifiers, .. } => modifiers.annotations.len(),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(annotations, [0, 0, 1]);
+    }
 
     #[test]
     fn parse_simple_var_decl() {

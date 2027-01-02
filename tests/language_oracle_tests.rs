@@ -64,7 +64,7 @@ fn folder_cases_match_boxlang_from_source_and_as_a_native_binary() {
         }
         let binary = dir.join("case-bin");
         let built = Command::new(env!("CARGO_BIN_EXE_matchbox"))
-            .args(["--target", "native", "--output"])
+            .args(["--target", "native", "--keep-documentation", "--output"])
             .arg(&binary)
             .arg("main.bxs")
             .current_dir(&dir)

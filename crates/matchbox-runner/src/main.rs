@@ -12,7 +12,7 @@ use postcard;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-const MAGIC_FOOTER: &[u8; 8] = b"BOXLANG\x02"; // \x02: classes and interfaces are stored once (types::shared)
+const MAGIC_FOOTER: &[u8; 8] = b"BOXLANG\x03"; // \x03: no source text, typed annotations; \x02: classes and interfaces are stored once (types::shared)
 
 // ---------------------------------------------------------------------------
 // WASM Entry Points (Web/Node)

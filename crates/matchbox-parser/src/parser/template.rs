@@ -692,7 +692,6 @@ impl<'a> TemplateParser<'a> {
         self.skip_closing("function");
         Ok(Some(Statement::new(StatementKind::FunctionDecl {
             name: String::new(),
-            attributes: vec![],
             modifiers: FunctionModifiers::default(),
             return_type: None,
             params: vec![],

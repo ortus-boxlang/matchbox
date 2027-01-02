@@ -1,0 +1,28 @@
+// A value as text with the keys of a struct in alphabetical order, so both runtimes print the same.
+function show( value ) {
+	if ( isNull( value ) ) { return "null"; }
+	if ( isStruct( value ) ) {
+		keys = value.keyArray().map( ( key ) => lCase( key ) );
+		keys.sort( "text" );
+		return "{" & keys.map( ( key ) => key & "=" & show( value[ key ] ) ).toList( ", " ) & "}";
+	}
+	if ( isArray( value ) ) { return "[" & value.map( ( item ) => show( item ) ).toList( ", " ) & "]"; }
+	return isSimpleValue( value ) ? toString( value ) : "?";
+}
+
+@Loose( 1 )
+function loose( string a hint="A" ) hint="L" {}
+
+meta = getMetadata( new Annotated() );
+println( "class " & show( meta.annotations ) );
+meta.properties.each( ( property ) => println( "property " & property.name & " " & show( property.annotations ) ) );
+[ "add", "shared", "change", "inner" ].each( ( name ) => {
+	method = meta.functions.filter( ( candidate ) => candidate.name == name )[ 1 ];
+	println( name & " " & show( method.annotations ) );
+	method.parameters.each( ( parameter ) => println( "  " & parameter.name & " " & show( parameter.annotations ) & " " & show( parameter.documentation ) ) );
+} );
+println( "loose " & show( getMetadata( loose ).annotations ) & " " & show( getMetadata( loose ).parameters[ 1 ].annotations ) );
+literal = function( a hint:"A" ) hint="F" {};
+println( "literal " & show( getMetadata( literal ).annotations ) & " " & show( getMetadata( literal ).parameters[ 1 ].annotations ) );
+arrow = ( string a hint="A" ) => 1;
+println( "arrow " & show( getMetadata( arrow ).parameters[ 1 ].annotations ) );

@@ -271,7 +271,7 @@ fn the_environment_replaces_the_modules_home_of_the_app() {
 }
 
 #[test]
-fn a_bundle_has_no_source_and_no_build_machine_path_unless_asked() {
+fn a_bundle_has_no_source_no_build_machine_path_and_documentation_only_when_asked() {
     let dir = tempfile::tempdir().unwrap();
     let module = write_module(&dir.path().join("src"), "greeter", "x");
     fs::write(
@@ -279,15 +279,18 @@ fn a_bundle_has_no_source_and_no_build_machine_path_unless_asked() {
         "// SECRETMARKER\nclass { function invoke() { return 1; } }",
     )
     .unwrap();
+    fs::write(module.join("ModuleConfig.bx"), "/** NOTEMARKER */\nclass { function configure() {} }").unwrap();
     let stripped = dir.path().join("stripped.bxb");
     let kept = dir.path().join("kept.bxb");
     success(&build_module(dir.path(), &module, &stripped, &[]));
-    success(&build_module(dir.path(), &module, &kept, &["--keep-source"]));
+    success(&build_module(dir.path(), &module, &kept, &["--keep-documentation"]));
     let contains = |bytes: &[u8], needle: &str| bytes.windows(needle.len()).any(|w| w == needle.as_bytes());
     let stripped_bytes = fs::read(&stripped).unwrap();
     let kept_bytes = fs::read(&kept).unwrap();
-    assert!(!contains(&stripped_bytes, "SECRETMARKER") && !contains(&stripped_bytes, "function configure"));
-    assert!(contains(&kept_bytes, "function configure"));
+    for bytes in [&stripped_bytes, &kept_bytes] {
+        assert!(!contains(bytes, "SECRETMARKER") && !contains(bytes, "function configure"));
+    }
+    assert!(!contains(&stripped_bytes, "NOTEMARKER") && contains(&kept_bytes, "NOTEMARKER"));
     let build_dir = dir.path().to_str().unwrap();
     assert!(!contains(&stripped_bytes, build_dir) && !contains(&kept_bytes, build_dir), "the build machine path leaked");
     assert!(contains(&stripped_bytes, "bxModules/greeter/ModuleConfig.bx"));

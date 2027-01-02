@@ -16,7 +16,7 @@ use std::{
 };
 
 pub const TARGET: &str = env!("MATCHBOX_TARGET");
-pub const MAGIC: &[u8; 8] = b"MBMODS\0\x10"; // \x10: module templates; \x0F: precompiled templates; \x0E: module resources and modules home; \x0D: resources; \x0C: classes and interfaces are stored once (types::shared)
+pub const MAGIC: &[u8; 8] = b"MBMODS\0\x11"; // \x11: no source text, typed annotations; \x10: module templates; \x0F: precompiled templates; \x0E: module resources and modules home; \x0D: resources; \x0C: classes and interfaces are stored once (types::shared)
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SharedLibrary {
@@ -264,6 +264,16 @@ pub struct Module {
     /// [`crate::templates::use_module_packed`]). Empty for a module built into a program, whose build packs them.
     pub templates: crate::templates::Templates,
 }
+
+impl Module {
+    /// Removes the documentation of the module's classes.
+    pub fn strip_documentation(&mut self) {
+        self.descriptor.strip_documentation();
+        self.bifs.strip_documentation();
+        self.classes.iter_mut().for_each(|class| class.chunk.strip_documentation());
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Application {
     pub chunk: Chunk,

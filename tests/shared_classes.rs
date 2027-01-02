@@ -150,23 +150,22 @@ fn a_native_binary_holds_each_class_once_and_runs() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), EXPECTED);
 }
 
-/// Stripping source text must not undo the sharing of class constants.
-///
-/// # Arguments
-/// None.
+/// Leaving the documentation out must not undo the sharing of class constants, and keeping it must not either.
 ///
 /// # Returns
-/// Nothing; asserts one shared literal after `--strip-source` and that it prints [`EXPECTED`].
+/// Nothing; asserts one shared literal in both kinds of bytecode and that both print [`EXPECTED`].
 #[test]
-fn strip_source_keeps_classes_shared() {
+fn compiled_classes_stay_shared_with_and_without_documentation() {
     let dir = diamond();
-    let (ok, _, err) = matchbox(&dir, &["--build", "--strip-source", "main.bxs"]);
-    assert!(ok, "{err}");
-    let bytes = fs::read(dir.join("main.bxb")).unwrap();
-    assert_eq!(count(&bytes, b"SHARED-CLASS-LITERAL-7f3a"), 1);
-    let (ok, out, err) = matchbox(&dir, &["main.bxb"]);
-    assert!(ok, "{err}");
-    assert_eq!(out, EXPECTED);
+    for flags in [&["--build", "main.bxs"][..], &["--build", "--keep-documentation", "main.bxs"][..]] {
+        let (ok, _, err) = matchbox(&dir, flags);
+        assert!(ok, "{err}");
+        let bytes = fs::read(dir.join("main.bxb")).unwrap();
+        assert_eq!(count(&bytes, b"SHARED-CLASS-LITERAL-7f3a"), 1);
+        let (ok, out, err) = matchbox(&dir, &["main.bxb"]);
+        assert!(ok, "{err}");
+        assert_eq!(out, EXPECTED);
+    }
 }
 
 /// Classes that create themselves and each other, the way BoxLang allows it: `Message` itself (by full name,
@@ -267,26 +266,33 @@ fn a_class_that_extends_itself_is_a_clear_error() {
     }
 }
 
-/// `--strip-source` leaves the documentation of a class out and keeps its annotations.
-///
-/// # Arguments
-/// None.
+/// A compiled program never holds its source, and the documentation of its classes only with
+/// `--keep-documentation`. Annotations always stay. Running from source has the documentation.
 ///
 /// # Returns
-/// Nothing; asserts what `getMetadata()` reports from both kinds of bytecode.
+/// Nothing; asserts what is stored in bytecode, and in a native binary, and what `getMetadata()`
+/// reports.
 #[test]
-fn strip_source_leaves_documentation_out() {
+fn compiled_programs_hold_no_source_and_documentation_only_when_asked() {
     let dir = project(&[
-        ("Noted.bx", "/** NOTE-LITERAL-9d1b */\nclass singleton { /** About it. */ function go() { return 1; } }"),
-        ("main.bxs", r#"meta = getMetadata( new Noted() ); println( ( meta.documentation.hint ?: "none" ) & " " & meta.annotations.keyExists( "singleton" ) & " " & meta.functions[ 1 ].name );"#),
+        ("Noted.bx", "// SOURCE-MARKER-41aa\n/** NOTE-LITERAL-9d1b */\nclass singleton { /** About it. */ function go() { return 1; } }"),
+        ("main.bxs", r#"// SOURCE-MARKER-41aa
+meta = getMetadata( new Noted() ); println( ( meta.documentation.hint ?: "none" ) & " " & meta.annotations.keyExists( "singleton" ) & " " & meta.functions[ 1 ].name );"#),
     ]);
-    for (flags, stored, expected) in [
-        (&["--build", "main.bxs"][..], 1, "NOTE-LITERAL-9d1b true go\n"),
-        (&["--build", "--strip-source", "main.bxs"][..], 0, "none true go\n"),
-    ] {
-        let (ok, _, err) = matchbox(&dir, flags);
-        assert!(ok, "{err}");
-        assert_eq!(count(&fs::read(dir.join("main.bxb")).unwrap(), b"NOTE-LITERAL-9d1b"), stored);
+    let (ok, out, err) = matchbox(&dir, &["main.bxs"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "NOTE-LITERAL-9d1b true go\n");
+    for (keep, stored, expected) in [(false, 0, "none true go\n"), (true, 1, "NOTE-LITERAL-9d1b true go\n")] {
+        for (flags, file) in [(&["--build"][..], "main.bxb"), (&["--target", "native"][..], "main")] {
+            let mut arguments = flags.to_vec();
+            if keep { arguments.push("--keep-documentation"); }
+            arguments.push("main.bxs");
+            let (ok, _, err) = matchbox(&dir, &arguments);
+            assert!(ok, "{err}");
+            let bytes = fs::read(dir.join(file)).unwrap();
+            assert_eq!(count(&bytes, b"SOURCE-MARKER-41aa"), 0, "{arguments:?}");
+            assert_eq!(count(&bytes, b"NOTE-LITERAL-9d1b"), stored, "{arguments:?}");
+        }
         let (ok, out, err) = matchbox(&dir, &["main.bxb"]);
         assert!(ok, "{err}");
         assert_eq!(out, expected);

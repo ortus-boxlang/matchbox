@@ -2,10 +2,9 @@
 //!
 //! The parser drops comments, so a documentation block is read from the source just before its declaration.
 
-use matchbox_vm::types::class_metadata::{Annotations, ClassMetadata, Documentation, MethodMetadata, PropertyMetadata};
-use matchbox_vm::types::{Constant, box_string::BoxString};
+use matchbox_vm::types::class_metadata::{AnnotationValue, Annotations, ClassMetadata, Documentation, MethodMetadata, PropertyMetadata};
 
-use crate::ast::{ClassMember, Expression, ExpressionKind, Literal, PropertyDeclaration, StatementKind, StringPart};
+use crate::ast::{Attribute, ClassMember, Expression, ExpressionKind, FunctionParam, Literal, PropertyDeclaration, StatementKind, StringPart};
 
 /// Collects the metadata of one class.
 ///
@@ -19,55 +18,140 @@ pub(super) fn collect(source: &str, start: usize, annotations: Annotations, memb
             ClassMember::Statement(statement) => {
                 let StatementKind::FunctionDecl { name, params, .. } = &statement.kind else { continue };
                 let documentation = statement.span.map(|span| documentation_before(source, span.start)).unwrap_or_default();
-                // A tag named like a parameter describes that parameter.
-                let (parameters, documentation) = documentation.into_iter()
-                    .partition(|(tag, _)| params.iter().any(|param| param.name.eq_ignore_ascii_case(tag)));
-                metadata.methods.push(MethodMetadata { name: name.clone(), documentation, parameters });
+                metadata.methods.push(method_metadata(name, documentation, params));
             }
         }
     }
     metadata
 }
 
-/// An annotation value as a constant: a literal keeps its type, a bare name is text, no value is an empty string
-/// and any other expression, which only running code could know, is null.
-pub(super) fn annotation_value(value: Option<&Expression>) -> Constant {
-    let text = |text: &str| Constant::String(BoxString::new(text));
-    let Some(value) = value else { return text("") };
-    match &value.kind {
-        ExpressionKind::Literal(Literal::String(parts)) => parts
-            .iter()
-            .map(|part| match part { StringPart::Text(text) => Some(text.as_str()), _ => None })
-            .collect::<Option<String>>()
-            .map_or(Constant::Null, |joined| text(&joined)),
-        ExpressionKind::Literal(Literal::Number(number)) => Constant::Number(*number),
-        ExpressionKind::Literal(Literal::Boolean(flag)) => Constant::Boolean(*flag),
-        ExpressionKind::Identifier(_) | ExpressionKind::MemberAccess { .. } => {
-            value.dotted_name().map_or(Constant::Null, |name: String| text(&name))
+/// The documentation of one method. The tag `@title` describes the parameter `title`, and `@title.since` is the tag
+/// `since` of that parameter.
+fn method_metadata(name: &str, documentation: Documentation, params: &[FunctionParam]) -> MethodMetadata {
+    let mut metadata = MethodMetadata { name: name.to_string(), documentation: Documentation::new(), parameters: vec![Documentation::new(); params.len()] };
+    for (tag, text) in documentation {
+        if let Some(index) = parameter_named(&tag, params) {
+            metadata.parameters[index].push(("hint".to_string(), text));
+        } else if let Some((index, rest)) = parameter_part(&tag, params) {
+            metadata.parameters[index].push((rest.to_string(), text));
+        } else {
+            metadata.documentation.push((tag, text));
         }
-        _ => Constant::Null,
     }
+    metadata
+}
+
+/// The position of the parameter called `name`.
+fn parameter_named(name: &str, params: &[FunctionParam]) -> Option<usize> {
+    params.iter().position(|param| param.name.eq_ignore_ascii_case(name))
+}
+
+/// Splits `title.hint` into the position of the parameter `title` and `hint`.
+fn parameter_part<'a>(name: &'a str, params: &[FunctionParam]) -> Option<(usize, &'a str)> {
+    let (parameter, rest) = name.split_once('.')?;
+    Some((parameter_named(parameter, params)?, rest))
+}
+
+/// The annotations of a function and of each of its parameters. An annotation of the function named after a
+/// parameter, such as `@title.hint( "..." )`, belongs to that parameter and wins over the one written in the
+/// parameter list.
+pub(super) fn function_annotations(attributes: &[Attribute], params: &[FunctionParam]) -> (Annotations, Vec<Annotations>) {
+    let mut own = Annotations::new();
+    let mut parameters = parameter_annotations(params);
+    for (name, value) in declared_annotations(attributes) {
+        match parameter_part(&name, params) {
+            Some((index, rest)) => parameters[index].push((rest.to_string(), value)),
+            None => own.push((name, value)),
+        }
+    }
+    (own, parameters)
+}
+
+/// The annotations written after each parameter.
+pub(super) fn parameter_annotations(params: &[FunctionParam]) -> Vec<Annotations> {
+    params.iter().map(|param| declared_annotations(&param.annotations).collect()).collect()
+}
+
+/// What BoxLang reports for an annotation value that only running code could know.
+const RUNTIME_EXPRESSION: &str = "<Runtime Expression>";
+
+/// The annotations of a declaration as metadata, without the ones the compiler adds for itself. Several values,
+/// as in `@name( 1, 2 )`, are an array.
+pub(super) fn declared_annotations(attributes: &[Attribute]) -> impl Iterator<Item = (String, AnnotationValue)> + '_ {
+    attributes
+        .iter()
+        .filter(|attribute| attribute.name != super::SOURCE_FILE_ATTRIBUTE && attribute.name != crate::BUILTIN_ATTRIBUTE)
+        .map(|attribute| {
+            let value = match attribute.args.as_slice() {
+                [] => AnnotationValue::Text(String::new()),
+                [argument] => annotation_value(&argument.value),
+                several => AnnotationValue::Array(several.iter().map(|argument| annotation_value(&argument.value)).collect()),
+            };
+            (attribute.name.clone(), value)
+        })
+}
+
+/// An annotation value as metadata: a literal keeps its type, a bare name is text and any other expression is
+/// [`RUNTIME_EXPRESSION`].
+fn annotation_value(value: &Expression) -> AnnotationValue {
+    let bare_name = match &value.kind {
+        ExpressionKind::Identifier(_) | ExpressionKind::MemberAccess { .. } => value.dotted_name(),
+        _ => None,
+    };
+    bare_name.map(AnnotationValue::Text)
+        .or_else(|| literal_value(value))
+        .unwrap_or_else(|| AnnotationValue::Text(RUNTIME_EXPRESSION.to_string()))
+}
+
+/// The value of a literal expression, `None` when it is not a literal or holds something that is not one.
+fn literal_value(value: &Expression) -> Option<AnnotationValue> {
+    let ExpressionKind::Literal(literal) = &value.kind else { return None };
+    Some(match literal {
+        Literal::String(parts) => AnnotationValue::Text(literal_text(parts)?),
+        Literal::Number(number) => AnnotationValue::Number(*number),
+        Literal::Boolean(flag) => AnnotationValue::Boolean(*flag),
+        Literal::Null => AnnotationValue::Null,
+        Literal::Array(items) => AnnotationValue::Array(items.iter().map(literal_value).collect::<Option<_>>()?),
+        Literal::Struct(members) | Literal::OrderedStruct(members) => AnnotationValue::Struct(
+            members.iter().map(|(key, value)| Some((key_text(key)?, literal_value(value)?))).collect::<Option<_>>()?,
+        ),
+        Literal::Function { .. } => return None,
+    })
+}
+
+/// The name a struct literal gives a key: a word, a string or a number.
+fn key_text(key: &Expression) -> Option<String> {
+    match &key.kind {
+        ExpressionKind::Identifier(name) => Some(name.clone()),
+        ExpressionKind::Literal(Literal::String(parts)) => literal_text(parts),
+        ExpressionKind::Literal(Literal::Number(number)) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// The text of a string literal, `None` when it has an expression inside.
+fn literal_text(parts: &[StringPart]) -> Option<String> {
+    parts.iter().map(|part| match part { StringPart::Text(text) => Some(text.as_str()), _ => None }).collect()
 }
 
 /// The metadata of one property, in either form: `property name="x" type="y"` or `property y x`.
 fn property_metadata(source: &str, property: &PropertyDeclaration) -> PropertyMetadata {
+    let text = |text: &str| AnnotationValue::Text(text.to_string());
     let short = !property.annotations.iter().any(|annotation| annotation.key.eq_ignore_ascii_case("name"));
     let mut annotations = Annotations::new();
     for annotation in &property.annotations {
-        if short && annotation.value.is_none() {
+        match &annotation.value {
             // The bare words of the short form are the type and the name.
-            if annotation.key != property.name {
-                annotations.push(("type".to_string(), Constant::String(BoxString::new(&annotation.key))));
+            None if short => {
+                if annotation.key != property.name {
+                    annotations.push(("type".to_string(), text(&annotation.key)));
+                }
             }
-        } else {
-            annotations.push((annotation.key.clone(), annotation_value(annotation.value.as_ref())));
+            value => annotations.push((annotation.key.clone(), value.as_ref().map_or_else(|| text(""), annotation_value))),
         }
     }
-    for (key, value) in [
-        ("name", Constant::String(BoxString::new(&property.name))),
-        ("type", Constant::String(BoxString::new("any"))),
-        ("default", Constant::Null),
-    ] {
+    annotations.extend(declared_annotations(&property.leading_annotations));
+    for (key, value) in [("name", text(&property.name)), ("type", text("any")), ("default", AnnotationValue::Null)] {
         if !annotations.iter().any(|(present, _)| present.eq_ignore_ascii_case(key)) {
             annotations.push((key.to_string(), value));
         }

@@ -22,7 +22,7 @@ macro_rules! params {
 mod application;
 mod ast_visit;
 pub mod session;
-use crate::types::class_metadata::{Documentation, MethodMetadata};
+use crate::types::class_metadata::{self, AnnotationValue, MethodMetadata};
 use crate::types::{NativeBif, BxNativeObject, BxVM, BxValue, Tracer};
 use chrono::{
     DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
@@ -2616,29 +2616,46 @@ fn get_metadata_bif(vm: &mut dyn BxVM, args: &[BxValue]) -> Result<BxValue, Stri
     Ok(BxValue::new_ptr(metadata))
 }
 
+/// Annotations as a struct of name to value.
+pub(crate) fn annotations_struct(vm: &mut dyn BxVM, annotations: &[(String, AnnotationValue)]) -> BxValue {
+    let result = vm.struct_new();
+    for (name, value) in annotations {
+        let value = annotation_value(vm, value);
+        vm.struct_set(result, name, value);
+    }
+    BxValue::new_ptr(result)
+}
+
+/// An annotation value as a BoxLang value.
+pub(crate) fn annotation_value(vm: &mut dyn BxVM, value: &AnnotationValue) -> BxValue {
+    match value {
+        AnnotationValue::Text(text) => BxValue::new_ptr(vm.string_new(text.clone())),
+        AnnotationValue::Number(number) => BxValue::new_whole(*number),
+        AnnotationValue::Boolean(flag) => BxValue::new_bool(*flag),
+        AnnotationValue::Null => BxValue::new_null(),
+        AnnotationValue::Array(items) => {
+            let array = vm.array_new();
+            for item in items {
+                let item = annotation_value(vm, item);
+                vm.array_push(array, item);
+            }
+            BxValue::new_ptr(array)
+        }
+        AnnotationValue::Struct(members) => annotations_struct(vm, members),
+    }
+}
+
 /// The struct `getMetadata()` returns for a function: `access`, `annotations`, `closure`, `documentation`, `lambda`,
 /// `name`, `nameAsKey`, `output`, `parameters`, `returnType` and `static`, as BoxLang reports them.
 ///
 /// `source` is what the source says about a method of a class; without it the documentation is empty.
 pub(crate) fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionInfo, source: Option<&MethodMetadata>) -> BxValue {
     let text = |vm: &mut dyn BxVM, value: &str| BxValue::new_ptr(vm.string_new(value.to_string()));
-    let annotations = |vm: &mut dyn BxVM, declared: &[(String, String)]| {
-        let annotations = vm.struct_new();
-        for (name, value) in declared {
-            let value = match value.as_str() {
-                "true" => BxValue::new_bool(true),
-                "false" => BxValue::new_bool(false),
-                other => text(vm, other),
-            };
-            vm.struct_set(annotations, name, value);
-        }
-        BxValue::new_ptr(annotations)
-    };
     let signature = &info.signature;
     let metadata = vm.struct_new();
     let access = text(vm, info.access.as_deref().unwrap_or("public"));
     vm.struct_set(metadata, "access", access);
-    let declared = annotations(vm, &signature.annotations);
+    let declared = annotations_struct(vm, &signature.annotations);
     vm.struct_set(metadata, "annotations", declared);
     vm.struct_set(metadata, "closure", BxValue::new_bool(info.kind == crate::types::FunctionKind::Closure));
     let documentation = documentation_struct(vm, source.map_or(&[], |source| &source.documentation));
@@ -2649,13 +2666,12 @@ pub(crate) fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionI
     let name_as_key = text(vm, &info.name);
     vm.struct_set(metadata, "nameAsKey", name_as_key);
     // `output` is true unless the function says `output=false`.
-    let output = signature.annotations.iter().find(|(name, _)| name.eq_ignore_ascii_case("output")).map_or(true, |(_, value)| !value.eq_ignore_ascii_case("false"));
-    vm.struct_set(metadata, "output", BxValue::new_bool(output));
+    vm.struct_set(metadata, "output", BxValue::new_bool(!class_metadata::is_silent(&signature.annotations)));
     let parameters = vm.array_new();
     for (index, (name, type_name, required)) in signature.parameters.iter().enumerate() {
         let parameter = vm.struct_new();
-        let no_annotations = annotations(vm, &[]);
-        vm.struct_set(parameter, "annotations", no_annotations);
+        let declared = annotations_struct(vm, signature.parameter_annotations.get(index).map_or(&[], Vec::as_slice));
+        vm.struct_set(parameter, "annotations", declared);
         let default = match signature.defaults.get(index).and_then(|default| default.as_deref()) {
             Some(value) => match value.parse::<f64>() {
                 Ok(number) if !value.is_empty() => BxValue::new_whole(number),
@@ -2668,9 +2684,8 @@ pub(crate) fn function_metadata(vm: &mut dyn BxVM, info: crate::types::FunctionI
             None => BxValue::new_null(),
         };
         vm.struct_set(parameter, "default", default);
-        let hint = source.and_then(|source| source.parameters.iter().find(|(described, _)| described.eq_ignore_ascii_case(name)));
-        let hint: Documentation = hint.map(|(_, hint)| ("hint".to_string(), hint.clone())).into_iter().collect();
-        let documentation = documentation_struct(vm, &hint);
+        let documentation = source.and_then(|source| source.parameters.get(index)).map_or(&[][..], Vec::as_slice);
+        let documentation = documentation_struct(vm, documentation);
         vm.struct_set(parameter, "documentation", documentation);
         let parameter_name = text(vm, name);
         vm.struct_set(parameter, "name", parameter_name);
